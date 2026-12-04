@@ -477,7 +477,7 @@ static void print_library_versions(void)
     printf("  bdw-gc  %s\n", gc_buf);
     printf("  pcre2   %s\n", pcre2_buf);
 #ifdef NACRE_VERSION
-    printf("  nacre    %s\n", NACRE_VERSION);
+    printf("  nacre   %s\n", NACRE_VERSION);
 #endif
 }
 
