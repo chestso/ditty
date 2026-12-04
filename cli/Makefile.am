@@ -1,7 +1,7 @@
 # Build REPL executable
 bin_PROGRAMS = ditty
 
-if HAVE_BOBA
+if HAVE_NACRE
 ditty_SOURCES = main.c repl_app.c history.c
 else
 ditty_SOURCES = main.c
@@ -40,9 +40,9 @@ ditty-res.o: $(srcdir)/ditty.rc $(top_srcdir)/icons/ditty.ico
 	    $(srcdir)/ditty.rc -O coff -o $@
 endif
 
-if HAVE_BOBA
-ditty_CPPFLAGS += $(BOBA_CFLAGS)
-ditty_LDADD += $(BOBA_LIBS)
+if HAVE_NACRE
+ditty_CPPFLAGS += $(NACRE_CFLAGS)
+ditty_LDADD += $(NACRE_LIBS)
 endif
 
 EXTRA_DIST = colors.h repl_app.h history.h

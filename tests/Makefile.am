@@ -12,7 +12,7 @@ FLARE_TESTS = \
     test_highlight_sequence
 
 check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 $(FLARE_TESTS)
-if HAVE_BOBA
+if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
 
@@ -133,12 +133,12 @@ test_history_CPPFLAGS = \
     -I$(top_srcdir)/cli \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS) \
-    $(BOBA_CFLAGS)
+    $(NACRE_CFLAGS)
 test_history_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(BOBA_LIBS)
+    $(NACRE_LIBS)
 
 test_repl_app_SOURCES = test_repl_app.c ../cli/repl_app.c
 test_repl_app_CPPFLAGS = \
@@ -148,12 +148,12 @@ test_repl_app_CPPFLAGS = \
     -I$(top_srcdir)/cli \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS) \
-    $(BOBA_CFLAGS)
+    $(NACRE_CFLAGS)
 test_repl_app_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(BOBA_LIBS)
+    $(NACRE_LIBS)
 
 # Force ditty_version.h to exist before test objects compile
 $(test_sf_kind_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -162,14 +162,14 @@ $(test_auto_indent_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_file_utils_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
-if HAVE_BOBA
+if HAVE_NACRE
 $(test_repl_app_OBJECTS): $(top_builddir)/src/ditty_version.h
 endif
 $(FLARE_TESTS_OBJECTS): $(top_builddir)/src/ditty_version.h
 
-BOBA_TESTS =
-if HAVE_BOBA
-BOBA_TESTS += test_repl_app test_history
+NACRE_TESTS =
+if HAVE_NACRE
+NACRE_TESTS += test_repl_app test_history
 endif
 
 # Lisp script tests
@@ -257,7 +257,7 @@ TESTS = \
     test_file_utils \
     test_utf16 \
     $(FLARE_TESTS) \
-    $(BOBA_TESTS)
+    $(NACRE_TESTS)
 
 TEST_EXTENSIONS = .lisp
 LISP_LOG_COMPILER = $(srcdir)/run-test.sh

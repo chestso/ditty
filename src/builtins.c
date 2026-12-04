@@ -63,8 +63,8 @@ static LispObject *create_ditty_version_alist(void)
         *sp = '\0';
     ADD_VERSION_PAIR("pcre2", lisp_make_string(pcre2_buf));
 
-#ifdef BOBA_VERSION
-    ADD_VERSION_PAIR("boba", lisp_make_string(BOBA_VERSION));
+#ifdef NACRE_VERSION
+    ADD_VERSION_PAIR("nacre", lisp_make_string(NACRE_VERSION));
 #endif
 
 #undef ADD_VERSION_PAIR

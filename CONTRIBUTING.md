@@ -155,8 +155,8 @@ src/               Library source → builds libditty.a
   ditty_version.h   AUTO-GENERATED from git state on every make
 
 cli/               REPL executable
-  main.c           Entry point; HAVE_BOBA gates TUI REPL vs dumb fallback
-  repl_app.c/h     TUI REPL (requires boba library)
+  main.c           Entry point; HAVE_NACRE gates TUI REPL vs dumb fallback
+  repl_app.c/h     TUI REPL (requires nacre library)
 flare/             Standalone flare CLI (cat-like syntax highlighter)
 lisp/              Lisp libraries shipped with ditty (lisp-fmt.lisp source formatter)
 docstrings/               Per-function markdown docs (source of truth for runtime docstrings)
@@ -243,7 +243,7 @@ To regenerate `BUILTIN_REFERENCE.md`: `scripts/gen-builtin-ref.sh doc > BUILTIN_
 - **LSP diagnostics false positives**: `lisp_value.h` and `builtins_internal.h` show errors in clangd until `docstrings.gen.h` and `ditty_version.h` exist (they're generated at build time). Build first, then restart LSP.
 - **`#f` is `NIL`**: `lisp_make_boolean(0)` returns `NIL`, not a distinct false object. `LISP_TRUE` (`0xB`) is the only truthy boolean. This means `nil?` and `boolean?` have overlapping behavior for false.
 - **Fixnum overflow**: Integers in the range `[-2^60, 2^60-1]` are tagged fixnums (no allocation). Outside that range, they fall back to heap-allocated `LISP_INTEGER`. Code must handle both paths (use `LISP_INT_VAL()` which decodes both).
-- **Boba is optional**: The TUI REPL (`repl_app.c`) and `test_repl_app` only compile when `pkg-config` finds boba. Without it, `ditty` falls back to a simple non-interactive mode. Tests gating: `if HAVE_BOBA` in Makefile.am.
+- **Nacre is optional**: The TUI REPL (`repl_app.c`) and `test_repl_app` only compile when `pkg-config` finds nacre. Without it, `ditty` falls back to a simple non-interactive mode. Tests gating: `if HAVE_NACRE` in Makefile.am.
 - **Docstring format**: Runtime docstrings are CommonMark markdown stored in `Symbol->docstring` and `LambdaInfo->docstring`. They're generated from `docstrings/*.md` where `` ## `func-name` `` headings delimit entries.
 - **File stream EOL**: File streams auto-detect LF vs CRLF on read and transparently preserve on write. `write-string` translates `\n` to the stream's stored EOL. Don't manually handle `\r`.
 - **ASan leak detection disabled**: `__asan_default_options()` returns `"detect_leaks=0"` because Boehm GC finalizers don't guarantee cleanup at exit, causing LSan false positives.

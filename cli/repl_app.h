@@ -10,11 +10,11 @@
 
 #include <stddef.h>
 
-#include <boba/component.h>
-#include <boba/components/list_popup.h>
-#include <boba/components/textinput.h>
+#include <nacre/component.h>
+#include <nacre/components/list_popup.h>
+#include <nacre/components/textinput.h>
 
-/* Forward declaration — full type in boba/runtime.h */
+/* Forward declaration — full type in nacre/runtime.h */
 typedef struct TuiRuntime TuiRuntime;
 
 /* Custom message types for Elm Architecture completion flow */

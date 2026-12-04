@@ -13,10 +13,10 @@
 #include "colors.h"
 #include "history.h"
 #include "repl_app.h"
-#include <boba/ansi_sequences.h>
-#include <boba/cmd.h>
-#include <boba/msg.h>
-#include <boba/runtime.h>
+#include <nacre/ansi_sequences.h>
+#include <nacre/cmd.h>
+#include <nacre/msg.h>
+#include <nacre/runtime.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,7 +66,7 @@ void repl_app_set_runtime(TuiRuntime *rt)
     s_runtime = rt;
 }
 
-/* Declare size and placement. boba 0.8 replaced the bespoke
+/* Declare size and placement. nacre 0.8 replaced the bespoke
  * set_terminal_width()/set_soft_wrap() pair with one geometry struct, so
  * this is the only place that says how big the input is.
  *
@@ -172,7 +172,7 @@ TuiUpdateResult repl_app_update(TuiModel *model, TuiMsg msg)
     if (msg.type == TUI_MSG_WINDOW_SIZE) {
         app->terminal_width = msg.data.size.width;
         app->terminal_height = msg.data.size.height;
-        /* The input learns the screen size from this message alone (boba
+        /* The input learns the screen size from this message alone (nacre
          * 0.8: routed, not discovered), and the runtime only sends it to
          * the root component — this one. Without this hand-off the input
          * keeps painting at the size it was last told, so forward it down

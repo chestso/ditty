@@ -8,7 +8,7 @@
 # Prerequisites (must be installed via pacman before running):
 #   - mingw-w64-ucrt-x86_64-gc (Boehm GC)
 #   - mingw-w64-ucrt-x86_64-pcre2 (PCRE2)
-#   - boba (must be installed to $MINGW_PREFIX for TUI REPL; optional)
+#   - nacre (must be installed to $MINGW_PREFIX for TUI REPL; optional)
 #
 # Usage:
 #   ./scripts/build-ucrt64.sh            # autogen + configure + make + check

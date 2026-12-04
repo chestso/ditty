@@ -116,7 +116,7 @@ const char *history_get_path(void)
 
 /* ---- Public API ----
  *
- * The history itself lives in the textinput: boba owns the ring, including
+ * The history itself lives in the textinput: nacre owns the ring, including
  * the dedup, cap and empty-line rules, and hands it back through
  * tui_textinput_history_count() / _history_entry(). ditty owns only what is
  * policy rather than state — the file's path, its escape format, and the

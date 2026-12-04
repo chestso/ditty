@@ -88,18 +88,18 @@ PKG_CHECK_MODULES([GC], [bdw-gc], [],
 PKG_CHECK_MODULES([PCRE2], [libpcre2-8], [],
     [AC_MSG_ERROR([PCRE2 is required. Install with: apt install libpcre2-dev (Debian/Ubuntu), dnf install pcre2-devel (Fedora), or brew install pcre2 (macOS)])])
 
-# boba is optional (enables TUI REPL when available).
+# nacre is optional (enables TUI REPL when available).
 # >= 0.9.0: the REPL drives the post-reset textinput surface (TuiTextInputGeometry,
 # TuiTextInputConfig.wrap, opaque model), routes TUI_MSG_WINDOW_SIZE to it, and
 # reads the history ring back through tui_textinput_history_count/_entry (0.9.0).
-PKG_CHECK_MODULES([BOBA], [boba >= 0.11.6],
-    [have_boba=yes],
-    [have_boba=no])
-AM_CONDITIONAL([HAVE_BOBA], [test "x$have_boba" = "xyes"])
-if test "x$have_boba" = "xyes"; then
-    AC_DEFINE([HAVE_BOBA], [1], [Define if boba TUI library is available])
-    BOBA_VERSION_STRING=$($PKG_CONFIG --modversion boba)
-    AC_DEFINE_UNQUOTED([BOBA_VERSION], ["$BOBA_VERSION_STRING"], [boba library version])
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.11.6],
+    [have_nacre=yes],
+    [have_nacre=no])
+AM_CONDITIONAL([HAVE_NACRE], [test "x$have_nacre" = "xyes"])
+if test "x$have_nacre" = "xyes"; then
+    AC_DEFINE([HAVE_NACRE], [1], [Define if nacre TUI library is available])
+    NACRE_VERSION_STRING=$($PKG_CONFIG --modversion nacre)
+    AC_DEFINE_UNQUOTED([NACRE_VERSION], ["$NACRE_VERSION_STRING"], [nacre library version])
 fi
 
 # Check for Windows resource compiler (windres) — used to embed icons

@@ -3,7 +3,7 @@
 #ifndef DITTY_HISTORY_H
 #define DITTY_HISTORY_H
 
-#include <boba/components/textinput.h>
+#include <nacre/components/textinput.h>
 
 /* Entries the REPL asks the textinput to keep (its history ring) — the size
  * of the saved file follows from it, since saving writes that ring. */

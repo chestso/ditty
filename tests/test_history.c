@@ -8,9 +8,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#include <boba/cmd.h>
-#include <boba/components/textinput.h>
-#include <boba/msg.h>
+#include <nacre/cmd.h>
+#include <nacre/components/textinput.h>
+#include <nacre/msg.h>
 
 #include "../cli/history.h"
 

@@ -11,14 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
 #include "colors.h"
 #include "history.h"
 #include "repl_app.h"
-#include <boba/ansi_sequences.h>
-#include <boba/cmd.h>
-#include <boba/msg.h>
-#include <boba/runtime.h>
+#include <nacre/ansi_sequences.h>
+#include <nacre/cmd.h>
+#include <nacre/msg.h>
+#include <nacre/runtime.h>
 #include <ditty/highlight.h>
 #include <ditty/flare_source.h>
 #include <ditty/flare_writer.h>
@@ -52,7 +52,7 @@ const char *__asan_default_options(void)
 }
 #endif
 
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
 
 /* Global state */
 static Environment *g_env = NULL;
@@ -230,7 +230,7 @@ static char *highlight_lisp(const char *text, size_t len, void *userdata)
 
     /* Extract the line portion */
     size_t line_len = line_end - line_start;
-    /* Strip trailing newline — boba passes line content without the \n */
+    /* Strip trailing newline — nacre passes line content without the \n */
     while (line_len > 0 && full_ansi[line_start + line_len - 1] == '\n')
         line_len--;
     char *result = malloc(line_len + 1);
@@ -370,11 +370,11 @@ static void handle_break(void)
     tui_runtime_finish_inline(g_runtime);
 }
 
-#endif /* HAVE_BOBA */
+#endif /* HAVE_NACRE */
 
 /* --- Output helpers --- */
 
-/* In raw mode (boba TUI), the terminal does not translate \n to \r\n.
+/* In raw mode (nacre TUI), the terminal does not translate \n to \r\n.
  * Multi-line output from lisp_print() contains bare \n which causes
  * a staircase effect. Write \r\n explicitly for correct display. */
 static void print_raw_output(const char *color, const char *text, const char *reset)
@@ -390,7 +390,7 @@ static void print_raw_output(const char *color, const char *text, const char *re
     fputs("\r\n", stdout);
 }
 
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
 /* --- /doc command --- */
 
 static void print_doc(const char *name)
@@ -448,7 +448,7 @@ static void print_doc(const char *name)
     printf("%sNo documentation for '%s'%s\r\n", color_error, name, SGR_RESET);
 }
 
-#endif /* HAVE_BOBA */ /* --- Non-interactive helpers --- */
+#endif /* HAVE_NACRE */ /* --- Non-interactive helpers --- */
 
 static LispObject *argv_to_list(int start, int end, char **argv)
 {
@@ -476,8 +476,8 @@ static void print_library_versions(void)
     printf("Libraries:\n");
     printf("  bdw-gc  %s\n", gc_buf);
     printf("  pcre2   %s\n", pcre2_buf);
-#ifdef BOBA_VERSION
-    printf("  boba    %s\n", BOBA_VERSION);
+#ifdef NACRE_VERSION
+    printf("  nacre    %s\n", NACRE_VERSION);
 #endif
 }
 
@@ -520,7 +520,7 @@ static void print_help(void)
     printf("See LANGUAGE_GUIDE.md for concepts and BUILTIN_REFERENCE.md for function listings.\n");
 }
 
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
 
 /* --- REPL command handler --- */
 
@@ -803,7 +803,7 @@ static void run_interactive_repl(Environment *env)
     tui_runtime_run(g_runtime);
 }
 
-#endif /* HAVE_BOBA */
+#endif /* HAVE_NACRE */
 
 /* --- Main --- */
 
@@ -829,7 +829,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "ERROR: Failed to initialize Lisp interpreter\n");
         return 1;
     }
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
     g_env = env;
 #endif
 
@@ -1077,7 +1077,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-#ifdef HAVE_BOBA
+#ifdef HAVE_NACRE
     /* Interactive REPL */
     run_interactive_repl(env);
 
@@ -1086,7 +1086,7 @@ int main(int argc, char **argv)
 
     return 0;
 #else
-    /* Line-mode REPL fallback (no boba required) */
+    /* Line-mode REPL fallback (no nacre required) */
     printf("Ditty Lisp %s\n", DITTY_VERSION);
     printf("Copyright (C) 2026 Thomas Christensen\n");
     printf("License MIT: <https://opensource.org/licenses/MIT>\n");
