@@ -89,10 +89,15 @@ PKG_CHECK_MODULES([PCRE2], [libpcre2-8], [],
     [AC_MSG_ERROR([PCRE2 is required. Install with: apt install libpcre2-dev (Debian/Ubuntu), dnf install pcre2-devel (Fedora), or brew install pcre2 (macOS)])])
 
 # nacre is optional (enables TUI REPL when available).
-# >= 0.9.0: the REPL drives the post-reset textinput surface (TuiTextInputGeometry,
-# TuiTextInputConfig.wrap, opaque model), routes TUI_MSG_WINDOW_SIZE to it, and
-# reads the history ring back through tui_textinput_history_count/_entry (0.9.0).
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.11.6],
+# >= 0.12.0: the first release carrying the nacre name - it installs nacre.pc
+# and include/nacre/, while every earlier tag still installs boba.pc and
+# include/boba/. pkg-config matches the module by name, so a boba-era install
+# cannot satisfy this check no matter how high its version number is; the
+# version here also pins the API floor the REPL needs (the post-reset
+# textinput surface - TuiTextInputGeometry, TuiTextInputConfig.wrap, opaque
+# model - with TUI_MSG_WINDOW_SIZE routed to it and the history ring read back
+# through tui_textinput_history_count/_entry, all of which landed in 0.9.0).
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.12.0],
     [have_nacre=yes],
     [have_nacre=no])
 AM_CONDITIONAL([HAVE_NACRE], [test "x$have_nacre" = "xyes"])

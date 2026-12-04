@@ -45,7 +45,13 @@ jobs:
           # what broke the 2026-10-11 run. NOTE: this tag must exist on the
           # nacre remote BEFORE ditty, or CI cannot fetch it. Bump it in both
           # platform jobs at once.
-          ref: v0.11.6
+          #
+          # v0.12.0 is also the hard floor, not just the current pin: it is
+          # the first tag that ships nacre.pc and include/nacre/. Earlier tags
+          # (boba's era) install boba.pc and include/boba/, so configure's
+          # PKG_CHECK_MODULES([NACRE], [nacre >= ...]) finds no module at all
+          # and ditty silently falls back to the non-TUI REPL.
+          ref: v0.12.0
           path: nacre
           fetch-depth: 0
 
@@ -141,7 +147,13 @@ jobs:
           # what broke the 2026-10-11 run. NOTE: this tag must exist on the
           # nacre remote BEFORE ditty, or CI cannot fetch it. Bump it in both
           # platform jobs at once.
-          ref: v0.11.6
+          #
+          # v0.12.0 is also the hard floor, not just the current pin: it is
+          # the first tag that ships nacre.pc and include/nacre/. Earlier tags
+          # (boba's era) install boba.pc and include/boba/, so configure's
+          # PKG_CHECK_MODULES([NACRE], [nacre >= ...]) finds no module at all
+          # and ditty silently falls back to the non-TUI REPL.
+          ref: v0.12.0
           path: nacre
           fetch-depth: 0
 
