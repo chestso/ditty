@@ -15,6 +15,11 @@ check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
+if HOST_WINDOWS
+check_PROGRAMS += test_win_conpty
+endif
+
+test_win_conpty_SOURCES = test_win_conpty.c
 
 test_sf_kind_SOURCES = test_sf_kind.c
 test_sf_kind_CPPFLAGS = \
@@ -258,13 +263,17 @@ TESTS = \
     test_utf16 \
     $(FLARE_TESTS) \
     $(NACRE_TESTS)
+if HOST_WINDOWS
+TESTS += test_win_conpty.sh
+endif
 
 TEST_EXTENSIONS = .lisp
 LISP_LOG_COMPILER = $(srcdir)/run-test.sh
 
 AM_TESTS_ENVIRONMENT = \
     DITTY_BIN="$(abs_top_builddir)/cli/ditty"; \
-    export DITTY_BIN;
+    DITTY_TOP_SRC="$(abs_top_srcdir)"; \
+    export DITTY_BIN DITTY_TOP_SRC;
 
 # Shell tests
 TESTS += regression/test_caught_error_suppress_print.sh
@@ -373,4 +382,7 @@ EXTRA_DIST = \
     fixtures/terminal_keys.lisp \
     fixtures/terminal_session.lisp \
     fixtures/terminal_write.lisp \
-    fixtures/terminal_write_large.lisp
+    fixtures/terminal_write_large.lisp \
+    fixtures/win_conpty_app.lisp \
+    test_win_conpty.c \
+    test_win_conpty.sh
