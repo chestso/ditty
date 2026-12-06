@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #ifdef HAVE_NACRE
 #include "colors.h"
@@ -835,9 +839,20 @@ int main(int argc, char **argv)
 
     env_define(env, LISP_SYM_VAL(lisp_intern("*command-line-args*")), NIL, pkg_user);
 
-    /* Populate *load-path* from DITTY_LISP_PATH + XDG data directories */
+    /* Populate *load-path* from DITTY_LISP_PATH + data directories.
+     *
+     * DITTY_LISP_PATH entries come first, then the platform's data
+     * directories: XDG_DATA_HOME and XDG_DATA_DIRS on Unix; on Windows
+     * %APPDATA%\ditty\lisp plus the two exe-relative layouts - the
+     * portable ZIP (ditty.exe next to share\ditty\lisp) and a prefix
+     * install (ditty.exe in bin\, share\ one level up) - so `require`
+     * finds the shipped libraries with no environment setup.
+     */
     {
         LispObject *load_path = NIL;
+        LispObject **tail = &load_path;
+        char buf[4096];
+
         const char *lisp_path = getenv("DITTY_LISP_PATH");
         if (lisp_path && lisp_path[0]) {
             char *copy = strdup(lisp_path);
@@ -847,49 +862,26 @@ int main(int argc, char **argv)
 #else
             const char *sep = ":";
 #endif
-            char *dir = strtok_r(copy, sep, &saveptr);
-            while (dir) {
-                LispObject *node = lisp_make_cons(lisp_make_string(dir), NIL);
-                if (load_path == NIL) {
-                    load_path = node;
-                } else {
-                    LispObject *t = load_path;
-                    while (LISP_CDR(t) != NIL)
-                        t = LISP_CDR(t);
-                    LISP_CDR(t) = node;
-                }
-                dir = strtok_r(NULL, sep, &saveptr);
+            for (char *dir = strtok_r(copy, sep, &saveptr); dir;
+                 dir = strtok_r(NULL, sep, &saveptr)) {
+                *tail = lisp_make_cons(lisp_make_string(dir), NIL);
+                tail = &LISP_CDR(*tail);
             }
             free(copy);
         }
+
 #ifndef _WIN32
         const char *data_home = getenv("XDG_DATA_HOME");
         if (data_home && data_home[0]) {
-            char buf[4096];
             snprintf(buf, sizeof(buf), "%s/ditty/lisp", data_home);
-            LispObject *node = lisp_make_cons(lisp_make_string(buf), NIL);
-            if (load_path == NIL) {
-                load_path = node;
-            } else {
-                LispObject *t = load_path;
-                while (LISP_CDR(t) != NIL)
-                    t = LISP_CDR(t);
-                LISP_CDR(t) = node;
-            }
+            *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+            tail = &LISP_CDR(*tail);
         } else {
             const char *home = getenv("HOME");
-            if (home) {
-                char buf[4096];
+            if (home && home[0]) {
                 snprintf(buf, sizeof(buf), "%s/.local/share/ditty/lisp", home);
-                LispObject *node = lisp_make_cons(lisp_make_string(buf), NIL);
-                if (load_path == NIL) {
-                    load_path = node;
-                } else {
-                    LispObject *t = load_path;
-                    while (LISP_CDR(t) != NIL)
-                        t = LISP_CDR(t);
-                    LISP_CDR(t) = node;
-                }
+                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+                tail = &LISP_CDR(*tail);
             }
         }
         const char *data_dirs = getenv("XDG_DATA_DIRS");
@@ -898,36 +890,34 @@ int main(int argc, char **argv)
         {
             char *copy = strdup(data_dirs);
             char *saveptr = NULL;
-            char *dir = strtok_r(copy, ":", &saveptr);
-            while (dir) {
-                char buf[4096];
+            for (char *dir = strtok_r(copy, ":", &saveptr); dir;
+                 dir = strtok_r(NULL, ":", &saveptr)) {
                 snprintf(buf, sizeof(buf), "%s/ditty/lisp", dir);
-                LispObject *node = lisp_make_cons(lisp_make_string(buf), NIL);
-                if (load_path == NIL) {
-                    load_path = node;
-                } else {
-                    LispObject *t = load_path;
-                    while (LISP_CDR(t) != NIL)
-                        t = LISP_CDR(t);
-                    LISP_CDR(t) = node;
-                }
-                dir = strtok_r(NULL, ":", &saveptr);
+                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+                tail = &LISP_CDR(*tail);
             }
             free(copy);
         }
 #else
         const char *appdata = getenv("APPDATA");
         if (appdata && appdata[0]) {
-            char buf[4096];
             snprintf(buf, sizeof(buf), "%s\\ditty\\lisp", appdata);
-            LispObject *node = lisp_make_cons(lisp_make_string(buf), NIL);
-            if (load_path == NIL) {
-                load_path = node;
-            } else {
-                LispObject *t = load_path;
-                while (LISP_CDR(t) != NIL)
-                    t = LISP_CDR(t);
-                LISP_CDR(t) = node;
+            *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+            tail = &LISP_CDR(*tail);
+        }
+        wchar_t wpath[MAX_PATH];
+        if (GetModuleFileNameW(NULL, wpath, MAX_PATH) > 0) {
+            char exe_path[MAX_PATH];
+            WideCharToMultiByte(CP_UTF8, 0, wpath, -1, exe_path, MAX_PATH, NULL, NULL);
+            char *last_sep = strrchr(exe_path, '\\');
+            if (last_sep) {
+                *last_sep = '\0';
+                snprintf(buf, sizeof(buf), "%s\\share\\ditty\\lisp", exe_path);
+                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+                tail = &LISP_CDR(*tail);
+                snprintf(buf, sizeof(buf), "%s\\..\\share\\ditty\\lisp", exe_path);
+                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
+                tail = &LISP_CDR(*tail);
             }
         }
 #endif

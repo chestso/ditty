@@ -10,7 +10,7 @@
 #     ditty.cmd               — launcher (sets DITTY_LISP_PATH, then runs exe)
 #     README-PORTABLE.txt     — quick-start instructions
 #     share/
-#       ditty/lisp/lisp-fmt.lisp
+#       ditty/lisp/*.lisp     — shipped libraries (lisp-fmt, terminal)
 #       emacs/site-lisp/ditty-mode.el
 #     *.dll                   — all runtime DLL dependencies
 #
@@ -66,10 +66,9 @@ cp "$REAL_FLARE" "$STAGE_DIR/flare.exe"
 
 # --- Data files -------------------------------------------------------------
 echo "==> Copying data files (lisp, emacs)"
-if [ -f "$SRC_DIR/lisp/lisp-fmt.lisp" ]; then
-	cp "$SRC_DIR/lisp/lisp-fmt.lisp" \
-		"$STAGE_DIR/share/ditty/lisp/lisp-fmt.lisp"
-fi
+for f in "$SRC_DIR"/lisp/*.lisp; do
+	[ -f "$f" ] && cp "$f" "$STAGE_DIR/share/ditty/lisp/"
+done
 
 if [ -f "$SRC_DIR/emacs/ditty-mode.el" ]; then
 	cp "$SRC_DIR/emacs/ditty-mode.el" \
@@ -135,8 +134,9 @@ echo "==> Writing launcher script"
 cat >"$STAGE_DIR/ditty.cmd" <<'LAUNCHER'
 @echo off
 :: ditty.cmd — launcher for portable ditty
-:: Sets DITTY_LISP_PATH so the REPL can find lisp-fmt.lisp,
-:: then starts ditty.exe. All paths are relative to this script.
+:: Sets DITTY_LISP_PATH so the REPL finds the shipped libraries in
+:: share\ditty\lisp, then starts ditty.exe. All paths are relative
+:: to this script.
 setlocal
 set "HERE=%~dp0"
 set "DITTY_LISP_PATH=%HERE%share\ditty\lisp"
@@ -157,9 +157,9 @@ Quick start:
   1. Extract the ZIP anywhere.
   2. Double-click ditty.cmd (or ditty.exe directly).
 
-ditty.cmd sets up DITTY_LISP_PATH so the REPL can find lisp-fmt.lisp.
-If you run ditty.exe directly, the Lisp formatter will still work if
-ditty is installed system-wide.
+The shipped Lisp libraries (lisp-fmt, terminal) live in share\ditty\lisp.
+ditty.exe finds them on its own; ditty.cmd just sets DITTY_LISP_PATH on
+top of that, so both ways of starting it work.
 
 flare.exe is a syntax-highlighting CLI (cat-like):
   flare somefile.lisp

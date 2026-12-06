@@ -354,7 +354,9 @@ static const char *file_resolve_one(const char *filename, char *resolved, size_t
         if (file_exists(resolved))
             return resolved;
     }
-    /* Try exe-relative ..\share\ditty\ */
+    /* Try the exe-relative install layouts: <exe>\share\ditty\ (portable
+     * ZIP: ditty.exe next to share\) and <exe>\..\share\ditty\ (prefix
+     * install: ditty.exe in bin\). */
     wchar_t wpath[MAX_PATH];
     if (GetModuleFileNameW(NULL, wpath, MAX_PATH) > 0) {
         char exe_path[MAX_PATH];
@@ -362,9 +364,12 @@ static const char *file_resolve_one(const char *filename, char *resolved, size_t
         char *last_sep = strrchr(exe_path, '\\');
         if (last_sep) {
             *last_sep = '\0';
-            snprintf(resolved, resolved_size, "%s\\share\\ditty\\%s", exe_path, filename);
-            if (file_exists(resolved))
-                return resolved;
+            static const char *bases[] = { "\\share\\ditty\\", "\\..\\share\\ditty\\" };
+            for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+                snprintf(resolved, resolved_size, "%s%s%s", exe_path, bases[i], filename);
+                if (file_exists(resolved))
+                    return resolved;
+            }
         }
     }
 #else
