@@ -738,6 +738,12 @@
    query order, so DA1 marks the end of the answers.  The event loop writes
    this whole string; `terminal-query` callers pass the queries alone.")
 
+(defconst *terminal-probe-deadline-ms* 500
+  "Milliseconds the event loop waits after writing the probe before
+   delivering the capabilities event with whatever replies arrived.  A
+   terminal that ignores DA1 (bare conhost, a CI console) would otherwise
+   never finish the probe, so the event loop never delivers its caps.")
+
 (defun terminal-env-capabilities (&optional getenv-fn)
   "Return graphics capabilities inferred from the environment as an alist
    with the keys sixel, kitty-graphics, and iterm2-images.  GETENV-FN
@@ -921,7 +927,9 @@
                 per burst, not once per event: record changes in the
                 handler and draw them here.  Not called once the loop is
                 stopping.
-   :probe       #t (default) to probe the terminal at start
+   :probe       #t (default) to probe the terminal at start; the capabilities
+                event is delivered even when the DA1 sentinel never arrives,
+                after `*terminal-probe-deadline-ms*`
    :keyboard    #t (default) to push kitty keyboard flags 1 once the probe
                 shows support (needs :probe, which is on by default)
    :wait-fn     override for `terminal-wait`
@@ -943,6 +951,7 @@
          (stop #f)
          (eof #f)
          (probe-pending (if (and probe tty-p) #t nil))
+         (probe-deadline nil)
          (replies nil)
          (flags-pushed #f)
          (last-tick (current-time-ms)))
@@ -1000,11 +1009,30 @@
           (when ev (dispatch ev)
             (deliver-maybe-tick)
             (when (and (not stop) (not eof)) (loop #f))))))
+    ;; The probe has a deadline: a terminal that ignores DA1 never sends the
+    ;; sentinel, and the loop must still deliver its capabilities event.
+    ;; next-timeout caps the wait so the loop wakes up once the deadline
+    ;; passes, whatever the tick interval is.
+    (define (probe-left)
+      (if (and probe-pending (not (null? probe-deadline)))
+        (let ((left (- probe-deadline (current-time-ms))))
+          (if (< left 0) 0 left))
+        nil))
+    (define (probe-overdue?)
+      (and probe-pending (not (null? probe-deadline))
+           (>= (current-time-ms) probe-deadline)))
     (define (next-timeout)
-      (if (null? tick-ms)
-        nil
-        (let ((left (- (+ last-tick tick-ms) (current-time-ms))))
-          (if (< left 0) 0 left))))
+      (let ((tick-left
+             (if (null? tick-ms)
+               nil
+               (let ((left (- (+ last-tick tick-ms) (current-time-ms))))
+                 (if (< left 0) 0 left))))
+            (probe (probe-left)))
+        (cond
+          ((and tick-left probe) (min tick-left probe))
+          (tick-left tick-left)
+          (probe probe)
+          (#t nil))))
     ;; The loop is about to block: every event of the last wake-up has been
     ;; delivered.  The timeout is computed after this, so a slow thunk does
     ;; not delay the next tick.
@@ -1019,11 +1047,14 @@
               ((equal? why 'timeout) (deliver-maybe-tick))
               ((equal? why 'input) (drain-input))
               (#t nil))
+            (when (and (not stop) (probe-overdue?)) (finish-probe))
             (when (and (not stop) (not eof)) (loop))))))
     (define (body) (when (not (null? on-start)) (on-start))
       (when probe
         (if tty-p
-          (princ *terminal-probe*)
+          (progn (princ *terminal-probe*)
+            (set! probe-deadline
+              (+ (current-time-ms) *terminal-probe-deadline-ms*)))
           (deliver
            (list (cons 'type 'capabilities)
             (cons 'caps (terminal-capabilities-from-replies nil))))))
