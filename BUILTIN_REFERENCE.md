@@ -7304,6 +7304,14 @@ Returns an error if the argument is not an integer or is negative.
 Put the terminal into raw (non-canonical) mode. Disables line buffering and
 echo so that single keypresses can be read without waiting for Enter.
 
+On Windows this enables `ENABLE_VIRTUAL_TERMINAL_INPUT` (arrow keys and other
+special keys arrive as their escape sequences), clears
+`ENABLE_PROCESSED_INPUT` and quick-edit, switches the console code pages to
+UTF-8 for the raw session (restored by `restore-terminal`), and installs a
+ctrl handler that restores the console when the window closes, where no Lisp
+unwind ever runs. Ctrl+C and Ctrl+Break therefore arrive as the bytes `3`
+(and `0`), i.e. the keys `"C-c"` and `"C-@"`, instead of killing the process.
+
 #### Parameters
 
 None.
@@ -7394,6 +7402,14 @@ callers must handle `nil`.
 
 Return `#t` if both standard input and standard output are terminals.
 
+On Windows the console is reached through the process console, not only the
+std handles: a ConPTY host (VS Code and other embedders) hands the child
+pipes that never carry terminal bytes, while a genuine console exists behind
+`CONIN$`/`CONOUT$`. When a std handle is a pipe and the process has a
+console, that console counts, so those sessions report `#t`. A deliberate
+redirect (a file, `NUL`, a closed handle) does not, so redirected runs keep
+reporting `nil` however they are launched.
+
 #### Parameters
 
 None.
@@ -7433,6 +7449,10 @@ One of the symbols:
 - `input` - stdin is readable; this includes end-of-file, which the following
   `read-byte` reports as `nil`
 - `timeout` - the timeout expired with nothing to report
+
+On Windows the wait sleeps in bounded slices of 250 ms even without a
+timeout, re-checking the console size in between: hosts that do not deliver a
+resize event still produce a `resize` wake-up within a slice.
 
 #### Examples
 
@@ -7540,9 +7560,9 @@ milliseconds.
 An integer in the range 0-255, or `nil` if the timeout expires or EOF is
 reached.
 
-On Windows, a redirected stdin is read with `ReadFile` and is not subject to
-the timeout: the call blocks until a byte or EOF. Timeouts for redirected
-stdin are not supported.
+On Windows a redirected stdin still honours the timeout: a pipe is polled
+(`PeekNamedPipe`) until a byte, the timeout, or a broken pipe; a file or
+character device reads directly, and those handles never stall.
 
 #### Examples
 
@@ -7595,11 +7615,18 @@ example when the terminal has gone away).
 
 ### Known limitations
 
-- The Windows terminal code (`terminal-wait`, `terminal-tty-p`, the console
-  input helper) has not been tested on Windows.
-- On Windows, when stdin is not a console, `terminal-wait` returns `input`
-  immediately; `read-byte` itself reads the redirected stream correctly, one
-  byte at a time.
+- On Windows, `terminal-pixel-size` returns `nil`: classic consoles expose no
+  portable pixel dimensions. A terminal that answers the `CSI 14t` query
+  (Windows Terminal does) still fills `pixel-size` in the `terminal`
+  library's capabilities.
+- An MSYS2/Cygwin shell feeds ditty through its own pty pipes, so `terminal`
+  runs in its non-tty mode there (no raw mode, line-based input). Run ditty
+  from cmd, PowerShell, Windows Terminal or a classic console window for
+  interactive terminal applications.
+- `terminal-wait` waits on the console and the stdin pipe together, so a
+  process that has both a console and a deliberately piped stdin receives
+  keyboard events from the console alongside the piped bytes. Uncommon, and
+  benign: the piped bytes arrive either way.
 - Legacy (non-kitty) Escape detection assumes a sequence arrives in one
   `write`; a split sequence reads as `escape` plus text.
 - The capability probe only handles CSI replies; kitty graphics (APC) and
