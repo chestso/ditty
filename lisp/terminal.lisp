@@ -1,6 +1,6 @@
 ;; Terminal event library.
 ;;
-;; This library is built on top of the C primitives in `docstrings/tui.md`
+;; This library is built on top of the C primitives in `docstrings/terminal.md`
 ;; (raw mode, byte input, terminal size, resize notification, and the blocking
 ;; `terminal-wait`) and implements the higher-level terminal features that
 ;; cannot be done in pure Lisp without raw byte access: keyboard decoding,

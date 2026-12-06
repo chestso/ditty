@@ -50,7 +50,7 @@ EXTRA_DIST = \
     docstrings/strings.md \
     docstrings/symbols.md \
     docstrings/time-and-profiling.md \
-    docstrings/tui.md \
+    docstrings/terminal.md \
     docstrings/type-predicates.md \
     docstrings/vectors.md \
     emacs/README.md \

@@ -1,6 +1,6 @@
 (load "tests/test-helpers.lisp")
 
-;; These tests exercise the TUI primitives on a real terminal. They are safe to
+;; These tests exercise the terminal primitives on a real terminal. They are safe to
 ;; run in CI because they do not block: input-available-p returns immediately.
 
 ;; Terminal size should be available when running under a tty.

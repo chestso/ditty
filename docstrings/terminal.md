@@ -1,6 +1,6 @@
-# TUI
+# Terminal
 
-Terminal user interface primitives. These functions provide the minimal
+Terminal primitives. These functions provide the minimal
 OS-level support needed for interactive terminal applications: raw mode, byte
 input, unbuffered output, size, resize notification, and a blocking wait that
 an event loop can build on. The higher-level features (keyboard decoding, mouse and focus events,

@@ -926,7 +926,7 @@ static LispObject *builtin_terminal_write(LispObject *args, Environment *env)
     return arg;
 }
 
-void register_tui_builtins(Environment *env)
+void register_terminal_builtins(Environment *env)
 {
     REGISTER("sleep", builtin_sleep);
     REGISTER("set-terminal-raw", builtin_set_terminal_raw);

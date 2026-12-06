@@ -216,10 +216,10 @@ TESTS = \
     basic/packages.lisp \
     basic/vectors.lisp \
     basic/utf8_display_width.lisp \
-    basic/tui_sleep.lisp \
-    basic/tui_terminal.lisp \
-    basic/tui_read_byte.lisp \
-    basic/tui_write.lisp \
+    basic/terminal_sleep.lisp \
+    basic/terminal_primitives.lisp \
+    basic/terminal_read_byte.lisp \
+    basic/terminal_write.lisp \
     basic/terminal_events.lisp \
     basic/terminal_loop.lisp \
     basic/terminal_modes.lisp \
@@ -328,10 +328,10 @@ EXTRA_DIST = \
     basic/packages.lisp \
     basic/vectors.lisp \
     basic/utf8_display_width.lisp \
-    basic/tui_sleep.lisp \
-    basic/tui_terminal.lisp \
-    basic/tui_read_byte.lisp \
-    basic/tui_write.lisp \
+    basic/terminal_sleep.lisp \
+    basic/terminal_primitives.lisp \
+    basic/terminal_read_byte.lisp \
+    basic/terminal_write.lisp \
     basic/terminal_events.lisp \
     basic/terminal_loop.lisp \
     basic/terminal_modes.lisp \

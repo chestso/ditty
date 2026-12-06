@@ -48,7 +48,7 @@ DOC_FILES = \
     $(top_srcdir)/docstrings/strings.md \
     $(top_srcdir)/docstrings/symbols.md \
     $(top_srcdir)/docstrings/time-and-profiling.md \
-    $(top_srcdir)/docstrings/tui.md \
+    $(top_srcdir)/docstrings/terminal.md \
     $(top_srcdir)/docstrings/type-predicates.md \
     $(top_srcdir)/docstrings/vectors.md
 
@@ -83,7 +83,7 @@ libditty_a_SOURCES = \
     builtins_packages.c \
     builtins_filesystem.c \
     builtins_time_profiling.c \
-    builtins_tui.c \
+    builtins_terminal.c \
     utf8.c \
     regex.c \
     hash_table.c \

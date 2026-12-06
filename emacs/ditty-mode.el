@@ -196,7 +196,7 @@
     ;; --- Time / profiling (src/builtins_time_profiling.c) ---
     "current-time-ms" "profile-start" "profile-stop"
     "profile-report" "profile-reset"
-    ;; --- TUI (src/builtins_tui.c) ---
+    ;; --- Terminal primitives (src/builtins_terminal.c) ---
     "sleep" "set-terminal-raw" "restore-terminal" "terminal-size"
     "terminal-pixel-size" "terminal-input-available-p" "terminal-resized-p"
     "read-byte" "read-byte-timeout"
