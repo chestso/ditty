@@ -54,24 +54,74 @@ static LispObject *builtin_sleep(LispObject *args, Environment *env)
 static volatile sig_atomic_t winch_flag = 1;
 
 #ifdef _WIN32
-static HANDLE tui_stdin_handle = INVALID_HANDLE_VALUE;
+/* Console attachments and stdin classification, resolved once on first use.
+ *
+ * A Windows process reaches the console through its std handles when a
+ * console host launched it (classic conhost, Windows Terminal). But when a
+ * ConPTY embedder spawns it via PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, the
+ * std handles are conhost's echo pipes: stdin never delivers a byte and
+ * stdout is decoded using the console code page. Those cases are
+ * indistinguishable from a deliberate pipe (an MSYS2 pty feeds a working
+ * stdin pipe), so when a std handle is a pipe and the process has a
+ * console, the console (CONIN$/CONOUT$) is kept alongside the pipe: the
+ * ConPTY host delivers keys through the console while the pipe stays
+ * silent, and the MSYS2 pty delivers through the pipe while its hidden
+ * console stays silent. Waiting on both covers both, with no heuristics.
+ *
+ * Only pipes take the console fallback. A file, a character device (NUL,
+ * CON) or a missing handle is a deliberate redirect: the console must not
+ * steal typed keys from it, and stdout must not turn a log file into a
+ * terminal. */
+static HANDLE conin = INVALID_HANDLE_VALUE;  /* console input, or INVALID */
+static HANDLE conout = INVALID_HANDLE_VALUE; /* console output, or INVALID */
+static HANDLE stdin_pipe = INVALID_HANDLE_VALUE; /* stdin when it is a pipe */
+static int stdin_is_file = 0;  /* stdin is a deliberate redirect (read it) */
+static int stdin_eof = 0;      /* the pipe source hit EOF (sticky) */
+static int streams_resolved = 0;
+
 static DWORD saved_in_mode = 0;
 static DWORD saved_out_mode = 0;
+static UINT saved_in_cp = 0;
+static UINT saved_out_cp = 0;
 static int raw_mode_saved = 0;
 
-static void init_tui_handles(void)
+static void win_resolve_streams(void)
 {
-    if (tui_stdin_handle == INVALID_HANDLE_VALUE)
-        tui_stdin_handle = GetStdHandle(STD_INPUT_HANDLE);
+    if (streams_resolved)
+        return;
+    streams_resolved = 1;
+
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (in != INVALID_HANDLE_VALUE && GetConsoleMode(in, &mode)) {
+        conin = in;
+    } else if (in != INVALID_HANDLE_VALUE && GetFileType(in) == FILE_TYPE_PIPE) {
+        stdin_pipe = in;
+        HANDLE h = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode))
+            conin = h;
+        else if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+    } else {
+        stdin_is_file = 1;
+    }
+
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out != INVALID_HANDLE_VALUE && GetConsoleMode(out, &mode)) {
+        conout = out;
+    } else if (out != INVALID_HANDLE_VALUE && GetFileType(out) == FILE_TYPE_PIPE) {
+        HANDLE h = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+            conout = h;
+    }
 }
 
 static int is_tty_input(void)
 {
-    init_tui_handles();
-    if (tui_stdin_handle == INVALID_HANDLE_VALUE)
-        return 0;
-    DWORD mode;
-    return GetConsoleMode(tui_stdin_handle, &mode) != 0;
+    win_resolve_streams();
+    return conin != INVALID_HANDLE_VALUE;
 }
 #else
 static struct termios saved_termios;
@@ -87,11 +137,8 @@ static int is_tty_input(void)
 /* terminal-tty-p needs both streams to be terminals. */
 static int is_tty_output(void)
 {
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode;
-    if (h_out == INVALID_HANDLE_VALUE)
-        return 0;
-    return GetConsoleMode(h_out, &mode) != 0;
+    win_resolve_streams();
+    return conout != INVALID_HANDLE_VALUE;
 }
 #else
 static int is_tty_output(void)
@@ -155,32 +202,27 @@ static int win_queue_pop(unsigned char *out)
     return 1;
 }
 
-/* Queue the bytes of every character key-down record, discarding records that
- * can never produce a byte. WINDOW_BUFFER_SIZE_EVENT records set winch_flag.
- * Returns 1 when a byte is queued, 0 when nothing is available (or stdin is
- * not a console). */
-static int win_input_pending(void)
+/* Read every console input record that is available now, queueing the UTF-8
+ * bytes of each character key-down record and setting winch_flag on a
+ * WINDOW_BUFFER_SIZE_EVENT. Stops as soon as the queue holds a byte, so a
+ * burst larger than the queue is picked up on the next call. */
+static void win_console_pump(void)
 {
-    init_tui_handles();
-    if (tui_stdin_handle == INVALID_HANDLE_VALUE)
-        return 0;
-
-    DWORD mode;
-    if (!GetConsoleMode(tui_stdin_handle, &mode))
-        return 0;
+    if (conin == INVALID_HANDLE_VALUE)
+        return;
 
     for (;;) {
         if (win_queue_count() > 0)
-            return 1;
+            return;
 
         DWORD available = 0;
-        if (!GetNumberOfConsoleInputEvents(tui_stdin_handle, &available) || available == 0)
-            return 0;
+        if (!GetNumberOfConsoleInputEvents(conin, &available) || available == 0)
+            return;
 
         INPUT_RECORD record;
         DWORD consumed = 0;
-        if (!ReadConsoleInputW(tui_stdin_handle, &record, 1, &consumed) || consumed == 0)
-            return 0;
+        if (!ReadConsoleInputW(conin, &record, 1, &consumed) || consumed == 0)
+            return;
 
         if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) {
             winch_flag = 1;
@@ -207,31 +249,99 @@ static int win_input_pending(void)
     }
 }
 
+/* Queue what the stdin pipe holds, at most what fits. A broken pipe or a
+ * read of zero bytes is EOF (sticky): Unix semantics for a closed stdin. */
+static void win_pipe_feed(void)
+{
+    if (stdin_pipe == INVALID_HANDLE_VALUE || stdin_eof)
+        return;
+
+    DWORD available = 0;
+    if (!PeekNamedPipe(stdin_pipe, NULL, 0, NULL, &available, NULL)) {
+        stdin_eof = 1;
+        return;
+    }
+    if (available == 0)
+        return;
+
+    size_t space = WIN_INPUT_QUEUE_CAP - win_queue_count();
+    if (space == 0)
+        return;
+
+    char bytes[WIN_INPUT_QUEUE_CAP];
+    DWORD want = available > space ? (DWORD)space : available;
+    DWORD got = 0;
+    if (!ReadFile(stdin_pipe, bytes, want, &got, NULL) || got == 0)
+        stdin_eof = 1;
+    else
+        win_queue_push(bytes, (int)got);
+}
+
+/* Pump every source once: bytes sit in the queue, and a source at EOF still
+ * counts as readable so the caller can observe the EOF with a read. */
+static int win_input_pending(void)
+{
+    win_resolve_streams();
+    if (stdin_is_file)
+        return 0;
+    win_console_pump();
+    win_pipe_feed();
+    return win_queue_count() > 0 || stdin_eof;
+}
+
+/* Wait for any input source to be ready, up to TIMEOUT_MS (-1 = forever).
+ * Returns 1 when a source woke, 0 on timeout, -1 on failure. */
+static int win_wait_sources(long long timeout_ms)
+{
+    HANDLE sources[2];
+    DWORD n = 0;
+    if (conin != INVALID_HANDLE_VALUE)
+        sources[n++] = conin;
+    if (stdin_pipe != INVALID_HANDLE_VALUE)
+        sources[n++] = stdin_pipe;
+    if (n == 0)
+        return -1;
+
+    DWORD wait_ms = INFINITE;
+    if (timeout_ms >= 0)
+        wait_ms = timeout_ms > 0xFFFFFFFFULL ? 0xFFFFFFFF : (DWORD)timeout_ms;
+
+    DWORD waited = WaitForMultipleObjects(n, sources, FALSE, wait_ms);
+    if (waited == WAIT_TIMEOUT)
+        return 0;
+    if (waited == WAIT_FAILED)
+        return -1;
+    return 1;
+}
+
 /* Return the next byte, WIN_NEXT_TIMEOUT, or WIN_NEXT_EOF. A timeout below 0
- * waits forever. With redirected stdin this reads bytes with ReadFile (no
- * timeout support: the read blocks until data or EOF). */
+ * waits forever. A redirected stdin (file, character device, no handle at
+ * all) is read directly and blocking: those handles never stall, and the
+ * console must not steal typed keys from a deliberate redirect. */
 static int win_next_byte(long long timeout_ms)
 {
     unsigned char byte;
-    if (win_queue_pop(&byte))
-        return (int)byte;
+    win_resolve_streams();
 
-    init_tui_handles();
-    if (tui_stdin_handle == INVALID_HANDLE_VALUE)
-        return WIN_NEXT_EOF;
-
-    DWORD mode;
-    if (!GetConsoleMode(tui_stdin_handle, &mode)) {
+    if (stdin_is_file) {
+        HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
         DWORD read = 0;
-        if (!ReadFile(tui_stdin_handle, &byte, 1, &read, NULL) || read == 0)
+        if (in == INVALID_HANDLE_VALUE || stdin_eof ||
+            !ReadFile(in, &byte, 1, &read, NULL) || read == 0) {
+            stdin_eof = 1;
             return WIN_NEXT_EOF;
+        }
         return (int)byte;
     }
 
     ULONGLONG start = GetTickCount64();
     for (;;) {
-        if (win_input_pending() && win_queue_pop(&byte))
+        win_console_pump();
+        win_pipe_feed();
+        if (win_queue_pop(&byte))
             return (int)byte;
+        if (stdin_eof)
+            return WIN_NEXT_EOF;
 
         DWORD wait_ms = INFINITE;
         if (timeout_ms >= 0) {
@@ -241,7 +351,7 @@ static int win_next_byte(long long timeout_ms)
             wait_ms = (DWORD)((ULONGLONG)timeout_ms - elapsed);
         }
 
-        if (WaitForSingleObject(tui_stdin_handle, wait_ms) == WAIT_TIMEOUT)
+        if (win_wait_sources((long long)wait_ms) <= 0)
             return WIN_NEXT_TIMEOUT;
     }
 }
@@ -301,6 +411,65 @@ static void drain_winch_pipe(void)
 }
 #endif
 
+#ifdef _WIN32
+/* Resize watchdog: WINDOW_BUFFER_SIZE_EVENT covers conhost and ConPTY, but
+ * some hosts do not deliver it, so the wait slices re-check the console
+ * size. The first poll only records the baseline. */
+static int size_rows = 0;
+static int size_cols = 0;
+
+#define WIN_POLL_SLICE_MS 250
+
+static void win_poll_size(void)
+{
+    if (conout == INVALID_HANDLE_VALUE)
+        return;
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (!GetConsoleScreenBufferInfo(conout, &csbi))
+        return;
+    int rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+    int cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    if (size_rows != 0 && (rows != size_rows || cols != size_cols))
+        winch_flag = 1;
+    size_rows = rows;
+    size_cols = cols;
+}
+
+/* Console ctrl handling for raw sessions.
+ *
+ * Clearing ENABLE_PROCESSED_INPUT makes Ctrl+C arrive as byte 0x03 (key
+ * "C-c") instead of a console event, like ISIG being off under Unix raw
+ * mode; the handler still swallows C/BREAK defensively while a raw session
+ * is active. Close, logoff and shutdown restore the console before the
+ * default termination, because the Lisp unwind never runs for them. */
+static BOOL WINAPI win_ctrl_handler(DWORD type)
+{
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT)
+        return raw_mode_saved ? TRUE : FALSE;
+
+    if (raw_mode_saved) {
+        if (conin != INVALID_HANDLE_VALUE)
+            SetConsoleMode(conin, saved_in_mode);
+        if (conout != INVALID_HANDLE_VALUE)
+            SetConsoleMode(conout, saved_out_mode);
+        if (saved_in_cp) {
+            SetConsoleCP(saved_in_cp);
+            SetConsoleOutputCP(saved_out_cp);
+        }
+    }
+    return FALSE;
+}
+
+static void win_install_ctrl_handler(void)
+{
+    static int installed = 0;
+    if (!installed) {
+        SetConsoleCtrlHandler(win_ctrl_handler, TRUE);
+        installed = 1;
+    }
+}
+#endif
+
 /* set-terminal-raw: disable line buffering and local echo on stdin. */
 static LispObject *builtin_set_terminal_raw(LispObject *args, Environment *env)
 {
@@ -314,18 +483,28 @@ static LispObject *builtin_set_terminal_raw(LispObject *args, Environment *env)
         return LISP_TRUE;
 
 #ifdef _WIN32
-    init_tui_handles();
-    if (GetConsoleMode(tui_stdin_handle, &saved_in_mode)) {
+    win_resolve_streams();
+    if (GetConsoleMode(conin, &saved_in_mode)) {
         DWORD new_in = saved_in_mode;
-        new_in &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
-        new_in |= ENABLE_VIRTUAL_TERMINAL_INPUT;
-        if (SetConsoleMode(tui_stdin_handle, new_in))
+        new_in &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT |
+                    ENABLE_QUICK_EDIT_MODE);
+        new_in |= ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS;
+        if (SetConsoleMode(conin, new_in))
             raw_mode_saved = 1;
     }
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (h_out != INVALID_HANDLE_VALUE && GetConsoleMode(h_out, &saved_out_mode)) {
+    if (conout != INVALID_HANDLE_VALUE && GetConsoleMode(conout, &saved_out_mode)) {
         DWORD new_out = saved_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-        SetConsoleMode(h_out, new_out);
+        SetConsoleMode(conout, new_out);
+    }
+    if (raw_mode_saved) {
+        /* Console hosts decode terminal output with the console code page;
+         * UTF-8 frames need 65001 whatever the user's locale is. */
+        saved_in_cp = GetConsoleCP();
+        saved_out_cp = GetConsoleOutputCP();
+        SetConsoleCP(65001);
+        SetConsoleOutputCP(65001);
+        win_install_ctrl_handler();
+        size_rows = size_cols = 0; /* re-arm the resize baseline */
     }
 #else
     if (tcgetattr(STDIN_FILENO, &saved_termios) != 0)
@@ -357,11 +536,15 @@ static LispObject *builtin_restore_terminal(LispObject *args, Environment *env)
         return LISP_TRUE;
 
 #ifdef _WIN32
-    if (tui_stdin_handle != INVALID_HANDLE_VALUE)
-        SetConsoleMode(tui_stdin_handle, saved_in_mode);
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (h_out != INVALID_HANDLE_VALUE)
-        SetConsoleMode(h_out, saved_out_mode);
+    if (conin != INVALID_HANDLE_VALUE)
+        SetConsoleMode(conin, saved_in_mode);
+    if (conout != INVALID_HANDLE_VALUE)
+        SetConsoleMode(conout, saved_out_mode);
+    if (saved_in_cp) {
+        SetConsoleCP(saved_in_cp);
+        SetConsoleOutputCP(saved_out_cp);
+        saved_in_cp = saved_out_cp = 0;
+    }
 #else
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_termios);
 #endif
@@ -380,9 +563,9 @@ static LispObject *builtin_terminal_size(LispObject *args, Environment *env)
     int cols = 0;
 
 #ifdef _WIN32
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    win_resolve_streams();
     CONSOLE_SCREEN_BUFFER_INFO csbi;
-    if (h_out != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h_out, &csbi)) {
+    if (conout != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(conout, &csbi)) {
         rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
         cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
     }
@@ -461,8 +644,10 @@ static LispObject *builtin_terminal_resized_p(LispObject *args, Environment *env
     (void)env;
 
 #ifdef _WIN32
-    /* Pick up WINDOW_BUFFER_SIZE_EVENT records before looking at the flag. */
+    /* Pick up WINDOW_BUFFER_SIZE_EVENT records and poll the size before
+     * looking at the flag. */
     win_input_pending();
+    win_poll_size();
 #else
     ensure_winch_handler();
 #endif
@@ -498,10 +683,10 @@ static LispObject *builtin_terminal_wait(LispObject *args, Environment *env)
     }
 
 #ifdef _WIN32
-    init_tui_handles();
-    DWORD console_mode;
-    if (tui_stdin_handle == INVALID_HANDLE_VALUE ||
-        !GetConsoleMode(tui_stdin_handle, &console_mode)) {
+    win_resolve_streams();
+
+    if (stdin_is_file ||
+        (conin == INVALID_HANDLE_VALUE && stdin_pipe == INVALID_HANDLE_VALUE)) {
         /* Redirected stdin: the caller's read-byte observes data or EOF. */
         return lisp_intern("input");
     }
@@ -510,6 +695,7 @@ static LispObject *builtin_terminal_wait(LispObject *args, Environment *env)
     for (;;) {
         if (win_input_pending())
             return lisp_intern("input");
+        win_poll_size();
         if (winch_flag) {
             winch_flag = 0;
             return lisp_intern("resize");
@@ -522,11 +708,15 @@ static LispObject *builtin_terminal_wait(LispObject *args, Environment *env)
                 return lisp_intern("timeout");
             wait_ms = (DWORD)((ULONGLONG)timeout - elapsed);
         }
+        /* The size poll needs periodic wake-ups even without a timeout. */
+        if (conout != INVALID_HANDLE_VALUE &&
+            (wait_ms == INFINITE || wait_ms > WIN_POLL_SLICE_MS))
+            wait_ms = WIN_POLL_SLICE_MS;
 
-        DWORD waited = WaitForSingleObject(tui_stdin_handle, wait_ms);
-        if (waited == WAIT_TIMEOUT)
+        /* A wake-up may carry only a discarded record: re-check. */
+        if (win_wait_sources((long long)wait_ms) <= 0 &&
+            timeout >= 0 && wait_ms < WIN_POLL_SLICE_MS)
             return lisp_intern("timeout");
-        /* Signalled by input (possibly only a discarded record): re-check. */
     }
 #else
     ensure_winch_handler();
