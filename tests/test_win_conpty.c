@@ -92,7 +92,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    COORD size = {80, 24}; /* cols, rows */
+    COORD size = { 80, 24 }; /* cols, rows */
     HPCON pty = NULL;
     HRESULT hr = CreatePseudoConsole(size, pty_in_r, pty_out_w, 0, &pty);
     if (FAILED(hr)) {
@@ -143,16 +143,16 @@ int main(int argc, char **argv)
 
     /* Feed the pty like a terminal frontend would. */
     DWORD written;
-    Sleep(1200); /* startup, raw mode, the caps event (probe deadline) */
+    Sleep(1200);                                      /* startup, raw mode, the caps event (probe deadline) */
     WriteFile(pty_in_w, "\x1b[A", 3, &written, NULL); /* arrow up */
     Sleep(400);
     WriteFile(pty_in_w, "ab", 2, &written, NULL);
     Sleep(400);
     WriteFile(pty_in_w, "\r", 1, &written, NULL);
     Sleep(400);
-    COORD bigger = {100, 30}; /* cols, rows */
+    COORD bigger = { 100, 30 }; /* cols, rows */
     ResizePseudoConsole(pty, bigger);
-    Sleep(1500); /* the resize must arrive within the wait slices */
+    Sleep(1500);                                    /* the resize must arrive within the wait slices */
     WriteFile(pty_in_w, "\x03", 1, &written, NULL); /* Ctrl+C, not a kill */
     Sleep(1200);
     WriteFile(pty_in_w, "q", 1, &written, NULL);

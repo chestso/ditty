@@ -7,9 +7,11 @@
 ;;   SIZE <rows . cols>, TTYP <#t>, EVENT caps, EVENT key <name>,
 ;;   EVENT resize <rows> <cols>, BYE.
 (require 'terminal)
+
 (use-package 'terminal)
 
 (define out (open (getenv "DITTY_WIN_CONPTY_LOG") "w"))
+
 (define (say s) (write-string out s) (write-string out "\n"))
 
 (say (format #f "SIZE ~a" (terminal-size)))
@@ -23,8 +25,9 @@
      ((terminal-mouse-event? ev) (say "EVENT mouse"))
      ((terminal-focus-event? ev) (say "EVENT focus"))
      ((eq? (cdr (assoc 'type ev)) 'resize)
-      (say (format #f "EVENT resize ~a ~a"
-                   (cdr (assoc 'rows ev)) (cdr (assoc 'cols ev)))))
+      (say
+       (format #f "EVENT resize ~a ~a"
+        (cdr (assoc 'rows ev)) (cdr (assoc 'cols ev)))))
      ((eq? (cdr (assoc 'type ev)) 'capabilities) (say "EVENT caps"))
      (t (say "EVENT other")))
    (if (and (terminal-key-event? ev) (equal? (terminal-key-name ev) "q"))
@@ -33,4 +36,5 @@
  nil)
 
 (say "BYE")
+
 (close out)

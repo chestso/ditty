@@ -72,11 +72,11 @@ static volatile sig_atomic_t winch_flag = 1;
  * CON) or a missing handle is a deliberate redirect: the console must not
  * steal typed keys from it, and stdout must not turn a log file into a
  * terminal. */
-static HANDLE conin = INVALID_HANDLE_VALUE;  /* console input, or INVALID */
-static HANDLE conout = INVALID_HANDLE_VALUE; /* console output, or INVALID */
+static HANDLE conin = INVALID_HANDLE_VALUE;      /* console input, or INVALID */
+static HANDLE conout = INVALID_HANDLE_VALUE;     /* console output, or INVALID */
 static HANDLE stdin_pipe = INVALID_HANDLE_VALUE; /* stdin when it is a pipe */
-static int stdin_is_file = 0;  /* stdin is a deliberate redirect (read it) */
-static int stdin_eof = 0;      /* the pipe source hit EOF (sticky) */
+static int stdin_is_file = 0;                    /* stdin is a deliberate redirect (read it) */
+static int stdin_eof = 0;                        /* the pipe source hit EOF (sticky) */
 static int streams_resolved = 0;
 
 static DWORD saved_in_mode = 0;

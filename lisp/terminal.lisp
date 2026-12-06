@@ -1054,7 +1054,7 @@
         (if tty-p
           (progn (princ *terminal-probe*)
             (set! probe-deadline
-              (+ (current-time-ms) *terminal-probe-deadline-ms*)))
+             (+ (current-time-ms) *terminal-probe-deadline-ms*)))
           (deliver
            (list (cons 'type 'capabilities)
             (cons 'caps (terminal-capabilities-from-replies nil))))))
