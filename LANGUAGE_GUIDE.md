@@ -6,6 +6,7 @@ For per-function documentation with parameters, return values, and examples, see
 
 ## Table of Contents
 
+- [Quick Start](#quick-start)
 - [Understanding Lisp Evaluation](#understanding-lisp-evaluation)
 - [Data Types](#data-types)
 - [Special Forms](#special-forms)
@@ -14,10 +15,47 @@ For per-function documentation with parameters, return values, and examples, see
 - [Truthy/Falsy Values](#truthyfalsy-values)
 - [Pattern Matching](#pattern-matching)
 - [Error Handling](#error-handling)
+- [File Streams](#file-streams)
 - [Package System](#package-system)
 - [Library System](#library-system)
 - [Tail Recursion Optimization](#tail-recursion-optimization)
 - [Quick Examples](#quick-examples)
+
+## Quick Start
+
+```lisp
+; Arithmetic and variables
+(define x 10)
+(+ x 20)                             ; => 30
+
+; Functions
+(define square (lambda (n) (* n n)))
+(square 5)                           ; => 25
+
+; Named functions (defun macro)
+(defun cube (n) (* n n n))
+(cube 3)                             ; => 27
+
+; Optional and rest parameters
+(defun flex (a &optional b &rest rest)
+  (list a b rest))
+(flex 1 2 3 4 5)                     ; => (1 2 (3 4 5))
+
+; Lists
+(map (lambda (x) (* x 2)) '(1 2 3))  ; => (2 4 6)
+(filter even? '(1 2 3 4 5 6))        ; => (2 4 6)
+
+; Strings with Unicode
+(length "Hello, 世界! 🌍")            ; => 12
+
+; Conditionals
+(if (> 10 5) "yes" "no")             ; => "yes"
+
+; Error handling
+(condition-case err
+  (/ 1 0)
+  (error (format nil "caught: ~A" (error-message err))))
+```
 
 ## Understanding Lisp Evaluation
 
@@ -202,6 +240,16 @@ As McCarthy later reflected, the survival of S-expressions and the disappearance
 - **Symbols**: Interned names with optional docstrings (used for variables, functions)
 - **Keywords**: Self-evaluating interned symbols starting with `:` (e.g., `:foo`, `:key`)
 - **Lambda Functions**: User-defined closures with lexical scoping
+
+Type predicates: `null?`, `atom?`, `pair?`, `list?`, `integer?`, `boolean?`,
+`number?`, `string?`, `char?`, `symbol?`, `keyword?`, `vector?`,
+`hash-table?`, `function?`, `callable?`, `error?`, `regex?`.
+
+### Strings and Unicode
+
+Strings are full UTF-8. `length`, `substring`, and `string-ref` use codepoint
+indexing rather than byte indexing, so multi-byte characters (CJK, emoji, etc.)
+are handled correctly: `(length "Hello, 世界! 🌍")` is 12.
 
 ### String Escapes
 
@@ -764,6 +812,11 @@ The same documentation is available at runtime via `(documentation 'symbol)`:
 (doc 'pair?)             ; => shorthand for (documentation ...)
 ```
 
+### Regular Expressions
+
+Regex support uses PCRE2 with UTF-8 support. See [BUILTIN_REFERENCE.md](BUILTIN_REFERENCE.md)
+for the regex functions and their patterns.
+
 ## Naming Conventions
 
 Ditty Lisp follows modern Lisp naming conventions:
@@ -1072,6 +1125,14 @@ direct child of `error`: it matches a handler of that exact name or the
 ```lisp
 (signal 'my-custom-error "Custom error message")
 ```
+
+## File Streams
+
+File streams auto-detect their line-ending style (LF or CRLF) when opened for
+reading and transparently preserve it on write, Emacs Lisp style. `write-string`
+and `write-line` translate any embedded `\n` to the stream's stored EOL, so
+tools like source formatters can round-trip Windows files without any manual
+`\r` handling.
 
 ## Package System
 
@@ -1670,6 +1731,8 @@ message_count                        ; => 2
 ## See Also
 
 - [BUILTIN_REFERENCE.md](BUILTIN_REFERENCE.md) - Auto-generated reference for all built-in functions, macros, and variables
-- [README.md](README.md) - Project overview, building, embedding, and C API reference
+- [USAGE.md](USAGE.md) - Command-line tools, REPL, and `flare` syntax highlighter CLI
+- [EMBEDDING.md](EMBEDDING.md) - C API reference, object representation, Boehm GC rules, and Flare highlighting API
+- [CONTRIBUTING.md](CONTRIBUTING.md) - Build instructions, tests, and project architecture
 - [tests/](tests/) - Test files with more examples
 - [docstrings/](docstrings/) - Per-function documentation source files

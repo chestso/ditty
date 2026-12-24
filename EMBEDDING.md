@@ -2,7 +2,7 @@
 
 Ditty is a self-contained C library (`libditty.a`) that can be integrated into any C project. This document covers the embedder-facing API, the tagged-pointer object representation, and the Boehm GC rules you must follow when holding live `LispObject *` values in your own structs.
 
-For the Lisp language itself, see [LANGUAGE_GUIDE.md](LANGUAGE_GUIDE.md) (concepts) and [BUILTIN_REFERENCE.md](BUILTIN_REFERENCE.md) (function reference). For build instructions, see [README.md](README.md).
+For the Lisp language itself, see [LANGUAGE_GUIDE.md](LANGUAGE_GUIDE.md) (concepts) and [BUILTIN_REFERENCE.md](BUILTIN_REFERENCE.md) (function reference). For build instructions, see [CONTRIBUTING.md](CONTRIBUTING.md). For the command-line tools, see [USAGE.md](USAGE.md).
 
 ## Minimal example
 
@@ -158,6 +158,10 @@ error that is signaled carries the stack where it was raised. A returned
 | `lisp_sf_kind(sym)` | Return `SfKind` for special form, or `-1`     |
 | `lisp_sf_count()`   | Return number of special forms (currently 17) |
 
+`lisp_sf_kind()` classifies special forms by role (quote, define, control,
+macro-def, binding, body, exception). Flare uses it for accurate highlighting
+without hardcoded keyword lists; embedders can use it the same way.
+
 ### Object inspection
 
 | Function                 | Description                     |
@@ -223,6 +227,18 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 | `env_lookup_in_package(env, sym, package)` | Look up variable in specific package |
 | `env_set(env, sym, value)`                 | Update existing variable             |
 | `env_current_package(env)`                 | Get current package symbol           |
+
+## Flare syntax highlighting
+
+Flare is a built-in syntax highlighting module (compiled into `libditty.a`)
+that produces ANSI terminal output at 8-color, 16-color, 256-color, and
+truecolor depths. Its public API is in `<ditty/highlight.h>`.
+
+- **Runtime-driven classification**: Uses the ditty `Environment` as the single source of truth for symbol classification — no parallel hardcoded keyword lists
+- **Two lexers**: Ditty Lisp and CommonMark/Markdown (fenced code blocks with `lisp`/`ditty` info strings are sub-lexed through the Lisp lexer)
+- **Four built-in styles**: Dracula, Monokai, GitHub Dark, GitHub Light
+- **Modular pipeline**: Lex → [Reflow] → Format. Lex and Reflow implement the `FlareTokenSource` vtable (swappable). The formatter consumes a `FlareStyle` lookup table — reusable across formatters (e.g., ANSI terminal, HTML). Reflow wraps text at word boundaries when a `FlareLayout` width is provided
+- **`flare` CLI**: A `cat`-like tool that highlights source files to the terminal, with auto-detection of file language. See [USAGE.md](USAGE.md)
 
 ## Object representation & GC
 

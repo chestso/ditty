@@ -52,6 +52,26 @@ Build modes (passed to `../configure`):
 - **`--enable-debug`**: unsanitized debug (`-O0 -g3`)
 - **`--enable-release`**: optimized (`-O3 -DNDEBUG`)
 
+### Windows (MSYS2 UCRT64)
+
+Ditty builds natively on Windows using MSYS2/UCRT64. The `#ifdef _WIN32`
+guards in the source handle Windows-specific APIs (file paths, timing,
+environment variables). The interactive REPL requires
+[nacre](https://github.com/chestso/nacre), which also builds natively
+on Windows via MSYS2.
+
+```bash
+# In an MSYS2 UCRT64 shell:
+./autogen.sh
+mkdir build && cd build
+../configure --prefix=$HOME/.local
+make -j$(nproc)
+make check
+make install
+```
+
+`scripts/build-ucrt64.sh` automates the same flow.
+
 ### Useful make targets
 
 Run from the `build/` directory:
@@ -63,6 +83,18 @@ Run from the `build/` directory:
 | `make format`  | clang-format on C, shfmt on shell, dprint on Markdown, lisp-fmt on Lisp      |
 | `make install` | Install library, headers, REPL, `flare`, pkg-config files                    |
 | `make bear`    | Produce `compile_commands.json` for clangd (runs clean + rebuild under bear) |
+
+### Install
+
+`make install` installs:
+
+- `ditty` executable
+- `flare` executable (syntax highlighting CLI)
+- `libditty.a` static library (interpreter + syntax highlighting)
+- Header files to `$(includedir)/ditty/` (including `highlight.h` for Flare)
+- `ditty.pc` pkg-config file
+- `lisp-fmt.lisp` Lisp source formatter
+- `emacs/ditty-mode.el` to `$(datadir)/emacs/site-lisp/ditty/`
 
 ## Running tests
 
@@ -90,7 +122,12 @@ C tests (`test_sf_kind`, `test_file_utils`, `test_token_type`, `test_color`, `te
 
 These run as part of `make check` alongside the Lisp tests.
 
-### Emacs major mode tests
+### Emacs major mode
+
+An Emacs major mode for ditty source (`ditty-mode.el`) lives in `emacs/` and is
+installed by `make install` to `$(datadir)/emacs/site-lisp/ditty/`. See
+[emacs/README.md](emacs/README.md) or the `;;; Commentary:` section at the top
+of `emacs/ditty-mode.el` for installation and usage instructions.
 
 The Emacs major mode has ERT tests and byte-compilation targets (Emacs is not a build dependency):
 

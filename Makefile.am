@@ -22,6 +22,7 @@ EXTRA_DIST = \
     ditty.desktop.in \
     README.md \
     LANGUAGE_GUIDE.md \
+    USAGE.md \
     COPYING \
     .clang-format \
     lisp/lisp-fmt.lisp \
