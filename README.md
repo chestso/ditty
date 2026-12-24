@@ -51,7 +51,6 @@ Third-party libraries ditty builds against, all under permissive licenses:
 
 - [Boehm GC](https://github.com/ivmai/bdwgc) — conservative garbage collector used for automatic memory management
 - [PCRE2](https://github.com/PCRE2Project/pcre2) — regular expression engine
-- [nacre](https://github.com/chestso/nacre) — optional terminal UI library for the interactive REPL
 
 ## License
 
