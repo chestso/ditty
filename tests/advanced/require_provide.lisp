@@ -146,6 +146,29 @@
   (progn (delete-file "pkg-test-feature.lisp")))
 
 ;; ===========================================
+;; require refuses library names with path separators or ".."
+;; ===========================================
+(unwind-protect
+  (progn
+    (mkdir "req-escape-dir")
+    ;; A file one level above the search directory. If require accepted
+    ;; "../req-escape-secret" it would load this file.
+    (define secret-file (open "req-escape-secret.lisp" "w"))
+    (write-line secret-file "(define req-escape-ran #t)")
+    (write-line secret-file "(provide 'req-escape-secret)")
+    (close secret-file)
+    (define saved-load-path *load-path*)
+    (set! *load-path* (list "req-escape-dir"))
+    (assert-error (require "../req-escape-secret")
+     "require refuses ../ in a library name")
+    (assert-false (bound? 'req-escape-ran)
+     "file outside the load path must not run")
+    (set! *load-path* saved-load-path))
+  (progn
+    (delete-file "req-escape-secret.lisp")
+    (delete-directory "req-escape-dir")))
+
+;; ===========================================
 ;; require accepts string argument (converted to symbol)
 ;; ===========================================
 (unwind-protect

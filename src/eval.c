@@ -10,7 +10,7 @@ static LispObject *eval_define(LispObject *args, Environment *env);
 static LispObject *eval_set_bang(LispObject *args, Environment *env);
 static LispObject *eval_lambda(LispObject *args, Environment *env);
 static LispObject *eval_defmacro(LispObject *args, Environment *env);
-static LispObject *eval_quasiquote(LispObject *expr, Environment *env);
+static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level);
 static LispObject *expand_macro(LispObject *macro, LispObject *args, Environment *env);
 static LispObject *eval_let(LispObject *args, Environment *env, int in_tail_position);
 static LispObject *eval_let_star(LispObject *args, Environment *env, int in_tail_position);
@@ -178,7 +178,7 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
             if (rest == NIL) {
                 return lisp_raise_typed(sym_program_error, "quasiquote requires an argument");
             }
-            return eval_quasiquote(lisp_car(rest), env);
+            return eval_quasiquote(lisp_car(rest), env, 1);
         }
 
         if (first == sym_if) {
@@ -712,26 +712,60 @@ static LispObject *eval_defmacro(LispObject *args, Environment *env)
     return macro;
 }
 
-static LispObject *eval_quasiquote(LispObject *expr, Environment *env)
+/* Evaluate a quasiquote template. LEVEL is the number of open backquotes
+ * (1 for the outermost template). A nested quasiquote adds one level and an
+ * unquote removes one; evaluation happens only when the level reaches zero. */
+static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level)
 {
     /* Base cases: atoms are returned as-is */
     if (expr == NIL || LISP_TYPE(expr) != LISP_CONS) {
         return expr;
     }
 
-    /* Check if this is an unquote: (unquote expr) => ,expr */
     LispObject *first = lisp_car(expr);
+
+    /* Check if this is an unquote: (unquote expr) => ,expr */
     if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_unquote) {
         LispObject *rest = lisp_cdr(expr);
         if (rest == NIL) {
             return lisp_raise_typed(sym_program_error, "unquote requires an argument");
         }
-        /* Evaluate the unquoted expression */
-        return lisp_eval_internal(lisp_car(rest), env, 0);
+        if (level <= 1) {
+            /* Evaluate the unquoted expression */
+            return lisp_eval_internal(lisp_car(rest), env, 0);
+        }
+        /* Still inside an inner quasiquote: keep the unquote form, with its
+         * argument processed one level down. */
+        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level - 1);
+        return lisp_make_cons(sym_unquote, lisp_make_cons(inner, NIL));
+    }
+
+    /* Nested quasiquote: keep the form and add a level for its body. */
+    if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_quasiquote) {
+        LispObject *rest = lisp_cdr(expr);
+        if (rest == NIL) {
+            return lisp_raise_typed(sym_program_error, "quasiquote requires an argument");
+        }
+        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level + 1);
+        return lisp_make_cons(sym_quasiquote, lisp_make_cons(inner, NIL));
+    }
+
+    /* Unquote-splicing inside an inner quasiquote: keep the form, with its
+     * argument processed one level down. At the outer level it is handled
+     * when scanning a list element. */
+    if (level > 1 && first != NULL && LISP_TYPE(first) == LISP_SYMBOL &&
+        first == sym_unquote_splicing) {
+        LispObject *rest = lisp_cdr(expr);
+        if (rest == NIL) {
+            return lisp_raise_typed(sym_program_error,
+                                    "unquote-splicing requires an argument");
+        }
+        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level - 1);
+        return lisp_make_cons(sym_unquote_splicing, lisp_make_cons(inner, NIL));
     }
 
     /* Check if this is unquote-splicing at the beginning: (unquote-splicing expr) => ,@expr */
-    if (first != NULL && LISP_TYPE(first) == LISP_CONS) {
+    if (level == 1 && first != NULL && LISP_TYPE(first) == LISP_CONS) {
         LispObject *first_first = lisp_car(first);
         if (first_first != NULL && LISP_TYPE(first_first) == LISP_SYMBOL && first_first == sym_unquote_splicing) {
             LispObject *splice_rest = lisp_cdr(first);
@@ -741,7 +775,7 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env)
             /* Evaluate the splice expression */
             LispObject *splice_value = lisp_eval_internal(lisp_car(splice_rest), env, 0);
             /* Append the rest of the quasiquoted list */
-            LispObject *rest_result = eval_quasiquote(lisp_cdr(expr), env);
+            LispObject *rest_result = eval_quasiquote(lisp_cdr(expr), env, level);
             /* Splice the evaluated list into the result */
             if (splice_value == NIL) {
                 return rest_result;
@@ -775,9 +809,9 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env)
     }
 
     /* Recursively process the car and cdr */
-    LispObject *car_result = eval_quasiquote(first, env);
+    LispObject *car_result = eval_quasiquote(first, env, level);
 
-    LispObject *cdr_result = eval_quasiquote(lisp_cdr(expr), env);
+    LispObject *cdr_result = eval_quasiquote(lisp_cdr(expr), env, level);
 
     /* Rebuild the cons cell */
     return lisp_make_cons(car_result, cdr_result);
@@ -1176,23 +1210,32 @@ static LispObject *eval_cond(LispObject *args, Environment *env, int in_tail_pos
     return NIL;
 }
 
-static int objects_equal(LispObject *a, LispObject *b)
+/* Compare a case key against a literal value. Symbols and keywords are
+ * interned, so identity is equality; characters, numbers, strings and
+ * booleans match by value. */
+static int case_value_equal(LispObject *a, LispObject *b)
 {
-    if (LISP_TYPE(a) != LISP_TYPE(b)) {
+    if (a == b)
+        return 1;
+    if (a == NULL || b == NULL)
         return 0;
-    }
+    if (LISP_TYPE(a) != LISP_TYPE(b))
+        return 0;
 
     switch (LISP_TYPE(a)) {
     case LISP_INTEGER:
         return LISP_INT_VAL(a) == LISP_INT_VAL(b);
     case LISP_NUMBER:
         return LISP_NUM_VAL(a) == LISP_NUM_VAL(b);
+    case LISP_CHAR:
+        return LISP_CHAR_VAL(a) == LISP_CHAR_VAL(b);
     case LISP_STRING:
         return strcmp(LISP_STR_VAL(a), LISP_STR_VAL(b)) == 0;
+    case LISP_SYMBOL:
+    case LISP_KEYWORD:
+        return a == b;
     case LISP_BOOLEAN:
         return LISP_BOOL_VAL(a) == LISP_BOOL_VAL(b);
-    case LISP_NIL:
-        return 1;
     default:
         return 0;
     }
@@ -1228,14 +1271,18 @@ static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_pos
             return NIL;
         }
 
-        /* Compare key with each value in the list */
+        /* Compare key with each literal value in the list. Values are not
+         * evaluated; a quoted datum reads as a non-empty list and is refused. */
         if (LISP_TYPE(values) == LISP_CONS) {
             LispObject *val_list = values;
             while (val_list != NIL && val_list != NULL) {
                 LispObject *val = lisp_car(val_list);
-                LispObject *val_result = lisp_eval_internal(val, env, 0);
+                if (LISP_TYPE(val) == LISP_CONS) {
+                    return lisp_raise_typed(sym_program_error,
+                                            "case value must not be a list");
+                }
 
-                if (objects_equal(key, val_result)) {
+                if (case_value_equal(key, val)) {
                     if (result != NIL && result != NULL) {
                         /* Matching clause result is in tail position (implicit progn) */
                         return eval_progn(result, env, in_tail_position);

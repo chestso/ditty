@@ -607,6 +607,21 @@ const char *file_dirname(const char *path, char *buf, size_t size)
     return buf;
 }
 
+/* A library name is a bare name: no path separators and no "..". */
+static int library_name_is_bare(const char *name)
+{
+    if (!name || !name[0])
+        return 0;
+
+    for (const char *p = name; *p; p++) {
+        if (*p == '/' || *p == '\\')
+            return 0;
+        if (p[0] == '.' && p[1] == '.')
+            return 0;
+    }
+    return 1;
+}
+
 /* Try to find a library file in a single directory.
  * Tries <dir>/<name>.lisp, then <dir>/<name>/<name>.lisp.
  * Returns resolved path on success, NULL on failure.
@@ -635,6 +650,8 @@ const char *file_resolve_library_in_dirs(const char *name,
         return NULL;
     if (!dirs || n_dirs <= 0)
         return NULL;
+    if (!library_name_is_bare(name))
+        return NULL;
 
     for (int i = 0; i < n_dirs; i++) {
         const char *dir = dirs[i];
@@ -649,6 +666,8 @@ const char *file_resolve_library_in_dirs(const char *name,
 const char *file_resolve_library(const char *name, char *resolved, size_t resolved_size)
 {
     if (!name || !name[0] || !resolved || resolved_size == 0)
+        return NULL;
+    if (!library_name_is_bare(name))
         return NULL;
 
     char path_buf[4096];
