@@ -19,7 +19,6 @@ EXTRA_DIST = \
     http_idna.h \
     http_url.h \
     http_addr_policy.h \
-    http_sigpipe.h \
     ditty_clock.h
 
 .PHONY: ditty_version_force
@@ -64,11 +63,6 @@ DOC_FILES = \
 
 docstrings.gen.h: $(top_srcdir)/scripts/gen-docstrings.sh $(DOC_FILES)
 	$(top_srcdir)/scripts/gen-docstrings.sh $(top_srcdir)/docstrings > docstrings.gen.h.tmp && mv docstrings.gen.h.tmp $@
-
-# TLS backend: mbedTLS, compiled when configure finds it.
-if TLS_MBEDTLS
-TLS_SOURCE = http_tls_mbedtls.c
-endif
 
 # Main lisp library
 libditty_a_SOURCES = \
@@ -131,7 +125,7 @@ libditty_a_SOURCES = \
     http_idna.c \
     http_url.c \
     http_addr_policy.c \
-    $(TLS_SOURCE)
+    tls.c
 
 libditty_a_CPPFLAGS = \
     -I$(top_srcdir)/include \

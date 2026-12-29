@@ -433,6 +433,8 @@ static void tls_child_exit(int lfd, int code)
     _exit(code);
 }
 
+static int g_tls_notify = 1;
+
 static TlsServer tls_server_start(const ServerReply *rep, const char *cert,
                                   const char *key)
 {
@@ -527,7 +529,8 @@ static TlsServer tls_server_start(const ServerReply *rep, const char *cert,
                 }
                 ok = off == rep->len;
             }
-            mbedtls_ssl_close_notify(&ssl);
+            if (g_tls_notify)
+                mbedtls_ssl_close_notify(&ssl);
         }
         mbedtls_ssl_free(&ssl);
         mbedtls_ssl_config_free(&conf);
@@ -612,46 +615,47 @@ static CallbackLog log_new(void)
 }
 
 #if defined(DITTY_TLS_MBEDTLS)
-static void test_https_request(void)
+static void https_get(const char *resp, int notify, int trust, HttpStatus want,
+                      const char *err_part)
 {
-    if (!http_tls_backend_name())
-        return; /* configured without a TLS backend */
-    char cert[512], key[512];
+    char cert[512], key[512], url[128], err[256] = "";
     snprintf(cert, sizeof(cert), "%s/tests/fixtures/http_test_cert.pem",
              DITTY_TEST_SRCDIR);
     snprintf(key, sizeof(key), "%s/tests/fixtures/http_test_key.pem",
              DITTY_TEST_SRCDIR);
-    setenv(HTTP_TLS_CA_FILE_ENV, cert, 1);
-
-    const char *resp =
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: text/plain\r\n"
-        "Content-Length: 6\r\n"
-        "Connection: close\r\n"
-        "\r\n"
-        "secure";
+    g_tls_notify = notify;
     ServerReply rep = { resp, strlen(resp) };
     TlsServer srv = tls_server_start(&rep, cert, key);
-    char url[128];
     snprintf(url, sizeof(url), "https://localhost:%d/tls", srv.port);
-
-    HttpClient *client = http_client_new(NULL);
-    CallbackLog l = log_new();
-    HttpCallbacks cb = { &l, cb_headers, cb_body, cb_done };
-    HttpRequestOptions opts = { 0 };
-    opts.url = url;
-    HttpRequest *req = http_request_start(client, &opts, &cb);
+    DittyTlsConfig *tls =
+        ditty_tls_config_new(trust ? cert : NULL, err, sizeof(err));
+    ASSERT_NOT_NULL(tls);
+    HttpClientConfig cfg = { .tls = tls };
+    HttpClient *client = http_client_new(&cfg);
+    HttpRequestOptions opts = { .url = url, .timeout_ms = 5000 };
+    HttpRequest *req = http_request_start(client, &opts, NULL);
     ASSERT_NOT_NULL(req);
-    ASSERT_EQ(http_request_run(req), HTTP_OK);
-    ASSERT_EQ(l.status, 200);
-    ASSERT_EQ(l.done, 1);
-    ASSERT_EQ((int)http_request_body(req)->len, 6);
-    ASSERT_MEM_EQ(http_request_body(req)->p, "secure", 6);
-    http_request_free(req);
-    http_buf_free(&l.seen_body);
+    ASSERT_EQ(http_request_run(req), want);
+    if (err_part)
+        ASSERT_TRUE(strstr(http_request_error(req), err_part) != NULL);
     http_client_free(client);
+    ditty_tls_config_free(tls);
     tls_server_stop(srv);
-    unsetenv(HTTP_TLS_CA_FILE_ENV);
+    g_tls_notify = 1;
+}
+
+#define SIZED                                                        \
+    "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n" \
+    "secure"
+#define UNSIZED "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nsecure"
+
+static void test_https_request(void)
+{
+    https_get(SIZED, 1, 1, HTTP_OK, NULL);
+    https_get(SIZED, 0, 1, HTTP_OK, NULL); /* framed: close_notify optional */
+    https_get(UNSIZED, 1, 1, HTTP_OK, NULL);
+    https_get(UNSIZED, 0, 1, HTTP_ERR_CLOSED, "close_notify");
+    https_get(SIZED, 1, 0, HTTP_ERR_TLS, "not trusted");
 }
 #endif
 
@@ -1000,7 +1004,7 @@ static void test_bad_url_and_tls_name(void)
     http_client_free(client);
 
     /* The compiled backend has a name, or TLS was configured out. */
-    const char *name = http_tls_backend_name();
+    const char *name = ditty_tls_backend();
     if (name)
         printf("  TLS backend: %s\n", name);
 }

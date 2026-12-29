@@ -25,6 +25,7 @@
 #define DITTY_HTTP_H
 
 #include <ditty/net.h>
+#include <ditty/tls.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -100,10 +101,6 @@ typedef struct HttpSource
 #define HTTP_DEFAULT_BODY_MAX  (4u * 1024u * 1024u)
 #define HTTP_BODY_MAX_UNCAPPED ((size_t)-1)
 
-/* Extra trust-anchor file read by the TLS backend at init. It adds to
- * the system store (a private CA, a self-signed test cert). */
-#define HTTP_TLS_CA_FILE_ENV "DITTY_TLS_CA_FILE"
-
 /* Connect policy bits. PUBLIC_ONLY drops loopback/private/link-local
  * addresses from the resolved list (mixed answers keep the public
  * subset); 0 = unrestricted. */
@@ -173,6 +170,7 @@ typedef struct HttpClientConfig
     int keepalive;
     /* Idle window for pooled connections (ms). <= 0 = default. */
     int keepalive_idle_ms;
+    DittyTlsConfig *tls;
 } HttpClientConfig;
 
 typedef struct HttpClient HttpClient;
@@ -187,10 +185,6 @@ void http_client_free(HttpClient *client);
 
 /* Close all pooled idle connections (keeps the client usable). */
 void http_client_close_idle(HttpClient *client);
-
-/* Name of the compiled-in TLS backend ("mbedtls"), or NULL when TLS
- * was compiled out (--with-tls=none). */
-const char *http_tls_backend_name(void);
 
 /* ---------------------------------------------------------------- */
 /* Request + callback contract                                       */

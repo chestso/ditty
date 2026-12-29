@@ -179,12 +179,6 @@ void http_client_close_idle(HttpClient *client)
     http_pool_flush(&client->pool);
 }
 
-const char *http_tls_backend_name(void)
-{
-    const HttpTlsBackend *b = http_tls_backend();
-    return b ? b->name : NULL;
-}
-
 /* ---------------------------------------------------------------- */
 /* Request lifecycle                                                 */
 /* ---------------------------------------------------------------- */

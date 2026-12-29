@@ -127,8 +127,6 @@ if test "x$tls_backend" = "xnone" && test "x$with_tls" = "xnone"; then
 fi
 AC_SUBST([TLS_LIBS])
 AC_SUBST([TLS_CFLAGS])
-AM_CONDITIONAL([TLS_MBEDTLS], [test "x$tls_backend" = "xmbedtls"])
-AM_CONDITIONAL([TLS_NONE], [test "x$tls_backend" = "xnone"])
 
 # nacre is optional (enables TUI REPL when available).
 # The floor here and CI's checkout tag move together: this is the release the

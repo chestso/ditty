@@ -35,14 +35,9 @@ struct HttpInflate;
 struct HttpConnection
 {
     int fd;
-    /* Opaque backend context, or NULL for plain HTTP — and NOT a
-     * completion flag: the handshake phase creates it on its first
-     * attempt, so it is non-NULL while the handshake is still in flight.
-     * `phase` is what says whether the handshake finished, and the phase
-     * machine is the only path into SENDING, so the read/write dispatch
-     * below (which routes on this field) is never reached early. */
-    void *tls_ctx;
-    const HttpTlsBackend *tls;
+    int use_tls; /* 1 = https */
+    DittyTls *tls; /* non-NULL once a TLS session exists */
+    DittyTlsConfig *tls_config;
     HttpResponse resp;
     int http_minor; /* the response head's real minor: "1.1" was
                        hard-coded into the wire tap before the head
@@ -101,7 +96,7 @@ struct HttpConnection
     HttpConnection *free_next; /* client free list link */
     char host[256];            /* Host header value of the serialized request
                                    (http_host_header_value, set at queue time
-                                   when the scheme — tls != NULL — is known). */
+                                   when the scheme — use_tls — is known). */
     char tls_host[256];        /* bare hostname (no port): TLS SNI + cert
                                    verification target. The async handshake
                                    path must NOT feed a ported value to the
@@ -130,7 +125,6 @@ struct HttpConnection
      * (http_handshake_left over hs_t0) and the interest one reader
      * (http_connection_source). */
     double hs_t0;
-    int hs_want_write;
 
     unsigned want;     /* HTTP_IO_*: what the last blocked I/O needs */
     uint64_t progress; /* bytes moved; never reset while connected */

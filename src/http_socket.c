@@ -49,14 +49,9 @@
 #include <unistd.h>
 #endif
 
-/* The SIGPIPE seam: a socket whose peer has closed must answer EPIPE,
- * never take the process down. Included after the platform headers
- * because it needs <sys/socket.h> for SO_NOSIGPIPE. */
-#include "http_sigpipe.h"
-
-/* The one clock (clock.h) for the connect walk's per-attempt
- * budget. Included after winsock2.h on Windows (clock.h pulls in
- * <windows.h>, and winsock2.h must come first — house rule). */
+/* The one clock for the connect walk's per-attempt budget. Included
+ * after winsock2.h on Windows (ditty_clock.h pulls in <windows.h>, and
+ * winsock2.h must come first). */
 #include "ditty_clock.h"
 
 /* ---------------------------------------------------------------- */
@@ -83,6 +78,13 @@ const char *http_sock_errstr(void)
  * so pull it in via the shared connection layout. */
 #define HTTP_TRANSPORT_LAYOUT_HERE
 #include "http_connection.h"
+
+static const char *conn_io_error(const HttpConnection *conn)
+{
+    if (conn->tls && *ditty_tls_error(conn->tls))
+        return ditty_tls_error(conn->tls);
+    return http_sock_errstr();
+}
 
 /* Record a failure reason on the connection (always-set contract).
  * printf-shaped, capped at HTTP_ERR_DETAIL_MAX; the tail truncates
@@ -368,18 +370,7 @@ static int conn_redial(HttpConnection *conn)
     if (conn->body_started || conn->head_len > 0 || conn->scratch_len > 0)
         return 0;
     conn->redial_ok = 0; /* one redial per exchange */
-    /* The channel closes. The TLS close is a write (a close_notify
-     * record) and the peer may be gone: guarded, like
-     * http_connection_close. */
-    if (conn->tls_ctx && conn->tls && conn->tls->close) {
-        HttpSigpipeGuard sp;
-        http_sigpipe_guard_enter(&sp);
-        conn->tls->close(conn->tls_ctx);
-        http_sigpipe_guard_leave(&sp, 1);
-    }
-    conn->tls_ctx = NULL;
-    ditty_net_close(conn->fd);
-    conn->fd = -1;
+    http_connection_close_channel(conn);
     reset_response_state(conn);
     conn->req_off = 0; /* the retained req_buf drains after the dial */
     if (begin_dial(conn) != 0) {
@@ -426,7 +417,7 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
      * is what decides the default — the transport attaches the TLS
      * backend after the dial. The wire recorder reads the same value as
      * the request's authority. */
-    if (http_host_header_value(conn->tls_host, conn->port, conn->tls != NULL,
+    if (http_host_header_value(conn->tls_host, conn->port, conn->use_tls,
                                conn->host, sizeof(conn->host)) != 0)
         return HTTP_ERR_SEND;
     if (rb_printf(conn, "%s %s HTTP/1.1\r\n", method, path) != 0 ||
@@ -500,7 +491,7 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
          * repaired the same way the read side is. */
         if (n == HTTP_WRITE_WOULD_BLOCK)
             return HTTP_PENDING;
-        if (!conn->tls_ctx) {
+        if (!conn->tls) {
 #ifdef _WIN32
             if (WSAGetLastError() == WSAEWOULDBLOCK)
                 return HTTP_PENDING;
@@ -517,11 +508,7 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
                 return conn->err; /* the redial failed: reason on the conn */
         }
         conn->err = HTTP_ERR_SEND;
-        {
-            char reason[128];
-            snprintf(reason, sizeof(reason), "%s", http_sock_errstr());
-            conn_target_detail(conn, "send", reason);
-        }
+        conn_target_detail(conn, "send", conn_io_error(conn));
         return HTTP_ERR_SEND;
     }
     conn->phase = HTTP_CONN_READING;
@@ -966,8 +953,9 @@ static int head_pump(HttpConnection *conn)
                 return -1; /* the redial failed: the reason is on the conn */
             conn->err = HTTP_ERR_CLOSED;
             conn_target_detail(conn, "read",
-                               "peer closed before the response "
-                               "head completed");
+                               n == 0 ? "peer closed before the response "
+                                        "head completed"
+                                      : conn_io_error(conn));
             return -1;
         }
         conn->head_len += (size_t)n;
@@ -1086,9 +1074,7 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
             return HTTP_READ_WOULD_BLOCK;
         if (n < 0) {
             conn->err = HTTP_ERR_CLOSED;
-            char reason[128];
-            snprintf(reason, sizeof(reason), "%s", http_sock_errstr());
-            conn_target_detail(conn, "read", reason);
+            conn_target_detail(conn, "read", conn_io_error(conn));
             return -1;
         }
         if (n == 0) {
@@ -1286,47 +1272,48 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
 
 long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
 {
-    HttpSigpipeGuard sp;
-    if (conn->tls_ctx) {
-        const char *err = NULL;
-        /* The backend writes into the socket itself (SSL_write, the
-         * mbedTLS record layer), where no per-call flag can be passed:
-         * the guard is what keeps a closed peer from killing the
-         * process before the error reaches us. */
-        http_sigpipe_guard_enter(&sp);
-        long n = conn->tls->write(conn->tls_ctx, buf, len, &err);
-        http_sigpipe_guard_leave(&sp, n < 0);
-        /* A TLS write that fails without an error string is a
-         * would-block (non-blocking fd, full send window): hand the
-         * caller a distinct sentinel so it can wait for writability
-         * instead of treating it as fatal. */
-        if (n < 0 && !err)
-            return HTTP_WRITE_WOULD_BLOCK;
-        return n;
-    }
-    if (conn->fd < 0)
-        return -1;
     long n;
+    if (conn->tls) {
+        size_t done = 0;
+        DittyTlsStatus st = ditty_tls_write(conn->tls, buf, len, &done);
+        conn->want = st == DITTY_TLS_WANT_READ ? HTTP_IO_READ : HTTP_IO_WRITE;
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE)
+            return HTTP_WRITE_WOULD_BLOCK;
+        if (st != DITTY_TLS_OK)
+            return -1;
+        n = (long)done;
+    } else {
+        if (conn->fd < 0)
+            return -1;
 #ifdef MSG_NOSIGNAL
-    const int flags = MSG_NOSIGNAL; /* Linux and friends: same effect, per call */
+        const int flags = MSG_NOSIGNAL;
 #else
-    const int flags = 0; /* BSD/macOS: ditty/net sets SO_NOSIGPIPE */
+        const int flags = 0; /* SO_NOSIGPIPE is set by ditty/net */
 #endif
-    http_sigpipe_guard_enter(&sp);
-    do {
-        n = send(conn->fd, buf, (int)len, flags);
-    } while (n < 0 && errno == EINTR);
-    http_sigpipe_guard_leave(&sp, n < 0);
+        do {
+            n = send(conn->fd, buf, (int)len, flags);
+        } while (n < 0 && errno == EINTR);
+        conn->want = HTTP_IO_WRITE;
+    }
     if (n > 0)
         conn->progress += (uint64_t)n;
-    conn->want = HTTP_IO_WRITE;
     return n;
 }
 
 long http_conn_read(HttpConnection *conn, char *buf, size_t len)
 {
-    if (conn->tls_ctx)
-        return conn->tls->read(conn->tls_ctx, buf, len, NULL);
+    if (conn->tls) {
+        size_t done = 0;
+        DittyTlsStatus st = ditty_tls_read(conn->tls, buf, len, &done);
+        conn->want = st == DITTY_TLS_WANT_WRITE ? HTTP_IO_WRITE : HTTP_IO_READ;
+        if (st == DITTY_TLS_OK) {
+            conn->progress += done;
+            return (long)done;
+        }
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE)
+            return HTTP_READ_WOULD_BLOCK;
+        return st == DITTY_TLS_CLOSED ? 0 : -1;
+    }
     if (conn->fd < 0)
         return -1;
     long n;

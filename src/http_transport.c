@@ -12,10 +12,6 @@
 #include <stdio.h> /* snprintf — connect/step diagnostics */
 #include <gc.h>    /* GC_malloc: request/connection structs hold callback userdata */
 
-#ifdef HAVE_CONFIG_H
-#include "config.h" /* HTTP_TLS_* — configure-time backend selection */
-#endif
-
 #include "http_internal.h"
 
 #include "http_inflate.h" /* the decoder http_read_body drives when armed */
@@ -36,14 +32,10 @@
 #include <sys/types.h>
 #endif
 
-/* The SIGPIPE seam (see sigpipe.h): the handshake step and the TLS
- * close write into the socket too, so a peer that dies there must
- * answer EPIPE like any other failed write. */
-#include "http_sigpipe.h"
-
-/* The one clock (clock.h): the handshake budget's t0 stamps and the
- * remaining-budget arithmetic. After the platform headers — clock.h
- * pulls <windows.h> on Windows, and winsock2.h must come first. */
+/* The one clock: the handshake budget's t0 stamps and the
+ * remaining-budget arithmetic. After the platform headers —
+ * ditty_clock.h pulls <windows.h> on Windows, and winsock2.h must
+ * come first. */
 #include "ditty_clock.h"
 
 /* Full definition lives in transport.c — this file needs field access,
@@ -52,19 +44,6 @@
 #include "http_connection.h"
 
 /* ---------------------------------------------------------------- */
-
-/* ---------------------------------------------------------------- */
-/* TLS backend selection                                             */
-/* ---------------------------------------------------------------- */
-
-const HttpTlsBackend *http_tls_backend(void)
-{
-#if defined(DITTY_TLS_MBEDTLS)
-    return http_tls_backend_mbedtls();
-#else
-    return NULL; /* TLS disabled at configure time: plain HTTP only */
-#endif
-}
 
 /* ---------------------------------------------------------------- */
 /* Handshake budget arithmetic                                       */
@@ -138,47 +117,33 @@ static void conn_fail(HttpConnection *conn, HttpStatus status, const char *fmt,
  * the connection, per the always-set contract. */
 static HttpStatus conn_handshake_step(HttpConnection *conn)
 {
-    int budget = conn->handshake_timeout_ms;
-    if (http_handshake_left(conn->hs_t0, budget) < 0) {
-        conn->phase = HTTP_CONN_IDLE;
-        conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
-                  conn->tls_host, http_handshake_timeout_reason(budget));
-        return HTTP_ERR_TLS;
+    char err[160];
+    const char *why = NULL;
+    if (http_handshake_left(conn->hs_t0, conn->handshake_timeout_ms) < 0) {
+        why = http_handshake_timeout_reason(conn->handshake_timeout_ms);
+    } else if (!conn->tls) {
+        conn->tls = ditty_tls_new(conn->tls_config, conn->fd, conn->tls_host,
+                                  err, sizeof(err));
+        if (!conn->tls)
+            why = err;
     }
-
-    const char *err = NULL;
-    if (!conn->tls_ctx) {
-        /* First attempt: the context, on the socket the connect walk
-         * left connected. */
-        conn->tls_ctx = conn->tls->handshake_new(conn->fd, conn->tls_host,
-                                                 &err);
-        if (!conn->tls_ctx) {
-            conn->phase = HTTP_CONN_IDLE;
-            conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
-                      conn->tls_host, err ? err : "unknown TLS error");
-            return HTTP_ERR_TLS;
+    if (!why) {
+        DittyTlsStatus st = ditty_tls_handshake(conn->tls);
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE) {
+            conn->want = st == DITTY_TLS_WANT_WRITE ? HTTP_IO_WRITE
+                                                    : HTTP_IO_READ;
+            return HTTP_PENDING;
         }
+        if (st != DITTY_TLS_OK)
+            why = *ditty_tls_error(conn->tls) ? ditty_tls_error(conn->tls)
+                                              : "connection closed";
     }
-
-    int want = 0; /* zeroed every attempt: see HttpTlsBackend.handshake_step */
-    HttpSigpipeGuard sp;
-    http_sigpipe_guard_enter(&sp);
-    HttpTlsStep st = conn->tls->handshake_step(conn->tls_ctx, &want, &err);
-    http_sigpipe_guard_leave(&sp, st == HTTP_TLS_STEP_ERR);
-    if (st == HTTP_TLS_STEP_WANT) {
-        conn->hs_want_write = want;
-        return HTTP_PENDING;
-    }
-    if (st == HTTP_TLS_STEP_ERR) {
+    if (why) {
         conn->phase = HTTP_CONN_IDLE;
         conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
-                  conn->tls_host, err ? err : "unknown TLS error");
+                  conn->tls_host, why);
         return HTTP_ERR_TLS;
     }
-
-    /* Done: the connection is usable and a queued request drains in
-     * the SAME step chain. */
-    conn->hs_want_write = 0;
     conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
     if (conn->phase == HTTP_CONN_SENDING)
         return http_socket_step_send(conn);
@@ -189,7 +154,7 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
  * detail text. Returns 1 when the caller must fail. */
 static int tls_backend_guard(HttpTransportMode mode, HttpConnectInfo *info)
 {
-    if (mode != HTTP_TLS || http_tls_backend())
+    if (mode != HTTP_TLS || ditty_tls_backend())
         return 0;
     if (info) {
         info->status = HTTP_ERR_TLS;
@@ -215,10 +180,7 @@ HttpConnection *http_connect_async_policy(const char *host, int port,
         http_socket_connect_async(pool, host, port, policy, info);
     if (!conn)
         return NULL;
-    if (mode == HTTP_TLS) {
-        conn->tls = http_tls_backend();
-        /* tls_ctx is created by http_connection_step on completion. */
-    }
+    conn->use_tls = mode == HTTP_TLS;
     return conn;
 }
 
@@ -253,9 +215,6 @@ HttpSource http_connection_source(HttpConnection *conn)
         s.flags = HTTP_IO_WRITE;
         break;
     case HTTP_CONN_HANDSHAKE:
-        s.handle = conn->fd;
-        s.flags = conn->hs_want_write ? HTTP_IO_WRITE : HTTP_IO_READ;
-        break;
     case HTTP_CONN_SENDING:
     case HTTP_CONN_READING:
         s.handle = conn->fd;
@@ -289,10 +248,9 @@ HttpStatus http_connection_step(HttpConnection *conn)
             return HTTP_ERR_SOCKET;
         }
         conn->fd = (int)ditty_dial_take(&conn->dial);
-        if (conn->tls) {
+        if (conn->use_tls) {
             conn->phase = HTTP_CONN_HANDSHAKE;
             conn->hs_t0 = ditty_monotonic_seconds();
-            conn->hs_want_write = 0;
             return conn_handshake_step(conn);
         }
         conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
@@ -338,18 +296,7 @@ void http_connection_close_channel(HttpConnection *conn)
 {
     if (!conn)
         return;
-    if (conn->tls_ctx && conn->tls && conn->tls->close) {
-        /* The close is a write (a close_notify record), and the peer
-         * may be gone: guarded with `failed` = 1 because the vtable's
-         * close returns void. Nothing else can have posted SIGPIPE
-         * while the mask is on, so the drain is exactly what keeps a
-         * dead peer from killing us on the way out. */
-        HttpSigpipeGuard sp;
-        http_sigpipe_guard_enter(&sp);
-        conn->tls->close(conn->tls_ctx);
-        http_sigpipe_guard_leave(&sp, 1);
-    }
-    conn->tls_ctx = NULL;
+    ditty_tls_free(conn->tls);
     conn->tls = NULL;
     ditty_dial_close(&conn->dial);
     ditty_net_close(conn->fd);
@@ -422,6 +369,7 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
     conn->handshake_timeout_ms =
         pool ? pool->handshake_timeout_ms : HTTP_HANDSHAKE_TIMEOUT_MS;
     conn->keepalive = pool ? pool->keepalive : 0;
+    conn->tls_config = pool ? pool->tls_config : NULL;
     conn->phase = HTTP_CONN_IDLE;
     conn->resp.content_len = -1;
     conn->resp.status = 0;
@@ -440,7 +388,7 @@ static int pool_key_matches(const HttpConnection *c, const char *host, int port,
 {
     if (c->port != port)
         return 0;
-    if ((mode == HTTP_TLS) != (c->tls != NULL))
+    if ((mode == HTTP_TLS) != (c->use_tls != 0))
         return 0;
     if (c->connect_policy != policy)
         return 0;
@@ -476,6 +424,7 @@ void http_pool_init(HttpPool *pool, const HttpClientConfig *cfg)
     pool->keepalive_idle_ms = (cfg && cfg->keepalive_idle_ms > 0)
                                   ? cfg->keepalive_idle_ms
                                   : HTTP_KEEPALIVE_IDLE_MS;
+    pool->tls_config = cfg ? cfg->tls : NULL;
 }
 
 HttpConnection *http_pool_acquire(HttpPool *pool, const char *host, int port,
@@ -524,7 +473,7 @@ void http_pool_release(HttpPool *pool, HttpConnection *conn)
             }
             if (pool_key_matches(
                     pool->slots[i].conn, conn->tls_host, conn->port,
-                    conn->tls ? HTTP_TLS : HTTP_PLAIN,
+                    conn->use_tls ? HTTP_TLS : HTTP_PLAIN,
                     conn->connect_policy)) {
                 same = i; /* one idle conn per key: the older one goes */
                 break;
