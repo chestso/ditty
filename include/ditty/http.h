@@ -158,6 +158,8 @@ typedef struct HttpClientConfig
     /* Idle window for pooled connections (ms). <= 0 = default. */
     int keepalive_idle_ms;
     DittyTlsConfig *tls;
+    DittyResolveFn resolve; /* NULL = ditty_net_resolve (blocks) */
+    void *resolve_ud;
 } HttpClientConfig;
 
 typedef struct HttpClient HttpClient;

@@ -106,8 +106,12 @@ struct HttpConnection
     int body_started;          /* response head fully parsed */
     int phase;                 /* HTTP_CONN_* — see the enum above */
 
-    /* Bounded connect walk. While the connect runs, the socket is
-     * dial.sock and fd is -1. */
+    /* Name resolution + bounded connect walk. While the connect runs,
+     * the socket is dial.sock and fd is -1. */
+    DittyResolveFn resolve;
+    void *resolve_ud;
+    double resolve_t0;
+    int resolve_asked;
     DittyDial dial;
 
     /* Owned request buffer (memory-reuse principle: one allocation

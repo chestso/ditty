@@ -172,37 +172,17 @@ int http_socket_wait_ms(const HttpConnection *conn)
     }
     if (conn->phase == HTTP_CONN_CONNECTING)
         return ditty_dial_wait_ms(&conn->dial);
+    if (conn->phase == HTTP_CONN_RESOLVING)
+        return conn->resolve_asked ? HTTP_RESOLVE_POLL_MS : 0;
     return -1;
 }
 
-/* The dial on an EXISTING connection: resolve, start the walk, phase
- * CONNECTING. Returns 0 or -1 (err_detail stamped). */
+/* The dial on an EXISTING connection: enter the RESOLVING phase. */
 static int begin_dial(HttpConnection *conn)
 {
-    DittyAddr addrs[16];
-    char err[HTTP_ERR_DETAIL_MAX] = "";
-    int n = ditty_net_resolve(NULL, conn->tls_host, conn->port, addrs, 16, err,
-                              sizeof(err));
-    if (n <= 0) {
-        conn_set_err_detail(conn, "%s", err);
-        return -1;
-    }
-    if (conn->connect_policy & HTTP_CONNECT_POLICY_PUBLIC_ONLY) {
-        n = ditty_net_keep_public(addrs, n);
-        if (n == 0) {
-            conn_set_err_detail(conn, "non-public address refused for %s",
-                                conn->tls_host);
-            return -1;
-        }
-    }
-    ditty_dial_start(&conn->dial, addrs, n, conn->connect_timeout_ms);
-    /* Open the first socket now, so a source exists right after start(). */
-    if (ditty_dial_step(&conn->dial) < 0) {
-        conn_set_err_detail(conn, "connect %s: %s", conn->tls_host,
-                            conn->dial.error);
-        return -1;
-    }
-    conn->phase = HTTP_CONN_CONNECTING;
+    conn->phase = HTTP_CONN_RESOLVING;
+    conn->resolve_asked = 0;
+    conn->resolve_t0 = ditty_monotonic_seconds();
     return 0;
 }
 
@@ -354,7 +334,8 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
 {
     if (!conn || !method || !path)
         return HTTP_ERR_PROTOCOL;
-    if (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING)
+    if (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING &&
+        conn->phase != HTTP_CONN_RESOLVING)
         return HTTP_ERR_PROTOCOL;
 
     /* Serialize into the owned buffer: request line + headers +
@@ -424,7 +405,8 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
      * finish first (the step machine runs phases in order, and stomping
      * CONNECTING/HANDSHAKE here would strand the walk or the handshake). */
     if (conn->phase != HTTP_CONN_CONNECTING &&
-        conn->phase != HTTP_CONN_HANDSHAKE) {
+        conn->phase != HTTP_CONN_HANDSHAKE &&
+        conn->phase != HTTP_CONN_RESOLVING) {
         conn->phase = HTTP_CONN_SENDING;
         conn->want = HTTP_IO_WRITE;
     }

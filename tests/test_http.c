@@ -686,7 +686,8 @@ static void test_plain_get_and_async_step(void)
     /* The async contract: start is non-blocking, a source exists while
      * the connection is in flight, and step() is what makes progress. */
     HttpSource src;
-    ASSERT_EQ(http_request_source(req, &src), 1);
+    while (!http_request_source(req, &src))
+        ASSERT_EQ(http_request_step(req), HTTP_PENDING);
     ASSERT_TRUE(src.handle >= 0);
     ASSERT_TRUE((src.flags & (HTTP_IO_READ | HTTP_IO_WRITE)) != 0);
     HttpStatus st = http_request_step(req);
@@ -982,6 +983,37 @@ static void test_cancel_and_reuse(void)
     server_stop(srv);
 }
 
+static int slow_resolve(void *ud, const char *host, int port, DittyAddr *out,
+                        int cap, char *err, size_t errcap)
+{
+    int *calls = ud;
+    if (++*calls < 3)
+        return 0;
+    return ditty_net_resolve(NULL, host, port, out, cap, err, errcap);
+}
+
+static void test_resolver_pending(void)
+{
+    const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                       "Connection: close\r\n\r\nok";
+    ServerReply rep = { resp, strlen(resp) };
+    Server srv = server_start(&rep, 1, 0);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/r", srv.port);
+    int calls = 0;
+    HttpClientConfig cfg = { .resolve = slow_resolve, .resolve_ud = &calls };
+    HttpClient *client = http_client_new(&cfg);
+    HttpRequestOptions opts = { .url = url, .timeout_ms = 5000 };
+    HttpRequest *req = http_request_start(client, &opts, NULL);
+    HttpSource src;
+    ASSERT_EQ(calls, 0); /* start() never resolves */
+    ASSERT_EQ(http_request_source(req, &src), 0);
+    ASSERT_EQ(http_request_run(req), HTTP_OK);
+    ASSERT_EQ(calls, 3);
+    http_client_free(client);
+    server_stop(srv);
+}
+
 #endif /* !_WIN32 */
 
 /* ---------------------------------------------------------------- */
@@ -1018,6 +1050,7 @@ int main(void)
     RUN_TEST(test_bad_url_and_tls_name);
 #ifndef _WIN32
     RUN_TEST(test_plain_get_and_async_step);
+    RUN_TEST(test_resolver_pending);
     RUN_TEST(test_chunked_gzip_trailers);
     RUN_TEST(test_redirect);
     RUN_TEST(test_body_cap);
