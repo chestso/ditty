@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_http $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -56,6 +56,46 @@ test_utf16_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
+
+test_http_SOURCES = test_http.c
+test_http_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    -I$(top_builddir) \
+    -DHAVE_CONFIG_H \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)
+test_http_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
+
+# HTTP stack: ported unit tests and the defect regressions.
+HTTP_UNIT_TESTS = test_http_url test_http_idna test_http_addr_policy
+check_PROGRAMS += $(HTTP_UNIT_TESTS) test_http_regress
+
+test_http_url_SOURCES = test_http_url.c
+test_http_url_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_url_LDADD = $(test_http_LDADD)
+
+test_http_idna_SOURCES = test_http_idna.c
+test_http_idna_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_idna_LDADD = $(test_http_LDADD)
+
+test_http_addr_policy_SOURCES = test_http_addr_policy.c
+test_http_addr_policy_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_addr_policy_LDADD = $(test_http_LDADD)
+
+test_http_regress_SOURCES = test_http_regress.c
+test_http_regress_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_regress_LDADD = $(test_http_LDADD)
+
+$(test_http_url_OBJECTS) $(test_http_idna_OBJECTS) \
+$(test_http_addr_policy_OBJECTS) $(test_http_regress_OBJECTS): $(top_builddir)/src/ditty_version.h
 
 # Flare unit tests
 AM_FLARE_CPPFLAGS = \
@@ -166,6 +206,7 @@ $(test_repl_completeness_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_auto_indent_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_file_utils_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
 if HAVE_NACRE
 $(test_repl_app_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -261,6 +302,9 @@ TESTS = \
     test_auto_indent \
     test_file_utils \
     test_utf16 \
+    test_http \
+    $(HTTP_UNIT_TESTS) \
+    test_http_regress \
     $(FLARE_TESTS) \
     $(NACRE_TESTS)
 if HOST_WINDOWS
@@ -288,6 +332,11 @@ EXTRA_DIST = \
     test_auto_indent.c \
     test_file_utils.c \
     test_utf16.c \
+    test_http.c \
+    test_http_url.c \
+    test_http_idna.c \
+    test_http_addr_policy.c \
+    test_http_regress.c \
     test_repl_app.c \
     flare_testkit.h \
     test-helpers.lisp \
@@ -384,5 +433,7 @@ EXTRA_DIST = \
     fixtures/terminal_write.lisp \
     fixtures/terminal_write_large.lisp \
     fixtures/win_conpty_app.lisp \
+    fixtures/http_test_cert.pem \
+    fixtures/http_test_key.pem \
     test_win_conpty.c \
     test_win_conpty.sh

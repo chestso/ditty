@@ -1,0 +1,173 @@
+/* http_connection.h - HttpConnection struct, shared between
+ * http_transport.c and http_socket.c
+ *
+ * http_transport.c owns the connection lifecycle and the keep-alive pool;
+ * http_socket.c owns sockets and framing and needs field access. Keep this
+ * in sync if fields change.
+ *
+ * Memory model (memory-reuse principle): every buffer here is
+ * allocated once per connection (or is a fixed field) and reused
+ * across reads.
+ */
+
+#ifndef HTTP_CONNECTION_LAYOUT_H
+#define HTTP_CONNECTION_LAYOUT_H
+
+#include "http_internal.h" /* HTTP_ERR_DETAIL_MAX */
+#include "ditty/net.h"
+
+/* The armed gzip decoder (opaque here; inflate.h defines it in the two
+ * translation units that create/free/drive it). */
+struct HttpInflate;
+
+/* Connection phase: HttpConnPhase is the internal enum (http_internal.h);
+ * the connection's `phase` field is one of its values (IDLE -> CONNECTING
+ * -> HANDSHAKE -> SENDING -> READING). */
+
+/* Response-head protocol bound (status line + headers). The growable
+ * head buffer is capped here; a peer past it is refused by name. */
+#define HTTP_RESPONSE_HEAD_MAX (64u * 1024u)
+
+struct HttpConnection
+{
+    int fd;
+    int use_tls;   /* 1 = https */
+    DittyTls *tls; /* non-NULL once a TLS session exists */
+    DittyTlsConfig *tls_config;
+    HttpResponse resp;
+    int http_minor; /* the response head's real minor: the reuse verdict
+                       needs it (an HTTP/1.0 answer needs an explicit
+                       keep-alive) */
+
+    /* The response's Content-Encoding, captured inline in parse_head
+     * (raw value trimmed, "" = absent). Same reason the reuse verdict
+     * below is inline and never read back from the retained-header
+     * store: the store is capped, and a negotiation verdict that read
+     * there could miss the header past the cap. A second Content-Encoding
+     * header is refused at capture — two claims are one claim this client
+     * cannot honour truthfully. Reset per exchange. */
+    char content_encoding[192 + 1];
+
+    /* Gzip-exchange state: when the head's verdict armed one, `gz` is
+     * THIS exchange's decoder — http_read_body feeds the untouched inner
+     * reader's wire bytes into it and hands decoded bytes to the caller,
+     * so every consumer above stays unaware. gz_stage is that pull's
+     * fixed buffer (memory-reuse: nothing allocated per read);
+     * gz_end_checked records that finish() ran and verified the stream
+     * at the framing end. Reset per exchange; freed at close. */
+    struct HttpInflate *gz;
+    unsigned char gz_stage[4096];
+    size_t gz_stage_len, gz_stage_off; /* wire bytes not yet fed */
+    int gz_end_checked;
+    /* The reuse verdict, computed INLINE in parse_head's header loop
+     * next to Transfer-Encoding / Content-Length — never read back
+     * from the retained-header store, which keeps only the first 24
+     * headers, so a `Connection: close` past the cap would silently
+     * read as "reuse" (the unsafe direction) if the verdict looked
+     * there. reuse_ok: the response allows a second exchange. The
+     * framing end is NOT a flag here — http_socket_body_framing_end
+     * derives it from the body state, so no reset or error path can
+     * forget to clear it. ka_hint_s: the optional `Keep-Alive:
+     * timeout=N` hint, 0 = none; it tightens the pool's idle window
+     * per connection. Both reset per exchange. */
+    int reuse_ok;
+    int ka_hint_s;
+
+    /* Set when the connection came OUT of the pool (an acquire that
+     * found a matching key inside the window): the stale-reuse
+     * redial's trigger is REUSED-and-failed-before-a-response-byte,
+     * and this is its "reused" half. Cleared by the redial itself (a
+     * second failure is final) and by the first response byte
+     * landing. */
+    int redial_ok;
+    int idempotent;
+    int port;                  /* connect port (the failure detail's target) */
+    unsigned connect_policy;   /* HTTP_CONNECT_POLICY_* bits: resolved addresses
+                                * are filtered per connection before the
+                                * walk (address cache stays unfiltered) */
+    int connect_timeout_ms;    /* per-address connect budget (ms) */
+    int handshake_timeout_ms;  /* TLS handshake budget (ms); 0 = off */
+    int keepalive;             /* 1 = omit Connection: close, allow pooling */
+    HttpConnection *free_next; /* client free list link */
+    char host[256];            /* Host header value of the serialized request
+                                   (http_host_header_value, set at queue time
+                                   when the scheme — use_tls — is known). */
+    char tls_host[256];        /* bare hostname (no port): TLS SNI + cert
+                                   verification target. The async handshake
+                                   path must NOT feed a ported value to the
+                                   TLS backend (SNI/cert name mismatch fails
+                                   it). */
+    int body_started;          /* response head fully parsed */
+    int phase;                 /* HTTP_CONN_* — see the enum above */
+
+    /* Name resolution + bounded connect walk. While the connect runs,
+     * the socket is dial.sock and fd is -1. */
+    DittyResolveFn resolve;
+    void *resolve_ud;
+    double resolve_t0;
+    int resolve_asked;
+    DittyDial dial;
+
+    /* Owned request buffer (memory-reuse principle: one allocation
+     * per connection, grown geometrically, reused across request
+     * rounds — the request rides here instead of a per-request
+     * malloc/free). req_off = bytes already on the wire. */
+    HttpBuf req;
+    size_t req_off; /* bytes sent so far */
+
+    /* The handshake phase (HTTP_CONN_HANDSHAKE): the budget's start stamp,
+     * armed when the phase is entered, and the direction the backend last
+     * asked for — the interest the loop waits on. Both are the
+     * connection's, not a backend's: the deadline has one author
+     * (http_handshake_left over hs_t0) and the interest one reader
+     * (http_connection_source). */
+    double hs_t0;
+
+    unsigned want;     /* HTTP_IO_*: what the last blocked I/O needs */
+    uint64_t progress; /* bytes moved; never reset while connected */
+
+    /* Response-head accumulation: the head lands in a growable,
+     * connection-owned buffer (geometric growth, capacity reused across
+     * exchanges on a pooled connection, capped at HTTP_RESPONSE_HEAD_MAX).
+     * Modern CSP-heavy heads routinely pass 4 KB; the cap is a protocol
+     * bound, not a buffer size. scratch stays the fixed body staging /
+     * pending window: once the terminating blank line is found, any body
+     * bytes that arrived with it are moved here. head_pump reads at most
+     * sizeof(scratch) bytes per round, so those pending bytes always fit
+     * scratch. */
+    HttpBuf head; /* response head being accumulated */
+    HttpBuf hdrs; /* "name\0value\0..." head headers, then trailers */
+    size_t n_hdrs;
+    HttpBuf trailer; /* trailer line being assembled */
+    size_t framing_bytes;
+    int chunk_digits;
+    int n_interim; /* 1xx heads skipped */
+    int is_head;   /* set at queue; NOT cleared by reset_response_state */
+    int no_body;   /* HEAD, 204, 304 */
+    char scratch[4096];
+    size_t scratch_len; /* bytes in scratch (pending body after the head) */
+    size_t pending_len; /* body bytes buffered in scratch (after) */
+
+    /* Body accounting */
+    long long body_read; /* decoded body bytes delivered so far */
+    HttpStatus err;      /* last error, for diagnostics */
+
+    /* Human-readable reason for the most recent failure (the
+     * always-set contract: every ERR_* path fills this before
+     * returning; see http_connection_last_error). Fixed size —
+     * diagnostics are never heap on the transport (memory-reuse
+     * principle). Cleared by reset_response_state (a new exchange
+     * clears the old failure). */
+    char err_detail[HTTP_ERR_DETAIL_MAX];
+
+    /* chunked-transfer dechunk state machine (byte-at-a-time so a caller
+     * can feed it the same way tests do) */
+    long long chunk_remaining; /* bytes left in the current chunk */
+    int chunk_state;
+    /* Trailer scan state: whether the current trailer line has been
+     * empty so far (only CRLF so far). The final CRLF of the chunked
+     * body is an empty trailer line. */
+    int trailer_line_empty;
+};
+
+#endif /* HTTP_CONNECTION_LAYOUT_H */

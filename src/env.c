@@ -1,4 +1,5 @@
 #include "../include/lisp.h"
+#include "ditty_clock.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,19 +15,7 @@ ProfileState g_profile_state = { 0, NULL, 0 };
 /* Get current time in nanoseconds */
 uint64_t profile_get_time_ns(void)
 {
-#ifdef _WIN32
-    static LARGE_INTEGER freq = { 0 };
-    if (freq.QuadPart == 0) {
-        QueryPerformanceFrequency(&freq);
-    }
-    LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
-    return (uint64_t)(counter.QuadPart * 1000000000ULL / freq.QuadPart);
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-#endif
+    return ditty_monotonic_ns();
 }
 
 /* Find or create profile entry for function */
