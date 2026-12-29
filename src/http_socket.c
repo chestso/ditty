@@ -1,0 +1,1250 @@
+/* http_socket.c - socket I/O + request serialization + HTTP/1.1 framing
+ *
+ * Portable across Linux/macOS/Windows; socket setup and connect live in
+ * net.c. HTTP/1.1 + chunked decoding is written by hand.
+ *
+ * Memory model (memory-reuse principle): every buffer lives in the
+ * HttpConnection for the connection's lifetime. The head-scan scratch
+ * and the dechunk window are state fields, not locals.
+ *
+ * Event-driven shape: http_socket_read_body is a pure "pull some decoded
+ * bytes" step; the loop lives in the caller. The dechunker is a
+ * byte-at-a-time state machine so any caller can feed it the same way
+ * tests do.
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h> /* LLONG_MAX: the strict Content-Length's overflow */
+#ifndef _WIN32
+#include <strings.h> /* strncasecmp */
+#endif
+
+#include "http_internal.h"
+
+#include "http_inflate.h" /* the decoder the head's verdict arms */
+#include "ditty_version.h"
+
+#ifndef DITTY_VERSION
+#define DITTY_VERSION "unknown"
+#endif
+#define HTTP_USER_AGENT "ditty/" DITTY_VERSION
+
+/* The transport-side ceiling on TOTAL decoded output of one exchange: the
+ * decompression-bomb backstop for a gzip body. Production callers keep
+ * tighter budgets anyway — the fetch caps count DECODED bytes (the wrapper
+ * below http_read_body hands those over), so this is the last line, not the
+ * first. */
+#define HTTP_GZIP_MAX_OUT SIZE_MAX
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+/* The one clock for the connect walk's per-attempt budget. Included
+ * after winsock2.h on Windows (ditty_clock.h pulls in <windows.h>, and
+ * winsock2.h must come first). */
+#include "ditty_clock.h"
+
+/* ---------------------------------------------------------------- */
+/* Diagnostics                                                        */
+/* ---------------------------------------------------------------- */
+
+/* errno text for diagnostics ("" when errno is not set). Shared with
+ * http_transport.c via http_internal.h. */
+const char *http_sock_errstr(void)
+{
+#ifdef _WIN32
+    static char buf[64];
+    int e = WSAGetLastError();
+    if (e == 0)
+        return "";
+    snprintf(buf, sizeof(buf), "WSA error %d", e);
+    return buf;
+#else
+    return errno ? strerror(errno) : "";
+#endif
+}
+
+/* Shared connection layout; this file needs field access. */
+#include "http_connection.h"
+
+static const char *conn_io_error(const HttpConnection *conn)
+{
+    if (conn->tls && *ditty_tls_error(conn->tls))
+        return ditty_tls_error(conn->tls);
+    return http_sock_errstr();
+}
+
+/* Record a failure reason on the connection (always-set contract).
+ * printf-shaped, capped at HTTP_ERR_DETAIL_MAX; the tail truncates
+ * silently — it's a diagnostic, not data. */
+static void conn_set_err_detail(HttpConnection *conn, const char *fmt, ...)
+{
+    if (!conn)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(conn->err_detail, sizeof(conn->err_detail), fmt, ap);
+    va_end(ap);
+}
+
+/* The Host header value for `host` at `port` over plain or TLS: the bare
+ * host when the port is the scheme's default (80 plain, 443 TLS) and
+ * host:port otherwise — RFC 7230's host[:port] authority, minus the
+ * default port every server fills in anyway. An IPv6 literal is bracketed
+ * (RFC 3986) so the colons inside it cannot be mistaken for the port
+ * colon. `tls` is the connection's verdict at request time (the transport
+ * attaches the backend after the dial), so the header is built when the
+ * request serializes, not at connect. Returns 0 on success, -1 when the
+ * host is empty, carries a byte a header line cannot (control, space) or
+ * does not fit `cap`. */
+int http_host_header_value(const char *host, int port, int tls, char *out,
+                           size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    if (!host || !*host)
+        return -1;
+    for (const char *p = host; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c == 0x7f)
+            return -1;
+    }
+    int default_port = tls ? (port == 443) : (port == 80);
+    int n;
+    if (strchr(host, ':')) {
+        n = default_port ? snprintf(out, cap, "[%s]", host)
+                         : snprintf(out, cap, "[%s]:%d", host, port);
+    } else if (default_port)
+        n = snprintf(out, cap, "%s", host);
+    else
+        n = snprintf(out, cap, "%s:%d", host, port);
+    if (n < 0 || (size_t)n >= cap)
+        return -1;
+    return 0;
+}
+
+static void conn_target_detail(HttpConnection *conn, const char *stage,
+                               const char *reason)
+{
+    conn_set_err_detail(conn, "%s %s: %s", stage, conn->tls_host, reason);
+}
+
+/* See http_connection_wait_ms in http_internal.h. Two phases have an
+ * interest-less wait to hand the loop: the connect walk's CONNECTING (a
+ * black-holed address never signals, so the per-address budget has to
+ * arrive as a deadline) and the TLS HANDSHAKE (a peer that completes the
+ * TCP handshake and then says nothing never signals either, so the
+ * handshake budget does). Everything else is purely interest-driven. */
+int http_socket_wait_ms(const HttpConnection *conn)
+{
+    if (!conn)
+        return -1;
+    if (conn->phase == HTTP_CONN_HANDSHAKE) {
+        /* http_handshake_left's vocabulary is 0 = no budget
+         * (`handshake_timeout = off`), < 0 = spent, > 0 = ms left; the
+         * seam's is -1 = nothing to wait for, 0 = due now. So: no budget
+         * is purely interest-driven, a spent budget is due now (the next
+         * step names the timeout), and the rest is the ms left — with
+         * http_handshake_left's 1 ms floor keeping a spent budget from
+         * reading as an unbounded wait. */
+        int left = http_handshake_left(conn->hs_t0,
+                                       conn->handshake_timeout_ms);
+        return left < 0 ? 0 : (left == 0 ? -1 : left);
+    }
+    if (conn->phase == HTTP_CONN_CONNECTING)
+        return ditty_dial_wait_ms(&conn->dial);
+    if (conn->phase == HTTP_CONN_RESOLVING)
+        return conn->resolve_asked ? HTTP_RESOLVE_POLL_MS : 0;
+    return -1;
+}
+
+/* The dial on an EXISTING connection: enter the RESOLVING phase. */
+static int begin_dial(HttpConnection *conn)
+{
+    conn->phase = HTTP_CONN_RESOLVING;
+    conn->resolve_asked = 0;
+    conn->resolve_t0 = ditty_monotonic_seconds();
+    return 0;
+}
+
+/* Async connect: non-blocking socket, connect() in flight, the rest
+ * of the address list kept on the connection so the CONNECTING phase
+ * can move on when one address is black-holed. */
+HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
+                                          int port, unsigned policy,
+                                          HttpConnectInfo *info)
+{
+    if (info) {
+        info->status = HTTP_OK;
+        info->detail[0] = '\0';
+    }
+
+    HttpConnection *conn = http_connection_alloc(pool, host, port, policy);
+    if (!conn) {
+        if (info) {
+            info->status = HTTP_ERR_NOMEM;
+            snprintf(info->detail, sizeof(info->detail), "out of memory");
+        }
+        return NULL;
+    }
+    if (begin_dial(conn) != 0) {
+        if (info) {
+            info->status = HTTP_ERR_SOCKET;
+            snprintf(info->detail, sizeof(info->detail), "%s",
+                     http_connection_last_error(conn));
+        }
+        http_connection_recycle(pool, conn);
+        return NULL;
+    }
+    return conn;
+}
+
+/* ---------------------------------------------------------------- */
+/* Request serialization                                             */
+/* ---------------------------------------------------------------- */
+
+/* Dechunk states (chunk_remaining holds the current chunk's bytes). */
+enum
+{
+    CHUNK_SIZE,      /* reading hex size (extensions skipped to EOL) */
+    CHUNK_SIZE_WS,   /* whitespace after the chunk size */
+    CHUNK_SIZE_EXT,  /* after ';' in the size line: eat to EOL */
+    CHUNK_DATA,      /* streaming chunk_remaining body bytes */
+    CHUNK_DATA_CRLF, /* CR LF after the chunk data */
+    CHUNK_TRAILER,   /* after the 0-chunk: lines until an empty one */
+    CHUNK_DONE       /* final blank line seen: stream complete */
+};
+
+static int parse_head(HttpConnection *conn);
+static int head_pump(HttpConnection *conn);
+static int conn_redial(HttpConnection *conn);
+
+/* Reset response state for a new exchange (called once the request
+ * is queued — the head arrives through http_read_body steps; the head
+ * parser is resumable). */
+static void reset_response_state(HttpConnection *conn)
+{
+    conn->body_started = 0;
+    http_buf_reset(&conn->head);
+    http_buf_reset(&conn->hdrs);
+    http_buf_reset(&conn->trailer);
+    conn->n_hdrs = 0;
+    conn->framing_bytes = 0;
+    conn->chunk_digits = 0;
+    conn->n_interim = 0;
+    conn->no_body = 0;
+    conn->scratch_len = 0;
+    conn->pending_len = 0;
+    conn->body_read = 0;
+    conn->chunk_state = CHUNK_SIZE;
+    conn->chunk_remaining = 0;
+    conn->trailer_line_empty = 1;
+    conn->http_minor = 1;
+    conn->content_encoding[0] = '\0';
+    /* The armed decoder belongs to THIS exchange only: a pooled
+     * connection carries no decode state into its next one. */
+    http_inflate_free(conn->gz);
+    conn->gz = NULL;
+    conn->gz_end_checked = 0;
+    conn->gz_stage_len = conn->gz_stage_off = 0;
+    conn->reuse_ok = 0;
+    conn->ka_hint_s = 0;
+    conn->err = HTTP_OK;
+    conn->err_detail[0] = '\0';
+    conn->resp.status = 0;
+    conn->resp.http_minor = 1;
+    conn->resp.chunked = 0;
+    conn->resp.content_len = -1;
+}
+
+/* The stale-reuse redial: one TRANSPARENT redial when a REUSED
+ * connection fails before ANY response byte landed — a send failure,
+ * or an EOF / read error with the head not started and nothing in the
+ * scratch. Nothing at acquire time can see a FIN still in flight, and
+ * the first send into a half-dead socket almost always SUCCEEDS (the
+ * kernel takes the bytes, the peer answers RST/FIN), so the failure a
+ * pool actually produces is this read-side one; without a transport
+ * answer it would surface as a new user-visible "connection closed
+ * before a response arrived" — a regression no fresh-dial-per-round
+ * client has.
+ *
+ * Returns 1 = a redial is in flight (the caller reports a would-block
+ * and keeps stepping); 0 = the trigger does not apply (the caller
+ * reports the failure as before); -1 = the redial itself failed (the
+ * reason is stamped; the caller reports the failure). One redial per
+ * exchange: the flag clears here, so a second failure is final. */
+static int conn_redial(HttpConnection *conn)
+{
+    if (!conn->redial_ok || !conn->idempotent)
+        return 0;
+    if (conn->body_started || conn->head.len > 0 || conn->scratch_len > 0)
+        return 0;
+    conn->redial_ok = 0; /* one redial per exchange */
+    http_connection_close_channel(conn);
+    reset_response_state(conn);
+    conn->req_off = 0; /* the retained request drains after the dial */
+    if (begin_dial(conn) != 0) {
+        conn->err = HTTP_ERR_SOCKET;
+        conn->phase = HTTP_CONN_IDLE;
+        return -1;
+    }
+    return 1;
+}
+
+/* RFC 9110 §8.6: a request whose method does not anticipate content
+ * carries no Content-Length. GET/HEAD only — a POST's zero-length body
+ * is a claim about its framing and stays. */
+static int method_bodyless(const char *method)
+{
+    return (strncasecmp(method, "GET", 3) == 0 && method[3] == '\0') ||
+           (strncasecmp(method, "HEAD", 4) == 0 && method[4] == '\0');
+}
+
+static void put_header(HttpBuf *b, const char *name, const char *value)
+{
+    http_buf_puts(b, name);
+    http_buf_puts(b, ": ");
+    http_buf_puts(b, value);
+    http_buf_puts(b, "\r\n");
+}
+
+HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
+                                     const char *path, const HttpBuf *headers,
+                                     int strip_secret, const char *body,
+                                     size_t body_len)
+{
+    if (!conn || !method || !path)
+        return HTTP_ERR_PROTOCOL;
+    if (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING &&
+        conn->phase != HTTP_CONN_RESOLVING)
+        return HTTP_ERR_PROTOCOL;
+
+    /* Serialize into the owned buffer: request line + headers +
+     * body, all in one contiguous byte stream so the drain can
+     * resume at any partial-send boundary. */
+    if (http_host_header_value(conn->tls_host, conn->port, conn->use_tls,
+                               conn->host, sizeof(conn->host)) != 0)
+        return HTTP_ERR_SEND;
+    const char *rec = headers && headers->len ? headers->p : "";
+    const char *end = rec + (headers ? headers->len : 0);
+    int has_host = 0, has_agent = 0, has_encoding = 0;
+    HttpBuf *out = &conn->req;
+    http_buf_reset(out);
+    conn->req_off = 0;
+    for (const char *p = rec; p < end;) {
+        int secret = *p++ == 's';
+        const char *name = p;
+        p += strlen(p) + 1;
+        p += strlen(p) + 1;
+        if (secret && strip_secret)
+            continue;
+        has_host |= http_name_eq(name, "host");
+        has_agent |= http_name_eq(name, "user-agent");
+        has_encoding |= http_name_eq(name, "accept-encoding");
+    }
+    http_buf_puts(out, method);
+    http_buf_putc(out, ' ');
+    http_buf_puts(out, path);
+    http_buf_puts(out, " HTTP/1.1\r\n");
+    if (!has_host)
+        put_header(out, "Host", conn->host);
+    if (!has_encoding)
+        put_header(out, "Accept-Encoding", "gzip, deflate");
+    if (!has_agent)
+        put_header(out, "User-Agent", HTTP_USER_AGENT);
+    for (const char *p = rec; p < end;) {
+        int secret = *p++ == 's';
+        const char *name = p;
+        p += strlen(p) + 1;
+        const char *value = p;
+        p += strlen(p) + 1;
+        if (!(secret && strip_secret))
+            put_header(out, name, value);
+    }
+    if (body_len > 0 || !method_bodyless(method)) {
+        char num[32];
+        snprintf(num, sizeof(num), "%zu", body_len);
+        put_header(out, "Content-Length", num);
+    }
+    if (!conn->keepalive)
+        put_header(out, "Connection", "close");
+    http_buf_puts(out, "\r\n");
+    http_buf_add(out, body, body_len);
+    if (!http_buf_ok(out))
+        return HTTP_ERR_NOMEM;
+    conn->is_head = strcmp(method, "HEAD") == 0;
+    conn->idempotent = strcmp(method, "GET") == 0 ||
+                       strcmp(method, "HEAD") == 0 ||
+                       strcmp(method, "OPTIONS") == 0 ||
+                       strcmp(method, "TRACE") == 0 ||
+                       strcmp(method, "PUT") == 0 ||
+                       strcmp(method, "DELETE") == 0;
+    reset_response_state(conn);
+
+    /* Phase: a connected socket goes straight to draining; an
+     * async-connecting (or handshaking) socket waits for its phase to
+     * finish first (the step machine runs phases in order, and stomping
+     * CONNECTING/HANDSHAKE here would strand the walk or the handshake). */
+    if (conn->phase != HTTP_CONN_CONNECTING &&
+        conn->phase != HTTP_CONN_HANDSHAKE &&
+        conn->phase != HTTP_CONN_RESOLVING) {
+        conn->phase = HTTP_CONN_SENDING;
+        conn->want = HTTP_IO_WRITE;
+    }
+    return HTTP_OK;
+}
+
+/* Drain the owned request buffer: send what the socket accepts,
+ * EAGAIN leaves the remainder for the next step. Returns OK when
+ * the buffer is fully on the wire, PENDING when the socket is full,
+ * ERR_SEND on failure. */
+HttpStatus http_socket_step_send(HttpConnection *conn)
+{
+    while (conn->req_off < conn->req.len) {
+        long n = http_conn_write(conn, conn->req.p + conn->req_off,
+                                 conn->req.len - conn->req_off);
+        if (n > 0) {
+            conn->req_off += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            conn->err = HTTP_ERR_SEND;
+            conn_target_detail(conn, "send", "wrote 0 bytes");
+            return HTTP_ERR_SEND;
+        }
+        /* n < 0: a would-block send (the fd is non-blocking and the
+         * send window is full) means step again on writability. Plain
+         * sockets report it via errno; TLS backends report it as the
+         * HTTP_WRITE_WOULD_BLOCK sentinel (errno does not reflect the
+         * TLS layer's buffer state). Anything else is a hard error —
+         * and the redial's send-side trigger: a REUSED connection
+         * whose first write fails hard, before any response byte, is
+         * repaired the same way the read side is. */
+        if (n == HTTP_WRITE_WOULD_BLOCK)
+            return HTTP_PENDING;
+        if (!conn->tls) {
+#ifdef _WIN32
+            if (WSAGetLastError() == WSAEWOULDBLOCK)
+                return HTTP_PENDING;
+#else
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return HTTP_PENDING;
+#endif
+        }
+        {
+            int rd = conn_redial(conn);
+            if (rd == 1)
+                return HTTP_PENDING; /* the dial is in flight */
+            if (rd < 0)
+                return conn->err; /* the redial failed: reason on the conn */
+        }
+        conn->err = HTTP_ERR_SEND;
+        conn_target_detail(conn, "send", conn_io_error(conn));
+        return HTTP_ERR_SEND;
+    }
+    conn->phase = HTTP_CONN_READING;
+    conn->want = HTTP_IO_READ;
+    return HTTP_OK;
+}
+
+/* ---------------------------------------------------------------- */
+/* Response head parsing + body streaming                           */
+/* ---------------------------------------------------------------- */
+
+/* Store one response header line ("Name: value"), trimmed. Used by
+ * BOTH the head parser and the chunked trailer scanner, so a trailer is
+ * retained exactly like a head header and http_response_header reads
+ * either. */
+static void resp_hdr_store(HttpConnection *conn, const char *line, size_t llen)
+{
+    const char *colon = memchr(line, ':', llen);
+    if (!colon)
+        return; /* not a header line */
+    size_t nlen = (size_t)(colon - line);
+    const char *v = colon + 1;
+    size_t vlen = llen - nlen - 1;
+    while (nlen > 0 && (line[nlen - 1] == ' ' || line[nlen - 1] == '\t'))
+        nlen--;
+    while (vlen > 0 && (*v == ' ' || *v == '\t')) {
+        v++;
+        vlen--;
+    }
+    while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t'))
+        vlen--;
+    if (memchr(line, '\0', llen) || nlen == 0)
+        return;
+    http_buf_add(&conn->hdrs, line, nlen);
+    http_buf_putc(&conn->hdrs, '\0');
+    http_buf_add(&conn->hdrs, v, vlen);
+    http_buf_putc(&conn->hdrs, '\0');
+    conn->n_hdrs++;
+}
+
+/* Is `token` one of a header's comma-separated values (the value
+ * space after "Name:")? Case-insensitive, whitespace-tolerant around
+ * both the colon and the commas — the exact-one-space assumption the
+ * old Transfer-Encoding match made is not the wire's guarantee. The
+ * token list is the shape BOTH list headers use (Transfer-Encoding
+ * today, Connection when the reuse verdict lands), so one helper
+ * serves them. */
+static int hdr_value_is(const char *line, size_t llen, size_t name_len,
+                        const char *token)
+{
+    size_t tlen = strlen(token);
+    size_t j = name_len; /* just past the colon */
+    while (j < llen && (line[j] == ' ' || line[j] == '\t'))
+        j++;
+    while (j < llen) {
+        size_t s = j;
+        while (j < llen && line[j] != ',')
+            j++;
+        size_t e = j;
+        while (s < e && (line[s] == ' ' || line[s] == '\t'))
+            s++;
+        while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t'))
+            e--;
+        if (e - s == tlen && strncasecmp(line + s, token, tlen) == 0)
+            return 1;
+        j++; /* past the comma */
+    }
+    return 0;
+}
+
+/* Parse the response head from conn->head once the blank line is
+ * present. Character-level, case-insensitive header names we care
+ * about; everything else is skipped. Returns:
+ *   0  head parsed, body bytes (if any) moved to scratch
+ *   -1 need more bytes (head incomplete)
+ *   -2 malformed head
+ *   -3 an interim 1xx head was skipped; parse the next head
+ * Side effects: fills conn->resp (status, chunked, content_len), sets
+ * http_minor, advances head-parsing state. */
+static int parse_head(HttpConnection *conn)
+{
+    char *s = conn->head.p;
+    size_t n = conn->head.len;
+
+    /* Find the blank line: \r\n\r\n (or tolerant \n\n). Scan
+     * character-level; remember: scratch is NUL-safe but not
+     * NUL-terminated — bound by n. */
+    size_t head_end = 0;
+    int found = 0;
+    for (size_t i = 0; i + 1 < n; i++) {
+        if (s[i] == '\n') {
+            if (s[i + 1] == '\n') {
+                head_end = i + 2; /* body starts after the bare LF */
+                found = 1;
+                break;
+            }
+            if (i + 3 < n + 1 && s[i + 1] == '\r' && s[i + 2] == '\n') {
+                head_end = i + 3;
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found)
+        return -1;
+
+    /* Status line: HTTP/1.x NNN reason */
+    if (n < 12 || memcmp(s, "HTTP/1.", 7) != 0 || s[8] != ' ')
+        return -2;
+    if (s[7] < '0' || s[7] > '9')
+        return -2;
+    if (s[9] < '0' || s[9] > '9' || s[10] < '0' || s[10] > '9' ||
+        s[11] < '0' || s[11] > '9')
+        return -2;
+    conn->http_minor = s[7] - '0';
+    conn->resp.http_minor = conn->http_minor;
+    conn->resp.status = (s[9] - '0') * 100 + (s[10] - '0') * 10 + (s[11] - '0');
+    if (conn->resp.status < 100 || conn->resp.status > 599)
+        return -2;
+    if (conn->resp.status < 200) {
+        if (conn->resp.status == 101 || ++conn->n_interim > 8) {
+            conn_set_err_detail(conn, "unexpected response %d",
+                                conn->resp.status);
+            return -2;
+        }
+        memmove(conn->head.p, conn->head.p + head_end, n - head_end);
+        conn->head.len = n - head_end;
+        return -3; /* parse the next head */
+    }
+    /* The verdict's default: HTTP/1.1 is persistent, HTTP/1.0 is not
+     * (an explicit `Connection: keep-alive` flips it back). */
+    conn->reuse_ok = conn->http_minor >= 1 ? 1 : 0;
+
+    /* Headers: walk line by line to head_end. */
+    conn->resp.chunked = 0;
+    conn->resp.content_len = -1;
+
+    size_t i = 0;
+    /* skip the status line */
+    while (i < head_end && s[i] != '\n')
+        i++;
+    i++; /* past \n */
+
+    long long cl_seen = 0;
+    int have_cl = 0;
+    while (i < head_end) {
+        const char *line = s + i;
+        size_t llen = 0;
+        while (i < head_end && s[i] != '\n') {
+            i++;
+            llen++;
+        }
+        i++; /* past \n */
+        while (llen > 0 && (line[llen - 1] == '\r' || line[llen - 1] == ' ' ||
+                            line[llen - 1] == '\t'))
+            llen--;
+        if (llen == 0)
+            break; /* blank line: end of headers */
+
+        /* Retain the header (head headers; trailers are stored the
+         * same way by the de-chunker) for http_response_header. */
+        resp_hdr_store(conn, line, llen);
+
+        if (llen > 19 && strncasecmp(line, "Transfer-Encoding:", 18) == 0) {
+            if (hdr_value_is(line, llen, 18, "chunked"))
+                conn->resp.chunked = 1;
+        } else if (llen >= 15 && strncasecmp(line, "Content-Length:", 15) == 0) {
+            /* Strict: digits only, overflow-checked, and a duplicate
+             * must agree. "abc" used to parse as 0 — a silent framing
+             * end at zero bytes, a desync hazard once sockets are
+             * reused (the next exchange would start mid-body). The
+             * name-with-no-value case is caught by the same digits
+             * check (the >=15 guard, unlike >15, reaches it). */
+            long long cl = 0;
+            int bad = 0;
+            int digits = 0;
+            size_t j = 15;
+            while (j < llen && (line[j] == ' ' || line[j] == '\t'))
+                j++;
+            for (; j < llen && line[j] >= '0' && line[j] <= '9'; j++) {
+                digits++;
+                if (cl > (LLONG_MAX - (line[j] - '0')) / 10)
+                    bad = 1;
+                else
+                    cl = cl * 10 + (line[j] - '0');
+            }
+            if (bad || digits == 0 || j != llen) {
+                conn_set_err_detail(conn, "malformed Content-Length");
+                return -2;
+            }
+            if (have_cl && cl != cl_seen) {
+                conn_set_err_detail(conn, "disagreeing Content-Length");
+                return -2;
+            }
+            have_cl = 1;
+            cl_seen = cl;
+            conn->resp.content_len = cl;
+        } else if (llen > 17 && strncasecmp(line, "Content-Encoding:", 17) == 0) {
+            /* The raw value, trimmed and bounded, for the inline verdict
+             * below. A SECOND header is refused at capture: two encodings
+             * are one claim this client cannot honour truthfully, and
+             * naming the duplicate beats parsing a composed list nobody
+             * asked for. An empty value claims nothing and is skipped. */
+            size_t j = 17;
+            while (j < llen && (line[j] == ' ' || line[j] == '\t'))
+                j++;
+            size_t vlen = llen - j;
+            if (vlen > 0) {
+                if (conn->content_encoding[0]) {
+                    conn_set_err_detail(conn, "duplicate Content-Encoding");
+                    return -2;
+                }
+                if (vlen > sizeof(conn->content_encoding) - 1)
+                    vlen = sizeof(conn->content_encoding) - 1;
+                memcpy(conn->content_encoding, line + j, vlen);
+                conn->content_encoding[vlen] = '\0';
+            }
+        } else if (llen >= 11 && strncasecmp(line, "Connection:", 11) == 0) {
+            /* The verdict reads the RESPONSE's own mind, inline (see
+             * the layout note): `close` forbids reuse and wins over
+             * anything else on the list; a 1.0 answer needs an
+             * explicit keep-alive; anything else on 1.1 stays
+             * persistent (no Connection field at all = reusable). */
+            if (hdr_value_is(line, llen, 11, "close"))
+                conn->reuse_ok = 0;
+            else if (conn->http_minor == 0 &&
+                     hdr_value_is(line, llen, 11, "keep-alive"))
+                conn->reuse_ok = 1;
+        } else if (llen >= 11 && strncasecmp(line, "Keep-Alive:", 11) == 0) {
+            /* `Keep-Alive: timeout=N, max=M`: the timeout tightens the
+             * pool's idle window for THIS connection. No timeout
+             * token, or a non-numeric one, leaves the hint at 0 — the
+             * caller's own window, never an extension of it. */
+            size_t j = 11;
+            while (j < llen && (line[j] == ' ' || line[j] == '\t'))
+                j++;
+            while (j < llen) {
+                size_t tok_s = j;
+                while (j < llen && line[j] != ',')
+                    j++;
+                size_t e = j;
+                while (tok_s < e &&
+                       (line[tok_s] == ' ' || line[tok_s] == '\t'))
+                    tok_s++;
+                while (e > tok_s &&
+                       (line[e - 1] == ' ' || line[e - 1] == '\t'))
+                    e--;
+                if ((size_t)(e - tok_s) > 8 &&
+                    strncasecmp(line + tok_s, "timeout=", 8) == 0) {
+                    long long v = 0;
+                    int digits = 0;
+                    for (size_t k = tok_s + 8; k < e; k++) {
+                        if (line[k] < '0' || line[k] > '9') {
+                            digits = -1;
+                            break;
+                        }
+                        if (v < 100000)
+                            v = v * 10 + (line[k] - '0');
+                        digits++;
+                    }
+                    if (digits > 0)
+                        conn->ka_hint_s = (int)v;
+                }
+                j++;
+            }
+        }
+        /* every other header: skipped */
+    }
+    if (!http_buf_ok(&conn->hdrs)) {
+        conn_set_err_detail(conn, "out of memory");
+        return -2;
+    }
+
+    conn->no_body = conn->is_head || conn->resp.status == 204 ||
+                    conn->resp.status == 304;
+
+    /* The encoding verdict, inline with the head (the reuse verdict's
+     * reason): identity passes through; gzip and deflate ARM the
+     * exchange's decoder (http_read_body decodes transparently below it);
+     * anything else is REFUSED BY NAME and never delivered as bytes.
+     * HEAD/204/304 carry no body, so their headers claim nothing and
+     * must not trip the negotiation. */
+    if (!conn->no_body && conn->content_encoding[0]) {
+        const char *enc = conn->content_encoding;
+        size_t elen = strlen(enc);
+        int plain = (elen == 8 && strncasecmp(enc, "identity", 8) == 0);
+        if (!plain) {
+            int gz = elen == 4 && strncasecmp(enc, "gzip", 4) == 0;
+            int dfl = elen == 7 && strncasecmp(enc, "deflate", 7) == 0;
+            if (gz || dfl) {
+                if (!conn->gz) {
+                    conn->gz = gz ? http_inflate_new(HTTP_GZIP_MAX_OUT)
+                                  : http_inflate_new_deflate(HTTP_GZIP_MAX_OUT);
+                    if (!conn->gz) {
+                        conn_set_err_detail(
+                            conn,
+                            gz ? "gzip decoder allocation failed"
+                               : "deflate decoder allocation failed");
+                        return -2;
+                    }
+                }
+            } else {
+                conn_set_err_detail(
+                    conn,
+                    "server sent %s-encoded response; this build "
+                    "decodes identity, gzip and deflate",
+                    enc);
+                return -2;
+            }
+        }
+    }
+
+    /* Body bytes that arrived with the head: move them to the front
+     * of the scratch as pending body input. head_pump reads at most
+     * sizeof(scratch) bytes per round, so the remainder past the blank
+     * line is always smaller than scratch — the guard is defensive. */
+    size_t pending = n - head_end;
+    if (pending > sizeof(conn->scratch)) {
+        conn_set_err_detail(conn, "response head overrun: %zu pending bytes",
+                            pending);
+        return -2;
+    }
+    conn->pending_len = pending;
+    if (pending)
+        memcpy(conn->scratch, s + head_end, pending);
+    conn->scratch_len = conn->pending_len;
+    conn->body_started = 1;
+    http_buf_reset(&conn->head);
+    return 0;
+}
+
+/* One head pump: parse what the head buffer holds; when the head is
+ * incomplete, pull more bytes and resume. The ONE owner of the
+ * head-scan loop and its three verdicts (malformed head, oversized
+ * head, peer gone before the head completed) — http_socket_head_step and
+ * http_socket_read_body are the two callers, so neither can drift from the
+ * other's strings.
+ *
+ * Returns: 1 the head is parsed (body bytes left in scratch); 0 the
+ * socket would block (resume on the next call); -1 failure (err +
+ * err_detail stamped, the wire-tap error fired). */
+static int head_pump(HttpConnection *conn)
+{
+    for (;;) {
+        int r = parse_head(conn);
+        if (r == -3)
+            continue;
+        if (r == 0)
+            return 1;
+        if (r == -2) {
+            conn->err = HTTP_ERR_PROTOCOL;
+            /* parse_head stamps its own reason for a framing fault it
+             * can name (a malformed length); the generic text is the
+             * fallback, not the overwrite. */
+            if (!conn->err_detail[0])
+                conn_set_err_detail(conn, "malformed response head");
+            return -1;
+        }
+        /* -1: need more bytes */
+        size_t have = conn->head.len;
+        if (have >= HTTP_RESPONSE_HEAD_MAX) {
+            conn->err = HTTP_ERR_PROTOCOL; /* oversized head */
+            conn_set_err_detail(conn, "response head exceeds %u bytes",
+                                HTTP_RESPONSE_HEAD_MAX);
+            return -1;
+        }
+        size_t want = HTTP_RESPONSE_HEAD_MAX - have;
+        if (want > sizeof(conn->scratch))
+            want = sizeof(conn->scratch);
+        if (http_buf_grow(&conn->head, want) != 0) {
+            conn->err = HTTP_ERR_NOMEM;
+            conn_set_err_detail(conn, "response head buffer: out of memory");
+            return -1;
+        }
+        /* Read at most sizeof(scratch) bytes per round: the leftover
+         * body past a blank line found in this chunk must fit scratch. */
+        long n = http_conn_read(conn, conn->head.p + have, want);
+        if (n == HTTP_READ_WOULD_BLOCK) {
+            /* Head incomplete, no bytes pending. The partial head
+             * stays in conn->head; resume on the next call. */
+            return 0;
+        }
+        if (n <= 0) {
+            /* The redial first: a REUSED connection that died before a
+             * response byte is repaired here, not reported. */
+            int rd = conn_redial(conn);
+            if (rd == 1)
+                return 0; /* the dial is in flight: resume on the step */
+            if (rd < 0)
+                return -1; /* the redial failed: the reason is on the conn */
+            conn->err = HTTP_ERR_CLOSED;
+            conn_target_detail(conn, "read",
+                               n == 0 ? "peer closed before the response "
+                                        "head completed"
+                                      : conn_io_error(conn));
+            return -1;
+        }
+        conn->head.len += (size_t)n;
+        conn->head.p[conn->head.len] = '\0';
+        conn->redial_ok = 0; /* a response byte landed: failures are final */
+    }
+}
+
+/* The head-only step: parse the response head WITHOUT consuming body
+ * bytes (bytes that arrived with the head stay pending for http_read_body).
+ * Returns OK once parsed (http_response is valid), PENDING while more bytes
+ * are needed, or ERR_* (reason on the connection). */
+HttpStatus http_socket_head_step(HttpConnection *conn)
+{
+    if (!conn)
+        return HTTP_ERR_PROTOCOL;
+    if (conn->body_started)
+        return HTTP_OK;
+    if (conn->phase != HTTP_CONN_READING) {
+        conn->err = HTTP_ERR_PROTOCOL;
+        conn_set_err_detail(conn,
+                            "read_head before the request is on the wire");
+        return HTTP_ERR_PROTOCOL;
+    }
+    int hp = head_pump(conn);
+    if (hp == 1)
+        return HTTP_OK;
+    if (hp == 0)
+        return HTTP_PENDING;
+    return conn->err != HTTP_OK ? conn->err
+                                : HTTP_ERR_PROTOCOL;
+}
+
+/* Has the body reached a real FRAMING end? The reuse verdict's core:
+ * chunked terminates at CHUNK_DONE, a length-delimited body at its
+ * Content-Length. Everything else — EOF-delimited, a cancel, an
+ * error, a body cap, a capped error-body drain — leaves the socket
+ * unusable for a second exchange. Defined here because the dechunker's
+ * states are this file's vocabulary; the request queue's refusal and
+ * the pool's verdict both read it. */
+int http_socket_body_framing_end(const HttpConnection *conn)
+{
+    if (!conn || !conn->body_started)
+        return 0;
+    if (conn->no_body)
+        return 1;
+    if (conn->resp.chunked)
+        return conn->chunk_state == CHUNK_DONE;
+    return conn->resp.content_len >= 0 &&
+           conn->body_read >= conn->resp.content_len;
+}
+
+/* The size line ended (its LF consumed): either the chunk's data
+ * starts or — at size 0 — the trailer section does. ONE author for
+ * the transition and the trailer-line reset, so the framing end has
+ * one author: both the plain size line and its extension tail reach
+ * here. */
+static void chunk_size_line_end(HttpConnection *conn)
+{
+    conn->chunk_state =
+        conn->chunk_remaining == 0 ? CHUNK_TRAILER : CHUNK_DATA;
+    conn->trailer_line_empty = 1;
+    conn->chunk_digits = 0;
+    conn->framing_bytes = 0;
+}
+
+long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
+{
+    if (!conn || !buf || buf_len == 0)
+        return -1;
+
+    /* -------- head -------- */
+    if (!conn->body_started) {
+        int hp = head_pump(conn);
+        if (hp < 0)
+            return -1; /* err + detail stamped, tapped */
+        if (hp == 0)
+            return HTTP_READ_WOULD_BLOCK;
+        if (conn->gz)
+            /* The head armed a decoder MID-CALL: from here the wrapper above
+             * http_read_body owns every byte, and a bare WOULD-BLOCK (never
+             * data) is what guarantees no compressed octet crosses to a
+             * caller undecoded. http_read_body consumes this sentinel in the
+             * SAME call (the body may already sit in scratch, and there is
+             * no fd event left to wake a caller that returned to its loop). */
+            return HTTP_READ_WOULD_BLOCK;
+    }
+    if (conn->no_body)
+        return 0;
+
+    /* -------- plain (content-length or EOF-delimited) -------- */
+    if (!conn->resp.chunked) {
+        if (conn->resp.content_len >= 0 && conn->body_read >= conn->resp.content_len)
+            return 0;
+        if (conn->pending_len) {
+            size_t take = conn->pending_len < buf_len ? conn->pending_len
+                                                      : buf_len;
+            /* The framing end is EXACT: bytes past Content-Length are
+             * not this body (an over-sending peer, or the head of a
+             * pipelined response nobody asked for) and must never be
+             * delivered as body. The read below clamps the same way. */
+            if (conn->resp.content_len >= 0 &&
+                (long long)take > conn->resp.content_len - conn->body_read)
+                take = (size_t)(conn->resp.content_len - conn->body_read);
+            memcpy(buf, conn->scratch, take);
+            conn->pending_len -= take;
+            conn->body_read += (long long)take;
+            if (conn->pending_len)
+                memmove(conn->scratch, conn->scratch + take, conn->pending_len);
+            /* The mirror invariant (see the layout note): after the
+             * head, scratch_len IS the pending byte count. The reuse
+             * verdict reads it. */
+            conn->scratch_len = conn->pending_len;
+            return (long)take;
+        }
+        size_t want = buf_len;
+        if (conn->resp.content_len >= 0 &&
+            (long long)buf_len > conn->resp.content_len - conn->body_read)
+            want = (size_t)(conn->resp.content_len - conn->body_read);
+        long n = http_conn_read(conn, buf, want);
+        if (n == HTTP_READ_WOULD_BLOCK)
+            return HTTP_READ_WOULD_BLOCK;
+        if (n < 0) {
+            conn->err = HTTP_ERR_CLOSED;
+            conn_target_detail(conn, "read", conn_io_error(conn));
+            return -1;
+        }
+        if (n == 0) {
+            /* EOF: complete only if content_len was satisfied (or was
+             * absent — connection-close framing). */
+            if (conn->resp.content_len < 0 || conn->body_read >= conn->resp.content_len)
+                return 0;
+            conn->err = HTTP_ERR_CLOSED;
+            conn_set_err_detail(conn,
+                                "peer closed with %lld of %lld body bytes",
+                                conn->body_read, conn->resp.content_len);
+            return -1;
+        }
+        conn->body_read += n;
+        return n;
+    }
+
+    /* -------- chunked: byte-at-a-time dechunk state machine --------
+     *
+     * One byte per step; data bytes are handed straight to the
+     * caller's buf. No buffering of decoded bytes — the caller's
+     * buffer IS the decode window. */
+    size_t out = 0;
+    for (;;) {
+        if (conn->chunk_state == CHUNK_DONE)
+            return (long)out > 0 ? (long)out : 0;
+
+        if (conn->chunk_state == CHUNK_DATA) {
+            if (conn->pending_len == 0) {
+                if (out > 0)
+                    return (long)out; /* deliver what we have */
+                long n = http_conn_read(conn, conn->scratch,
+                                        sizeof(conn->scratch));
+                if (n == HTTP_READ_WOULD_BLOCK) {
+                    /* No bytes pending mid-chunk; decode state is all
+                     * in conn fields — resumable at the next call. */
+                    return HTTP_READ_WOULD_BLOCK;
+                }
+                if (n <= 0) {
+                    conn->err = HTTP_ERR_CLOSED;
+                    conn_set_err_detail(conn,
+                                        "peer closed mid-chunk with %lld of "
+                                        "%lld chunk bytes undelivered",
+                                        conn->chunk_remaining,
+                                        conn->chunk_remaining +
+                                            (long long)conn->body_read);
+                    return -1;
+                }
+                conn->pending_len = (size_t)n;
+                conn->scratch_len = conn->pending_len;
+                continue;
+            }
+            size_t want = buf_len - out;
+            if (conn->chunk_remaining < (long long)want)
+                want = (size_t)conn->chunk_remaining;
+            if (want > conn->pending_len)
+                want = conn->pending_len;
+            if (want == 0 && out > 0)
+                return (long)out; /* caller buf full */
+            if (want == 0) {
+                /* buf_len exhausted but no room: caller error, but
+                 * read again next call; can't happen with buf_len>0
+                 * unless chunk_remaining==0 (handled on entry). */
+                conn->err = HTTP_ERR_PROTOCOL;
+                conn_set_err_detail(conn, "chunked decode: no room in "
+                                          "caller buffer");
+                return -1;
+            }
+            memcpy(buf + out, conn->scratch, want);
+            conn->pending_len -= want;
+            if (conn->pending_len)
+                memmove(conn->scratch, conn->scratch + want, conn->pending_len);
+            conn->scratch_len = conn->pending_len;
+            out += want;
+            conn->chunk_remaining -= (long long)want;
+            if (conn->chunk_remaining == 0)
+                conn->chunk_state = CHUNK_DATA_CRLF;
+            if (out == buf_len)
+                return (long)out;
+            continue;
+        }
+
+        /* Line-oriented states: consume one byte at a time. */
+        if (conn->pending_len == 0) {
+            if (out > 0)
+                return (long)out; /* deliver partial data first */
+            long n = http_conn_read(conn, conn->scratch, 1);
+            if (n == HTTP_READ_WOULD_BLOCK) {
+                /* Mid chunk header/trailer, no byte pending; the state
+                 * machine resumes on the next call. */
+                return HTTP_READ_WOULD_BLOCK;
+            }
+            if (n <= 0) {
+                conn->err = HTTP_ERR_CLOSED;
+                conn_set_err_detail(conn, "peer closed inside chunked "
+                                          "framing");
+                return -1;
+            }
+            conn->pending_len = 1;
+            conn->scratch_len = conn->pending_len;
+        }
+        char c = conn->scratch[0];
+        /* Consume exactly one byte from the pending window. */
+        conn->pending_len--;
+        if (conn->pending_len)
+            memmove(conn->scratch, conn->scratch + 1, conn->pending_len);
+        conn->scratch_len = conn->pending_len;
+
+        if (++conn->framing_bytes > HTTP_RESPONSE_HEAD_MAX) {
+            conn->err = HTTP_ERR_PROTOCOL;
+            conn_set_err_detail(conn, "chunk framing too long");
+            return -1;
+        }
+        switch (conn->chunk_state) {
+        case CHUNK_SIZE:
+        case CHUNK_SIZE_WS:
+        {
+            int v = -1;
+            const char *bad = NULL;
+            if (conn->chunk_state == CHUNK_SIZE) {
+                if (c >= '0' && c <= '9')
+                    v = c - '0';
+                else if (c >= 'a' && c <= 'f')
+                    v = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F')
+                    v = c - 'A' + 10;
+            }
+            if (v >= 0) {
+                if (conn->chunk_remaining > (LLONG_MAX >> 4))
+                    bad = "chunk size overflow";
+                else {
+                    conn->chunk_remaining = conn->chunk_remaining * 16 + v;
+                    if (conn->chunk_remaining > 512LL * 1024 * 1024) {
+                        conn->err = HTTP_ERR_PROTOCOL;
+                        conn_set_err_detail(conn,
+                                            "chunk size %lld exceeds 512MB",
+                                            conn->chunk_remaining);
+                        return -1;
+                    }
+                    conn->chunk_digits++;
+                }
+            } else if (c == '\r') {
+                break;
+            } else if (conn->chunk_digits == 0) {
+                bad = "chunk size line without a size";
+            } else if (c == ';') {
+                conn->chunk_state = CHUNK_SIZE_EXT;
+            } else if (c == ' ' || c == '\t') {
+                conn->chunk_state = CHUNK_SIZE_WS;
+            } else if (c == '\n') {
+                chunk_size_line_end(conn);
+            } else {
+                bad = "bad character in chunk size";
+            }
+            if (bad) {
+                conn->err = HTTP_ERR_PROTOCOL;
+                conn_set_err_detail(conn, "%s", bad);
+                return -1;
+            }
+            break;
+        }
+        case CHUNK_SIZE_EXT:
+            if (c == '\n')
+                chunk_size_line_end(conn);
+            break; /* eat everything else in the extension */
+        case CHUNK_DATA_CRLF:
+            /* exactly CRLF after data; track both bytes */
+            if (c == '\r') {
+                break; /* wait for LF */
+            }
+            if (c == '\n') {
+                conn->chunk_state = CHUNK_SIZE;
+                conn->chunk_remaining = 0;
+                break;
+            }
+            conn->err = HTTP_ERR_PROTOCOL;
+            conn_set_err_detail(conn,
+                                "missing CRLF after chunk data "
+                                "(got '0x%02x')",
+                                (unsigned char)c);
+            return -1;
+        case CHUNK_TRAILER:
+            /* Lines until an empty one. trailer_line_empty tracks
+             * whether only CR has been seen on this line so far; the
+             * line's bytes accumulate in the trailer buffer and are
+             * stored as a response header when the line ends — a
+             * trailer is retained exactly like a head header, so
+             * http_response_header reads either. */
+            if (c == '\n') {
+                if (conn->trailer_line_empty) {
+                    conn->chunk_state = CHUNK_DONE;
+                    return (long)out; /* may be 0: stream complete */
+                }
+                resp_hdr_store(conn, conn->trailer.p, conn->trailer.len);
+                conn->trailer_line_empty = 1; /* new line, empty so far */
+                http_buf_reset(&conn->trailer);
+            } else if (c == '\r') {
+                /* stays; an LF next on an empty line terminates */
+            } else {
+                conn->trailer_line_empty = 0;
+                http_buf_putc(&conn->trailer, c);
+            }
+            break;
+        default:
+            conn->err = HTTP_ERR_PROTOCOL;
+            conn_set_err_detail(conn, "chunked decode: bad state");
+            return -1;
+        }
+    }
+}
+
+long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
+{
+    long n;
+    if (conn->tls) {
+        size_t done = 0;
+        DittyTlsStatus st = ditty_tls_write(conn->tls, buf, len, &done);
+        conn->want = st == DITTY_TLS_WANT_READ ? HTTP_IO_READ : HTTP_IO_WRITE;
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE)
+            return HTTP_WRITE_WOULD_BLOCK;
+        if (st != DITTY_TLS_OK)
+            return -1;
+        n = (long)done;
+    } else {
+        if (conn->fd < 0)
+            return -1;
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0; /* SO_NOSIGPIPE is set by ditty/net */
+#endif
+        do {
+            n = send(conn->fd, buf, (int)len, flags);
+        } while (n < 0 && errno == EINTR);
+        conn->want = HTTP_IO_WRITE;
+    }
+    if (n > 0)
+        conn->progress += (uint64_t)n;
+    return n;
+}
+
+long http_conn_read(HttpConnection *conn, char *buf, size_t len)
+{
+    if (conn->tls) {
+        size_t done = 0;
+        DittyTlsStatus st = ditty_tls_read(conn->tls, buf, len, &done);
+        conn->want = st == DITTY_TLS_WANT_WRITE ? HTTP_IO_WRITE : HTTP_IO_READ;
+        if (st == DITTY_TLS_OK) {
+            conn->progress += done;
+            return (long)done;
+        }
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE)
+            return HTTP_READ_WOULD_BLOCK;
+        return st == DITTY_TLS_CLOSED ? 0 : -1;
+    }
+    if (conn->fd < 0)
+        return -1;
+    long n;
+    do {
+        n = recv(conn->fd, buf, (int)len, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n > 0)
+        conn->progress += (uint64_t)n;
+    conn->want = HTTP_IO_READ;
+
+#ifdef _WIN32
+    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)
+        return HTTP_READ_WOULD_BLOCK;
+#else
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        return HTTP_READ_WOULD_BLOCK;
+#endif
+    return n;
+}

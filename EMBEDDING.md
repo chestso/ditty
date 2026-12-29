@@ -228,6 +228,101 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 | `env_set(env, sym, value)`                 | Update existing variable             |
 | `env_current_package(env)`                 | Get current package symbol           |
 
+## HTTP(S) client (async, callback-driven)
+
+The HTTP stack is compiled into `libditty.a` and exposed through
+`<ditty/http.h>`. It is a callback-driven, non-blocking HTTP/1.1 client:
+plain HTTP over BSD sockets / Winsock, chunked framing, gzip/deflate
+decoding, redirects and TLS through **mbedTLS on every platform**.
+
+```c
+#include <ditty/http.h>
+
+static void on_headers(void *ud, HttpRequest *req, const HttpHead *head)
+{
+    printf("status %d\n", head->status);
+}
+
+static int on_body(void *ud, HttpRequest *req, const char *data, size_t len)
+{
+    fwrite(data, 1, len, stdout);
+    return 0; /* non-zero aborts with HTTP_ERR_ABORTED */
+}
+
+static void on_done(void *ud, HttpRequest *req, HttpStatus status,
+                    const char *detail)
+{
+    printf("done: %d %s\n", (int)status, detail);
+}
+
+void fetch(const char *url)
+{
+    HttpClientConfig cfg = { .keepalive = 1 };
+    HttpClient *client = http_client_new(&cfg);
+    HttpCallbacks cb = { NULL, on_headers, on_body, on_done };
+    HttpRequestOptions opts = { .url = url, .timeout_ms = 5000 };
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    http_request_run(req); /* blocking convenience; see below for async */
+    http_request_free(req);
+    http_client_free(client);
+}
+```
+
+**The event-loop contract.** Requests never block inside
+`http_request_step()`. A caller with its own event loop drives a request
+with three calls:
+
+- `http_request_step(req)` makes progress and returns `HTTP_PENDING`, or
+  the terminal `HTTP_OK` / `HTTP_ERR_*` status.
+- `http_request_source(req, &src)` reports the socket and interest
+  (`HTTP_IO_READ` / `HTTP_IO_WRITE`, kind `HTTP_SRC_FD` or
+  `HTTP_SRC_SOCKET`) to wait on.
+- `http_request_wait_ms(req)` reports `-1` (purely readiness-driven),
+  `0` (step now) or a positive deadline in milliseconds (connect walk,
+  TLS handshake, or the request's inactivity timeout).
+
+Callbacks fire only from `step()` (or the blocking `http_request_run()`):
+`on_headers` when the response head is parsed (not for intermediate
+redirect hops), `on_body` per decoded body chunk, and `on_done` exactly
+once at the terminal state. This is the seam a future ditty asyncio can
+own; the stack itself invents no event loop or scheduler.
+
+**Response headers.** Read the final response's headers and chunked trailers
+with `http_request_header(req, name)`, `http_request_header_count(req)` and
+`http_request_header_at(req, i, &name, &value)`; `head->content_type` is a
+borrowed pointer when present.
+
+**Memory reuse.** Each `HttpClient` owns a fixed-size idle-connection
+pool and a free list of request objects. Connection request/response-head
+buffers, retained response headers and per-request buffers grow
+geometrically and keep their capacity across exchanges and resets;
+scratch windows are fixed fields. `HttpClient` and `HttpRequest` are
+allocated with `GC_malloc_uncollectable`, so Boehm GC sees `LispObject *`
+userdata held across an asynchronous request and never collects the
+handle; connections are plain `calloc` structs owned by the pool.
+
+**TLS.** mbedTLS (2.28 through 4.x) is the single TLS backend on Linux,
+macOS and Windows (system trust anchors from the usual PEM bundles on
+Unix and the Windows ROOT certificate store). Pass a `DittyTlsConfig *`
+in `HttpClientConfig.tls` — create one with
+`ditty_tls_config_new(ca_file, err, errcap)` to add a private CA — or set
+`DITTY_TLS_CA_FILE`. Configure with `--with-tls=none` to build plain HTTP
+only; `ditty_tls_backend()` reports `"mbedtls"` or `NULL`. The TLS client
+is also usable on its own through `<ditty/tls.h>`; a standalone
+handshake loop over a connected socket looks like:
+
+```c
+DittyTlsConfig *cfg = ditty_tls_config_new("/path/to/ca.pem", err, sizeof(err));
+DittyTls *tls = ditty_tls_new(cfg, sock, "example.com", err, sizeof(err));
+for (;;) {
+    DittyTlsStatus st = ditty_tls_handshake(tls);
+    if (st != DITTY_TLS_WANT_READ && st != DITTY_TLS_WANT_WRITE)
+        break;
+    ditty_net_wait(sock, st == DITTY_TLS_WANT_WRITE ? DITTY_IO_WRITE : DITTY_IO_READ, -1);
+}
+/* st == DITTY_TLS_OK: ditty_tls_write/read; otherwise ditty_tls_error(tls). */
+```
+
 ## Flare syntax highlighting
 
 Flare is a built-in syntax highlighting module (compiled into `libditty.a`)

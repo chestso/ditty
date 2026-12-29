@@ -3,6 +3,9 @@ dittyincludedir = $(includedir)/ditty
 
 dittyinclude_HEADERS = \
     lisp.h \
+    ditty/http.h \
+    ditty/net.h \
+    ditty/tls.h \
     lisp_value.h \
     utf8.h \
     file_utils.h \

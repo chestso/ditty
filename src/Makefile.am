@@ -10,7 +10,16 @@ lib_LIBRARIES = libditty.a
 BUILT_SOURCES = docstrings.gen.h ditty_version.h
 CLEANFILES = docstrings.gen.h ditty_version.h
 nodist_libditty_a_SOURCES = docstrings.gen.h ditty_version.h
-EXTRA_DIST = builtins_internal.h condition_internal.h
+EXTRA_DIST = \
+    builtins_internal.h \
+    condition_internal.h \
+    http_internal.h \
+    http_connection.h \
+    http_inflate.h \
+    http_idna.h \
+    http_url.h \
+    http_addr_policy.h \
+    ditty_clock.h
 
 .PHONY: ditty_version_force
 ditty_version.h: ditty_version_force
@@ -105,9 +114,21 @@ libditty_a_SOURCES = \
     flare_source.c \
     flare_writer.c \
     flare_token_source.c \
-    flare_iterator_reflow.c
+    flare_iterator_reflow.c \
+    http_client.c \
+    http_buf.c \
+    http_transport.c \
+    http_socket.c \
+    ditty_clock.c \
+    net.c \
+    http_inflate.c \
+    http_idna.c \
+    http_url.c \
+    http_addr_policy.c \
+    tls.c
 
 libditty_a_CPPFLAGS = \
     -I$(top_srcdir)/include \
     $(GC_CFLAGS) \
-    $(PCRE2_CFLAGS)
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)
