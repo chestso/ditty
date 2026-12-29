@@ -67,115 +67,6 @@ const HttpTlsBackend *http_tls_backend(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* Wire tap: the recording seam                                      */
-/* ---------------------------------------------------------------- */
-
-/* Process-global, installed once at startup (http_tls_backend
- * precedent). NULL = recording off: every hook is one pointer
- * check. */
-static const HttpWireTap *g_wire_tap;
-
-void http_transport_set_wire_tap(const HttpWireTap *tap)
-{
-    g_wire_tap = tap;
-}
-
-const HttpWireTap *http_wire_tap(void)
-{
-    return g_wire_tap;
-}
-
-void http_wire_tap_connect(const struct HttpConnection *conn, const char *host,
-                           int port, HttpTransportMode mode)
-{
-    if (g_wire_tap && g_wire_tap->on_connect)
-        g_wire_tap->on_connect(conn, host, port, mode);
-}
-
-void http_wire_tap_request(const struct HttpConnection *conn, const char *method,
-                           const char *path, const HttpRequestHeader *headers,
-                           size_t n_headers, const char *body, size_t body_len)
-{
-    if (g_wire_tap && g_wire_tap->on_request)
-        g_wire_tap->on_request(conn, method, path, headers, n_headers, body,
-                               body_len);
-}
-
-void http_wire_tap_response_head(const struct HttpConnection *conn, int status,
-                                 const char *status_text,
-                                 const char *http_version,
-                                 const char *content_type, int chunked,
-                                 long long content_length)
-{
-    if (g_wire_tap && g_wire_tap->on_response_head)
-        g_wire_tap->on_response_head(conn, status, status_text, http_version,
-                                     content_type, chunked, content_length);
-}
-
-void http_wire_tap_response_trailers(const struct HttpConnection *conn)
-{
-    if (g_wire_tap && g_wire_tap->on_response_trailers)
-        g_wire_tap->on_response_trailers(conn);
-}
-
-void http_wire_tap_response(const struct HttpConnection *conn, const char *body,
-                            size_t body_len)
-{
-    if (g_wire_tap && g_wire_tap->on_response)
-        g_wire_tap->on_response(conn, body, body_len);
-}
-
-void http_wire_tap_stream_event(const struct HttpConnection *conn,
-                                const char *event, const char *data,
-                                size_t data_len)
-{
-    if (g_wire_tap && g_wire_tap->on_stream_event)
-        g_wire_tap->on_stream_event(conn, event, data, data_len);
-}
-
-void http_wire_tap_error(const struct HttpConnection *conn, const char *stage,
-                         const char *detail)
-{
-    if (g_wire_tap && g_wire_tap->on_error)
-        g_wire_tap->on_error(conn, stage, detail);
-}
-
-void http_wire_tap_error_status(const struct HttpConnection *conn,
-                                const char *stage, const char *detail,
-                                int http_status)
-{
-    /* The recorder reads the status off the connection's response
-     * head (the wire answered — that IS the status); the plain
-     * error hook carries the rest. Kept separate so a future tap
-     * that wants the status as data has the seam. */
-    (void)http_status;
-    http_wire_tap_error(conn, stage, detail);
-}
-
-/* The UI's connect-walk notice channel (see transport.h). One
- * process-global slot, set around each round by the agent; a wire tap
- * cannot serve it because the debug recorder owns that slot when
- * armed. */
-static HttpConnectNoticeFn g_connect_notice;
-static void *g_connect_notice_ud;
-
-void http_transport_set_connect_notice(HttpConnectNoticeFn fn, void *ud)
-{
-    g_connect_notice = fn;
-    g_connect_notice_ud = ud;
-}
-
-void http_wire_tap_connect_retry(const struct HttpConnection *conn,
-                                 const char *host, int port, int idx,
-                                 int n_addrs, int family)
-{
-    if (g_wire_tap && g_wire_tap->on_connect_retry)
-        g_wire_tap->on_connect_retry(conn, host, port, idx, n_addrs, family);
-    if (g_connect_notice)
-        g_connect_notice(g_connect_notice_ud, host, port, idx, n_addrs, family);
-}
-
-/* ---------------------------------------------------------------- */
 /* Handshake budget arithmetic                                       */
 /* ---------------------------------------------------------------- */
 
@@ -186,9 +77,9 @@ void http_wire_tap_connect_retry(const struct HttpConnection *conn,
  * default), or -1 when the budget is spent and the backend must fail.
  *
  * A sub-millisecond remainder must NOT truncate to 0: 0 means "no
- * deadline" to http_socket_wait_ready_ms, so a spent budget would read as
- * an unbounded wait. Report 1 ms and wake again instead — the same
- * guard http_socket_wait_ms carries for the connect walk. */
+ * deadline" to the wait seam, so a spent budget would read as an
+ * unbounded wait. Report 1 ms and wake again instead — the same guard
+ * http_socket_wait_ms carries for the connect walk. */
 int http_handshake_left(double t0, int budget_ms)
 {
     if (budget_ms <= 0)
@@ -225,11 +116,9 @@ const char *http_family_name(int family)
     return "none";
 }
 
-/* Record a failure with its stage tag AND stamp the in-memory detail
- * (the always-set contract keeps running for the UI regardless of
- * recording). */
-static void conn_fail(HttpConnection *conn, const char *stage,
-                      HttpStatus status, const char *fmt, ...)
+/* Record a failure and stamp the in-memory detail. */
+static void conn_fail(HttpConnection *conn, HttpStatus status, const char *fmt,
+                      ...)
 {
     if (conn) {
         va_list ap;
@@ -238,11 +127,6 @@ static void conn_fail(HttpConnection *conn, const char *stage,
         va_end(ap);
         conn->err = status;
     }
-    char detail[HTTP_ERR_DETAIL_MAX];
-    detail[0] = '\0';
-    if (conn)
-        snprintf(detail, sizeof(detail), "%s", conn->err_detail);
-    http_wire_tap_error(conn, stage, detail);
 }
 
 /* ---------------------------------------------------------------- */
@@ -270,9 +154,8 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
     int budget = conn->handshake_timeout_ms;
     if (http_handshake_left(conn->hs_t0, budget) < 0) {
         conn->phase = HTTP_CONN_IDLE;
-        conn_fail(conn, "tls", HTTP_ERR_TLS,
-                  "TLS handshake with %s failed: %s", conn->tls_host,
-                  http_handshake_timeout_reason(budget));
+        conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
+                  conn->tls_host, http_handshake_timeout_reason(budget));
         return HTTP_ERR_TLS;
     }
 
@@ -284,9 +167,8 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
                                                  &err);
         if (!conn->tls_ctx) {
             conn->phase = HTTP_CONN_IDLE;
-            conn_fail(conn, "tls", HTTP_ERR_TLS,
-                      "TLS handshake with %s failed: %s", conn->tls_host,
-                      err ? err : "unknown TLS error");
+            conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
+                      conn->tls_host, err ? err : "unknown TLS error");
             return HTTP_ERR_TLS;
         }
     }
@@ -302,15 +184,13 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
     }
     if (st == HTTP_TLS_STEP_ERR) {
         conn->phase = HTTP_CONN_IDLE;
-        conn_fail(conn, "tls", HTTP_ERR_TLS,
-                  "TLS handshake with %s failed: %s", conn->tls_host,
-                  err ? err : "unknown TLS error");
+        conn_fail(conn, HTTP_ERR_TLS, "TLS handshake with %s failed: %s",
+                  conn->tls_host, err ? err : "unknown TLS error");
         return HTTP_ERR_TLS;
     }
 
-    /* Done: the connection is usable, the connect event is on the wire
-     * log, and a queued request drains in the SAME step chain. */
-    http_wire_tap_connect(conn, conn->tls_host, conn->port, HTTP_TLS);
+    /* Done: the connection is usable and a queued request drains in
+     * the SAME step chain. */
     conn->hs_want_write = 0;
     conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
     if (conn->phase == HTTP_CONN_SENDING)
@@ -318,10 +198,8 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
     return HTTP_OK;
 }
 
-/* The TLS-asked-but-no-backend guard, shared by the two connects: the
- * same status, the same detail text, the same pre-connection error
- * line (no conn to correlate to). Returns 1 when the caller must
- * fail. */
+/* The TLS-asked-but-no-backend guard: the same status and the same
+ * detail text. Returns 1 when the caller must fail. */
 static int tls_backend_guard(HttpTransportMode mode, HttpConnectInfo *info)
 {
     if (mode != HTTP_TLS || http_tls_backend())
@@ -332,7 +210,6 @@ static int tls_backend_guard(HttpTransportMode mode, HttpConnectInfo *info)
                  "TLS requested but no TLS backend is compiled in "
                  "(configure with a TLS backend or use http://)");
     }
-    http_wire_tap_error(NULL, "tls", info ? info->detail : "");
     return 1;
 }
 
@@ -349,22 +226,13 @@ HttpConnection *http_connect_async_policy(const char *host, int port,
      * and the handshake both stay off the UI thread here. */
     HttpConnection *conn =
         http_socket_connect_async(pool, host, port, policy, info);
-    if (!conn) {
-        http_wire_tap_error(NULL, "connect", info ? info->detail : "");
+    if (!conn)
         return NULL;
-    }
     if (mode == HTTP_TLS) {
         conn->tls = http_tls_backend();
         /* tls_ctx is created by http_connection_step on completion. */
     }
     return conn;
-}
-
-HttpConnection *http_connect_async(const char *host, int port,
-                                   HttpTransportMode mode,
-                                   HttpConnectInfo *info)
-{
-    return http_connect_async_policy(host, port, mode, 0, info, NULL);
 }
 
 const char *http_connection_last_error(const HttpConnection *conn)
@@ -450,7 +318,7 @@ HttpStatus http_connection_step(HttpConnection *conn)
              * (http_connection_wait_ms) keeps reporting "budget spent" and
              * a caller that keeps stepping would never see the end. */
             conn->phase = HTTP_CONN_IDLE;
-            conn_fail(conn, "connect", HTTP_ERR_SOCKET, "%s", detail);
+            conn_fail(conn, HTTP_ERR_SOCKET, "%s", detail);
             return HTTP_ERR_SOCKET;
         }
         /* Connect complete: the address walk's part is over (no probe
@@ -465,8 +333,6 @@ HttpStatus http_connection_step(HttpConnection *conn)
             conn->hs_want_write = 0;
             return conn_handshake_step(conn);
         }
-        http_wire_tap_connect(conn, conn->tls_host, conn->port,
-                              HTTP_PLAIN);
         conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
         if (conn->phase == HTTP_CONN_SENDING)
             return http_socket_step_send(conn);
@@ -505,13 +371,6 @@ int http_connection_reusable(const HttpConnection *conn)
 /* ---------------------------------------------------------------- */
 /* Connection allocation + keep-alive pool                           */
 /* ---------------------------------------------------------------- */
-
-long http_conn_seq;
-
-long http_next_conn_id(void)
-{
-    return ++http_conn_seq;
-}
 
 void http_connection_close_channel(HttpConnection *conn)
 {
@@ -601,8 +460,6 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
     conn->handshake_timeout_ms =
         pool ? pool->handshake_timeout_ms : HTTP_HANDSHAKE_TIMEOUT_MS;
     conn->keepalive = pool ? pool->keepalive : 0;
-    conn->conn_id = http_next_conn_id();
-    conn->xchg = 0;
     conn->phase = HTTP_CONN_IDLE;
     conn->resp.content_len = -1;
     conn->resp.status = 0;
@@ -676,9 +533,8 @@ HttpConnection *http_pool_acquire(HttpPool *pool, const char *host, int port,
             double idle_ms = (now - pool->slots[i].idle_at) * 1000.0;
             if (idle_ms > (double)pool_window_ms(pool, c))
                 continue; /* outside the window: leave it, evict later */
-            /* Pop: IDLE, already handshaken, non-blocking, xchg keeps
-             * counting; a stale one is repaired by the redial on the
-             * first failed exchange. */
+            /* Pop: IDLE, already handshaken, non-blocking; a stale one
+             * is repaired by the redial on the first failed exchange. */
             pool->slots[i].conn = NULL;
             pool->slots[i].idle_at = 0;
             c->redial_ok = 1;
@@ -791,7 +647,7 @@ HttpStatus http_request_queue(HttpConnection *conn, const char *method,
     if (conn->phase == HTTP_CONN_SENDING ||
         (conn->phase == HTTP_CONN_READING &&
          !http_socket_body_framing_end(conn))) {
-        conn_fail(conn, "queue", HTTP_ERR_PROTOCOL,
+        conn_fail(conn, HTTP_ERR_PROTOCOL,
                   "queue refused: an exchange is still in flight");
         return HTTP_ERR_PROTOCOL;
     }
@@ -800,13 +656,6 @@ HttpStatus http_request_queue(HttpConnection *conn, const char *method,
                                               body_len);
     if (st != HTTP_OK)
         return st;
-    /* Correlation now, and only on success: the (conn, xchg) pair the
-     * head/stream/error lines will carry exists for a request that
-     * was actually queued. The event still carries the app's
-     * constructed headers — serialization only copied them. */
-    conn->xchg++;
-    http_wire_tap_request(conn, method, path, headers, n_headers, body,
-                          body_len);
     /* A CONNECTED socket is fed here, never by a readiness event. A
      * queue that leaves `SENDING` with the request still unsent tells
      * the loop to wait for writability — and on Windows that wait can
@@ -887,7 +736,6 @@ static void gz_stamp_error(HttpConnection *conn, const char *why)
                     : HTTP_ERR_PROTOCOL;
     snprintf(conn->err_detail, sizeof(conn->err_detail), "%s",
              why ? why : "content decode failed");
-    http_wire_tap_error(conn, "body", conn->err_detail);
 }
 
 /* Compressed bytes handed to the inflater per feed. */
@@ -982,23 +830,9 @@ HttpStatus http_connection_read_head(HttpConnection *conn)
     return http_socket_head_step(conn);
 }
 
-int http_connection_fd(HttpConnection *conn)
-{
-    return http_socket_fd(conn);
-}
-
 int http_connection_wait_ms(const HttpConnection *conn)
 {
     return http_socket_wait_ms(conn);
-}
-
-int http_socket_source_kind(void)
-{
-#ifdef _WIN32
-    return HTTP_SRC_SOCKET;
-#else
-    return HTTP_SRC_FD;
-#endif
 }
 
 #ifdef _WIN32

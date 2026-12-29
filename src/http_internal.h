@@ -65,9 +65,6 @@ typedef struct HttpConnectInfo
  * HTTP transport, kept so the shared wait helper compiles). */
 #define HTTP_SRC_HANDLE 2
 
-/* Monotonic wire-tap correlation ids (connection allocation + redial). */
-long http_next_conn_id(void);
-
 /* Response head facts on the connection. content_type is fixed-size
  * (memory-reuse: no per-response malloc). */
 typedef struct HttpResponse
@@ -107,62 +104,6 @@ typedef struct HttpTlsBackend
 
 /* The backend selected at configure time, or NULL when TLS is off. */
 const HttpTlsBackend *http_tls_backend(void);
-
-/* ---------------------------------------------------------------- */
-/* Wire tap (optional debugging seam; internal)                      */
-/* ---------------------------------------------------------------- */
-
-struct HttpConnection;
-
-typedef struct HttpWireTap
-{
-    void (*on_connect)(const HttpConnection *conn, const char *host, int port,
-                       HttpTransportMode mode);
-    void (*on_request)(const HttpConnection *conn, const char *method,
-                       const char *path, const HttpRequestHeader *headers,
-                       size_t n_headers, const char *body, size_t body_len);
-    void (*on_response_head)(const HttpConnection *conn, int status,
-                             const char *status_text, const char *http_version,
-                             const char *content_type, int chunked,
-                             long long content_length);
-    void (*on_response_trailers)(const HttpConnection *conn);
-    void (*on_response)(const HttpConnection *conn, const char *body,
-                        size_t body_len);
-    void (*on_stream_event)(const HttpConnection *conn, const char *event,
-                            const char *data, size_t data_len);
-    void (*on_error)(const HttpConnection *conn, const char *stage,
-                     const char *detail);
-    void (*on_connect_retry)(const HttpConnection *conn, const char *host,
-                             int port, int idx, int n_addrs, int family);
-} HttpWireTap;
-
-void http_transport_set_wire_tap(const HttpWireTap *tap);
-const HttpWireTap *http_wire_tap(void);
-void http_wire_tap_connect(const HttpConnection *conn, const char *host,
-                           int port, HttpTransportMode mode);
-void http_wire_tap_request(const HttpConnection *conn, const char *method,
-                           const char *path, const HttpRequestHeader *headers,
-                           size_t n_headers, const char *body, size_t body_len);
-void http_wire_tap_response_head(const HttpConnection *conn, int status,
-                                 const char *status_text,
-                                 const char *http_version,
-                                 const char *content_type, int chunked,
-                                 long long content_length);
-void http_wire_tap_response_trailers(const HttpConnection *conn);
-void http_wire_tap_response(const HttpConnection *conn, const char *body,
-                            size_t body_len);
-void http_wire_tap_stream_event(const HttpConnection *conn, const char *event,
-                                const char *data, size_t data_len);
-void http_wire_tap_error(const HttpConnection *conn, const char *stage,
-                         const char *detail);
-void http_wire_tap_error_status(const HttpConnection *conn, const char *stage,
-                                const char *detail, int http_status);
-
-typedef void (*HttpConnectNoticeFn)(void *ud, const char *host, int port,
-                                    int idx, int n_addrs, int family);
-void http_transport_set_connect_notice(HttpConnectNoticeFn fn, void *ud);
-void http_wire_tap_connect_retry(const HttpConnection *conn, const char *host,
-                                 int port, int idx, int n_addrs, int family);
 
 /* ---------------------------------------------------------------- */
 /* Connection pool (owned by HttpClient)                             */
@@ -222,7 +163,6 @@ const HttpResponse *http_response(const HttpConnection *conn);
 const char *http_response_header(const HttpConnection *conn, const char *name);
 long http_read_body(HttpConnection *conn, char *buf, size_t buf_len);
 HttpStatus http_connection_read_head(HttpConnection *conn);
-int http_connection_fd(HttpConnection *conn);
 int http_connection_wait_ms(const HttpConnection *conn);
 int http_connection_reusable(const HttpConnection *conn);
 size_t http_response_headers_copy(const HttpConnection *conn,
@@ -233,9 +173,6 @@ HttpConnection *http_connect_async_policy(const char *host, int port,
                                           HttpTransportMode mode,
                                           unsigned policy, HttpConnectInfo *info,
                                           HttpPool *pool);
-HttpConnection *http_connect_async(const char *host, int port,
-                                   HttpTransportMode mode, HttpConnectInfo *info);
-
 const char *http_family_name(int family);
 #define HTTP_FAMILY_V4 1 /* AF_INET */
 #define HTTP_FAMILY_V6 2 /* AF_INET6 */
@@ -244,7 +181,6 @@ const char *http_family_name(int family);
  * -1 = error / nothing to wait on. */
 int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms);
 HttpSource http_source_none(void);
-int http_socket_source_kind(void);
 
 /* Blocking pump over the step/fill/wait contract (request_run uses it). */
 #define HTTP_DRIVE_POLL_MS      10
@@ -277,13 +213,11 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
                                      size_t n_headers, const char *body,
                                      size_t body_len);
 HttpStatus http_socket_step_send(HttpConnection *conn);
-int http_socket_fd(HttpConnection *conn);
 int http_socket_wait_ms(const HttpConnection *conn);
 long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len);
 HttpStatus http_socket_head_step(HttpConnection *conn);
 int http_socket_body_framing_end(const HttpConnection *conn);
 void http_socket_shutdown(int fd);
-int http_socket_wait_ready_ms(int fd, int for_write, int ms);
 int http_handshake_left(double t0, int budget_ms);
 const char *http_handshake_timeout_reason(int budget_ms);
 int http_socket_resolve_addrs(HttpConnection *conn, const char *host, int port);

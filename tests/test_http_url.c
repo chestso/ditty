@@ -1,6 +1,6 @@
-/* test_url.c - the pure URL module (src/url.c): the authority split,
- * the path-prefix helper, the http-scheme check and the reference
- * resolver. Canned strings only: no network, no nacre, no config. */
+/* test_url.c - the pure URL module (src/url.c): the authority split
+ * and the reference resolver. Canned strings only: no network, no
+ * nacre, no config. */
 
 #include "http_url.h"
 
@@ -209,30 +209,6 @@ static void test_url_split_punycodes_host(void)
                              &port, &mode, NULL) != 0);
 }
 
-static void test_url_path_prefix(void)
-{
-    ASSERT_STR_EQ(http_url_path_prefix("https://api.example.com/v1"),
-                  "/v1");
-    ASSERT_STR_EQ(http_url_path_prefix("https://api.example.com"), "");
-    ASSERT_STR_EQ(http_url_path_prefix("http://127.0.0.1:9/a/b?c=1"),
-                  "/a/b?c=1");
-    ASSERT_STR_EQ(http_url_path_prefix("not a url"), "");
-    ASSERT_STR_EQ(http_url_path_prefix(NULL), "");
-}
-
-static void test_url_http_scheme(void)
-{
-    ASSERT_EQ(http_url_http_scheme("http://example.com"), 1);
-    ASSERT_EQ(http_url_http_scheme("https://example.com"), 1);
-    ASSERT_EQ(http_url_http_scheme("HTTP://example.com"), 1);
-    ASSERT_EQ(http_url_http_scheme("HtTpS://example.com"), 1);
-    ASSERT_EQ(http_url_http_scheme("ftp://example.com"), 0);
-    ASSERT_EQ(http_url_http_scheme("httpss://example.com"), 0);
-    ASSERT_EQ(http_url_http_scheme("example.com"), 0);
-    ASSERT_EQ(http_url_http_scheme(""), 0);
-    ASSERT_EQ(http_url_http_scheme(NULL), 0);
-}
-
 int main(void)
 {
     printf("test_url:\n");
@@ -243,7 +219,5 @@ int main(void)
     RUN_TEST(test_url_refusals);
     RUN_TEST(test_url_split_accepts_bracketed_ipv6);
     RUN_TEST(test_url_split_punycodes_host);
-    RUN_TEST(test_url_path_prefix);
-    RUN_TEST(test_url_http_scheme);
     TEST_SUMMARY();
 }

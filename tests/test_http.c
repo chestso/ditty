@@ -1,4 +1,4 @@
-/* test_http.c - HTTP stack tests: buffers, headers, URL, SSE, inflate,
+/* test_http.c - HTTP stack tests: buffers, URL, inflate,
  * callbacks, async step/source, redirects, body cap, abort and
  * keep-alive connection reuse against a canned loopback server. */
 
@@ -11,7 +11,6 @@
 
 #include "http_url.h" /* internal URL helpers */
 #include "http_inflate.h"
-#include "http_sse.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,34 +147,6 @@ static void test_buf_reuse(void)
     http_buf_free(&b);
 }
 
-static void test_request_headers_build(void)
-{
-    HttpRequestHeader extra[2] = {
-        { "X-One", "1", 0 },
-        { "X-Empty", "", 0 },
-    };
-    HttpRequestHeaders hs;
-    HttpRequestHeaderOpts opts = {
-        .json_content_type = 1,
-        .auth_header = "Bearer %s",
-        .api_key = "sekrit",
-        .extra = extra,
-        .n_extra = 2,
-        .user_agent = "test-agent/1",
-    };
-    ASSERT_EQ(http_request_headers_build(&hs, &opts), 0);
-    /* Content-Type + Authorization + X-One (empty skipped) + User-Agent */
-    ASSERT_EQ((int)hs.n, 4);
-    ASSERT_STR_EQ(hs.hdrs[0].name, "Content-Type");
-    ASSERT_STR_EQ(hs.hdrs[1].value, "Bearer sekrit");
-    ASSERT_EQ(hs.hdrs[1].secret, 1);
-    ASSERT_STR_EQ(hs.hdrs[2].name, "X-One");
-    ASSERT_STR_EQ(hs.hdrs[3].value, "test-agent/1");
-    http_request_headers_free(&hs);
-    ASSERT_EQ(hs.auth, NULL);
-    ASSERT_EQ((int)hs.n, 0);
-}
-
 /* ---------------------------------------------------------------- */
 /* Unit: URL                                                         */
 /* ---------------------------------------------------------------- */
@@ -216,27 +187,6 @@ static void test_url(void)
     ASSERT_EQ(http_url_resolve(base, "javascript:alert(1)", &o), -1);
     ASSERT_EQ(http_url_resolve(base, "http://u:p@h/x", &o), -1);
     http_buf_free(&o);
-}
-
-/* ---------------------------------------------------------------- */
-/* Unit: SSE parser                                                  */
-/* ---------------------------------------------------------------- */
-
-static void test_sse(void)
-{
-    HttpSseParser *p = http_sse_new();
-    ASSERT_NOT_NULL(p);
-    HttpSseEvent ev;
-    const char *a = "event: delta\ndata: hel";
-    const char *b = "lo\ndata: world\n\n";
-    ASSERT_EQ(http_sse_feed(p, a, strlen(a), &ev), 0);
-    ASSERT_EQ(http_sse_feed(p, b, strlen(b), &ev), 1);
-    ASSERT_STR_EQ(ev.event, "delta");
-    ASSERT_STR_EQ(ev.data, "hello\nworld");
-    http_sse_reset(p);
-    ASSERT_EQ(http_sse_feed(p, "data: x\n\n", 9, &ev), 1);
-    ASSERT_STR_EQ(ev.data, "x");
-    http_sse_free(p);
 }
 
 /* ---------------------------------------------------------------- */
@@ -1058,9 +1008,7 @@ static void test_bad_url_and_tls_name(void)
 int main(void)
 {
     RUN_TEST(test_buf_reuse);
-    RUN_TEST(test_request_headers_build);
     RUN_TEST(test_url);
-    RUN_TEST(test_sse);
     RUN_TEST(test_inflate);
     RUN_TEST(test_inflate_bounded_history);
     RUN_TEST(test_bad_url_and_tls_name);
