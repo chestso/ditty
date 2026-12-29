@@ -23,8 +23,7 @@ $(top_builddir)/src/ditty_version.h:
 ditty_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 # Windows resource file — embed application icon into the .exe via windres.
 # The .rc file lives in $(srcdir) and references icons/ditty.ico relative
