@@ -231,6 +231,9 @@ struct Environment
 /* Simple API */
 Environment *lisp_init(void);
 void lisp_cleanup(void);
+/* Returns non-zero when a global interpreter already exists (it may be
+ * shared with a host; only the code that created it should clean it up). */
+int lisp_is_initialized(void);
 
 /* Advanced API
  *

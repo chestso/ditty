@@ -153,10 +153,37 @@ static void test_highlight_quoted_foo_sequence(void)
     lisp_cleanup();
 }
 
+static void test_flare_highlight_preserves_host_interpreter(void)
+{
+    Environment *env = lisp_init();
+    ASSERT_NOT_NULL(env);
+
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string("(define (f) 1)", env, &out), LISP_OK);
+
+    /* flare_highlight() must not clean up an interpreter it shares with the
+     * host. This used to fail on the second call. */
+    FlareResult r1 = flare_highlight("(a)", 3, NULL, NULL);
+    ASSERT_NOT_NULL(r1.data);
+    flare_result_free(r1);
+
+    FlareResult r2 = flare_highlight("(a)", 3, NULL, NULL);
+    ASSERT_NOT_NULL(r2.data);
+    flare_result_free(r2);
+
+    out = NULL;
+    ASSERT_EQ(lisp_try_eval_string("(f)", env, &out), LISP_OK);
+    ASSERT_EQ(LISP_TYPE(out), LISP_INTEGER);
+    ASSERT_EQ(LISP_INT_VAL(out), 1);
+
+    lisp_cleanup();
+}
+
 int main(void)
 {
     RUN_TEST(test_highlight_foo_sequence);
     RUN_TEST(test_highlight_quoted_foo_sequence);
+    RUN_TEST(test_flare_highlight_preserves_host_interpreter);
     TEST_SUMMARY();
     return 0;
 }

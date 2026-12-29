@@ -323,7 +323,7 @@ Multi-way conditional. Evaluates test expressions in order; the first truthy tes
 
 ## `case`
 
-Value-based dispatch. Evaluates the key expression once, then matches it against literal value lists using `eq?` semantics.
+Value-based dispatch. Evaluates the key expression once, then matches it against literal value lists. The values are not evaluated: symbols and keywords match by identity, and characters, numbers, strings and booleans match by value. A non-empty list in a value position signals `program-error`.
 
 ### Parameters
 
