@@ -391,6 +391,63 @@ static int utf8_decode_one(const unsigned char *p, size_t rem,
     return 1;
 }
 
+/* Is DATA[0..REM) a valid but truncated UTF-8 sequence (a prefix of a
+ * well-formed sequence that needs more bytes)? Invalid bytes and complete
+ * sequences return 0, so the caller treats them as decodable now. */
+static int utf8_incomplete_tail(const unsigned char *p, size_t rem)
+{
+    if (rem == 0)
+        return 0;
+    unsigned char b0 = p[0];
+    int need;
+    unsigned char lo = 0x80;
+    unsigned char hi = 0xBF;
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        need = 2;
+    } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+        need = 3;
+        if (b0 == 0xE0)
+            lo = 0xA0;
+        else if (b0 == 0xED)
+            hi = 0x9F;
+    } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+        need = 4;
+        if (b0 == 0xF0)
+            lo = 0x90;
+        else if (b0 == 0xF4)
+            hi = 0x8F;
+    } else {
+        return 0;
+    }
+    if (rem >= (size_t)need)
+        return 0;
+    if (rem >= 2 && (p[1] < lo || p[1] > hi))
+        return 0;
+    for (size_t i = 2; i < rem; i++)
+        if ((p[i] & 0xC0) != 0x80)
+            return 0;
+    return 1;
+}
+
+size_t utf8_complete_prefix(const unsigned char *data, size_t len)
+{
+    if (!data || len == 0)
+        return 0;
+    size_t i = 0;
+    while (i < len) {
+        unsigned int cp = 0;
+        size_t consumed = 0;
+        if (utf8_decode_one(data + i, len - i, &cp, &consumed)) {
+            i += consumed;
+            continue;
+        }
+        if (utf8_incomplete_tail(data + i, len - i))
+            return i;
+        i += consumed > 0 ? consumed : 1;
+    }
+    return len;
+}
+
 size_t utf8_sanitize(const unsigned char *data, size_t len, char *out)
 {
     size_t pos = 0;

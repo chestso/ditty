@@ -506,44 +506,67 @@ static LispObject *builtin_read_json(Lisp *L, LispObject *args, Environment *env
     LispObject *arg = lisp_car(args);
     FILE *file = NULL;
     int should_close = 0;
+    char *buffer = NULL;
 
-    /* Check if argument is file stream or filename */
-    if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
-        file = LISP_FILE_FP(arg);
-        if (file == NULL) {
-            return lisp_raise_typed(L, sym_stream_error, "read-json: file is closed");
+    /* Check if argument is file stream, input string port or filename */
+    if (LISP_TYPE(arg) == LISP_STRING_PORT) {
+        if (LISP_STRING_PORT_IS_OUTPUT(arg)) {
+            return lisp_raise_typed(L, sym_type_error,
+                                    "read-json requires an input string port");
         }
-    } else if (LISP_TYPE(arg) == LISP_STRING) {
-        /* Open file */
-        file = file_open(LISP_STR_VAL(arg), "r");
-        if (file == NULL) {
-            char error[512];
-            snprintf(error, sizeof(error), "read-json: cannot open file '%s'", LISP_STR_VAL(arg));
-            return lisp_raise_typed_data(L, sym_file_error, error, arg);
+        size_t pos = LISP_STRING_PORT_BYTE_POS(arg);
+        size_t total = LISP_STRING_PORT_BYTE_LEN(arg);
+        if (pos > total) {
+            pos = total;
         }
-        should_close = 1;
+        size_t len = total - pos;
+        buffer = GC_malloc(len + 1);
+        if (len > 0) {
+            memcpy(buffer, LISP_STRING_PORT_BUFFER(arg) + pos, len);
+        }
+        buffer[len] = '\0';
+        /* Reading consumes the remaining source, like a stream read. */
+        LISP_STRING_PORT_BYTE_POS(arg) = total;
+        LISP_STRING_PORT_CHAR_POS(arg) = LISP_STRING_PORT_CHAR_LEN(arg);
     } else {
-        return lisp_raise_typed(L, sym_type_error, "read-json requires a filename (string) or file stream");
-    }
+        if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
+            file = LISP_FILE_FP(arg);
+            if (file == NULL) {
+                return lisp_raise_typed(L, sym_stream_error, "read-json: file is closed");
+            }
+        } else if (LISP_TYPE(arg) == LISP_STRING) {
+            /* Open file */
+            file = file_open(LISP_STR_VAL(arg), "r");
+            if (file == NULL) {
+                char error[512];
+                snprintf(error, sizeof(error), "read-json: cannot open file '%s'", LISP_STR_VAL(arg));
+                return lisp_raise_typed_data(L, sym_file_error, error, arg);
+            }
+            should_close = 1;
+        } else {
+            return lisp_raise_typed(L, sym_type_error,
+                                    "read-json requires a filename (string), file stream or input string port");
+        }
 
-    /* Read entire file */
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
+        /* Read entire file */
+        fseek(file, 0, SEEK_END);
+        long size = ftell(file);
+        fseek(file, 0, SEEK_SET);
 
-    if (size < 0) {
+        if (size < 0) {
+            if (should_close) {
+                fclose(file);
+            }
+            return lisp_raise_typed(L, sym_file_error, "read-json: cannot determine file size");
+        }
+
+        buffer = GC_malloc(size + 1);
+        size_t read_size = fread(buffer, 1, size, file);
+        buffer[read_size] = '\0';
+
         if (should_close) {
             fclose(file);
         }
-        return lisp_raise_typed(L, sym_file_error, "read-json: cannot determine file size");
-    }
-
-    char *buffer = GC_malloc(size + 1);
-    size_t read_size = fread(buffer, 1, size, file);
-    buffer[read_size] = '\0';
-
-    if (should_close) {
-        fclose(file);
     }
 
     /* Simple JSON parser - this is a basic implementation */

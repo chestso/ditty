@@ -155,6 +155,42 @@ static void test_valid_sequences(void)
     free(s);
 }
 
+static void test_complete_prefix(void)
+{
+    static const unsigned char plain[] = "abc";
+    ASSERT_INT(utf8_complete_prefix(plain, 3), 3, "ascii prefix is whole");
+
+    static const unsigned char one_of_three[] = { 'a', 'b', 0xE2 };
+    ASSERT_INT(utf8_complete_prefix(one_of_three, 3), 2,
+               "incomplete 3-byte lead is held back");
+
+    static const unsigned char two_of_three[] = { 'a', 'b', 0xE2, 0x82 };
+    ASSERT_INT(utf8_complete_prefix(two_of_three, 4), 2,
+               "incomplete 3-byte continuation is held back");
+
+    static const unsigned char three_of_four[] = { 'x', 0xF0, 0x9F, 0x98 };
+    ASSERT_INT(utf8_complete_prefix(three_of_four, 4), 1,
+               "incomplete 4-byte sequence is held back");
+
+    static const unsigned char full[] = { 'a', 0xE2, 0x82, 0xAC, 'b' };
+    ASSERT_INT(utf8_complete_prefix(full, 5), 5,
+               "complete multibyte sequence is not held back");
+
+    static const unsigned char bad_lead[] = { 'a', 0xFF };
+    ASSERT_INT(utf8_complete_prefix(bad_lead, 2), 2,
+               "invalid lead byte decodes now as U+FFFD");
+
+    static const unsigned char bad_cont[] = { 'a', 0xE2, 0x28 };
+    ASSERT_INT(utf8_complete_prefix(bad_cont, 3), 3,
+               "invalid continuation decodes now as U+FFFD");
+
+    static const unsigned char bad_range[] = { 0xE0, 0x80 };
+    ASSERT_INT(utf8_complete_prefix(bad_range, 2), 2,
+               "overlong prefix is invalid, not incomplete");
+
+    ASSERT_INT(utf8_complete_prefix(NULL, 0), 0, "empty input has no prefix");
+}
+
 int main(void)
 {
     test_truncated_2_byte();
@@ -162,6 +198,7 @@ int main(void)
     test_truncated_4_byte();
     test_truncated_before_non_continuation();
     test_valid_sequences();
+    test_complete_prefix();
 
     printf("%d/%d tests passed.\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;

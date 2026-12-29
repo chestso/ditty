@@ -823,6 +823,123 @@ static void test_redirect(void)
     server_stop(srv);
 }
 
+static void test_head_bodyless(void)
+{
+    /* A HEAD response advertises Content-Length but carries no body; the
+     * request completes once the head is parsed. */
+    const char *resp =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/plain\r\n"
+        "Content-Length: 1234\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+    ServerReply rep = { resp, strlen(resp) };
+    Server srv = server_start(&rep, 1, 0);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/head", srv.port);
+
+    HttpClient *client = http_client_new(NULL);
+    CallbackLog l = log_new();
+    HttpCallbacks cb = { &l, cb_headers, cb_body, cb_done };
+    HttpRequestOptions opts = { 0 };
+    opts.url = url;
+    opts.method = "HEAD";
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    ASSERT_NOT_NULL(req);
+    ASSERT_EQ(http_request_run(req), HTTP_OK);
+    ASSERT_EQ(l.headers, 1);
+    ASSERT_EQ(l.status, 200);
+    ASSERT_EQ(l.done, 1);
+    ASSERT_EQ(l.body_calls, 0);
+    ASSERT_EQ(http_request_http_status(req), 200);
+    const HttpHead *head = http_request_head(req);
+    ASSERT_NOT_NULL(head);
+    ASSERT_EQ(head->content_length, 1234);
+    ASSERT_EQ((int)http_request_body(req)->len, 0);
+    http_request_free(req);
+    http_buf_free(&l.seen_body);
+    http_client_free(client);
+    server_stop(srv);
+}
+
+static void test_interim_100_skipped(void)
+{
+    /* The client never sends Expect: 100-continue, but a server (or
+     * proxy) may still emit an interim 1xx head; it is skipped and the
+     * final response is delivered. */
+    const char *resp =
+        "HTTP/1.1 100 Continue\r\n"
+        "\r\n"
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 2\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "ok";
+    ServerReply rep = { resp, strlen(resp) };
+    Server srv = server_start(&rep, 1, 0);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/continue", srv.port);
+
+    HttpClient *client = http_client_new(NULL);
+    CallbackLog l = log_new();
+    HttpCallbacks cb = { &l, cb_headers, cb_body, cb_done };
+    HttpRequestOptions opts = { 0 };
+    opts.url = url;
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    ASSERT_NOT_NULL(req);
+    ASSERT_EQ(http_request_run(req), HTTP_OK);
+    ASSERT_EQ(l.headers, 1); /* only the final head reaches on_headers */
+    ASSERT_EQ(l.status, 200);
+    ASSERT_EQ((int)http_request_body(req)->len, 2);
+    ASSERT_MEM_EQ(http_request_body(req)->p, "ok", 2);
+    http_request_free(req);
+    http_buf_free(&l.seen_body);
+    http_client_free(client);
+    server_stop(srv);
+}
+
+static void test_303_redirect(void)
+{
+    /* 303 with GET stays GET and follows Location. */
+    const char *r1 =
+        "HTTP/1.1 303 See Other\r\n"
+        "Location: /final\r\n"
+        "Content-Length: 0\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+    const char *r2 =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 4\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "Done";
+    ServerReply reps[2] = { { r1, strlen(r1) }, { r2, strlen(r2) } };
+    Server srv = server_start(reps, 2, 0);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start", srv.port);
+
+    HttpClient *client = http_client_new(NULL);
+    CallbackLog l = log_new();
+    HttpCallbacks cb = { &l, cb_headers, cb_body, cb_done };
+    HttpRequestOptions opts = { 0 };
+    opts.url = url;
+    opts.max_redirects = 1;
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    ASSERT_NOT_NULL(req);
+    ASSERT_EQ(http_request_run(req), HTTP_OK);
+    ASSERT_EQ(l.headers, 1);
+    ASSERT_EQ(l.status, 200);
+    ASSERT_EQ((int)http_request_body(req)->len, 4);
+    ASSERT_MEM_EQ(http_request_body(req)->p, "Done", 4);
+    char want[128];
+    snprintf(want, sizeof(want), "http://127.0.0.1:%d/final", srv.port);
+    ASSERT_STR_EQ(http_request_final_url(req), want);
+    http_request_free(req);
+    http_buf_free(&l.seen_body);
+    http_client_free(client);
+    server_stop(srv);
+}
+
 static void test_body_cap(void)
 {
     const char *resp =
@@ -1053,6 +1170,9 @@ int main(void)
     RUN_TEST(test_resolver_pending);
     RUN_TEST(test_chunked_gzip_trailers);
     RUN_TEST(test_redirect);
+    RUN_TEST(test_303_redirect);
+    RUN_TEST(test_head_bodyless);
+    RUN_TEST(test_interim_100_skipped);
     RUN_TEST(test_body_cap);
     RUN_TEST(test_body_abort_callback);
     RUN_TEST(test_keepalive_reuse);

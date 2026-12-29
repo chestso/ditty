@@ -363,6 +363,13 @@ int utf8_put_codepoint(unsigned int codepoint, char *buf);
  * the NUL). */
 size_t utf8_sanitize(const unsigned char *data, size_t len, char *out);
 
+/* Length of the prefix of DATA that can be decoded now without splitting a
+ * trailing incomplete (but so far valid) UTF-8 sequence. Invalid bytes are
+ * not held back: they decode to U+FFFD, so a stream never stalls on them.
+ * Used by streaming text readers that must not split a character across
+ * chunks. */
+size_t utf8_complete_prefix(const unsigned char *data, size_t len);
+
 /* Encode one UTF-16 code unit as UTF-8, joining surrogate pairs.
  * A high surrogate is stored in *pending_high (0 bytes written); a following
  * low surrogate completes the pair. An unpaired surrogate is written as

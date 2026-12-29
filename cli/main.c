@@ -943,6 +943,7 @@ int main(int argc, char **argv)
     /* The CLI grants everything: network modules are available to scripts. */
     lisp_register_dns(g_L);
     lisp_register_net(g_L);
+    lisp_register_http(g_L);
 
     Environment *env = lisp_env(g_L);
 #ifdef HAVE_NACRE
