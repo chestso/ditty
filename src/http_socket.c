@@ -28,6 +28,12 @@
 #include "http_internal.h"
 
 #include "http_inflate.h" /* the decoder the head's verdict arms */
+#include "ditty_version.h"
+
+#ifndef DITTY_VERSION
+#define DITTY_VERSION "unknown"
+#endif
+#define HTTP_USER_AGENT "ditty/" DITTY_VERSION
 
 /* The transport-side ceiling on TOTAL decoded output of one exchange: the
  * decompression-bomb backstop for a gzip body. Production callers keep
@@ -124,10 +130,11 @@ int http_host_header_value(const char *host, int port, int tls, char *out,
     }
     int default_port = tls ? (port == 443) : (port == 80);
     int n;
-    if (default_port)
+    if (strchr(host, ':')) {
+        n = default_port ? snprintf(out, cap, "[%s]", host)
+                         : snprintf(out, cap, "[%s]:%d", host, port);
+    } else if (default_port)
         n = snprintf(out, cap, "%s", host);
-    else if (strchr(host, ':'))
-        n = snprintf(out, cap, "[%s]:%d", host, port);
     else
         n = snprintf(out, cap, "%s:%d", host, port);
     if (n < 0 || (size_t)n >= cap)
@@ -235,68 +242,6 @@ HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
 /* Request serialization                                             */
 /* ---------------------------------------------------------------- */
 
-/* Owned request buffer (memory-reuse principle): the serialized
- * request lives in the connection itself — one allocation per
- * connection, grown geometrically, reused across request rounds.
- * The per-request malloc/free of the old ReqBuf died with this. */
-static int rb_reserve(HttpConnection *conn, size_t extra)
-{
-    if (conn->req_len + extra <= conn->req_cap)
-        return 0;
-    size_t nc = conn->req_cap ? conn->req_cap : 1024;
-    while (nc < conn->req_len + extra)
-        nc *= 2;
-    char *ns = realloc(conn->req_buf, nc);
-    if (!ns)
-        return -1;
-    conn->req_buf = ns;
-    conn->req_cap = nc;
-    return 0;
-}
-
-static int rb_put(HttpConnection *conn, const char *s, size_t n)
-{
-    if (rb_reserve(conn, n) != 0)
-        return -1;
-    memcpy(conn->req_buf + conn->req_len, s, n);
-    conn->req_len += n;
-    return 0;
-}
-
-static int rb_puts(HttpConnection *conn, const char *s)
-{
-    return rb_put(conn, s, strlen(s));
-}
-
-/* One field, at its exact length: the buffer is growable, so there is
- * no length to guess. It used to format into a 512-byte stack scratch
- * and SILENTLY drop the tail — a request line past 511 bytes (a
- * percent-encoded UTF-8 query is 3 bytes per character, so ~165 of
- * them) went on the wire without its ` HTTP/1.1` and with the next
- * header glued onto it, and the peer can only answer 400. The same
- * cut hit any header past the cap (a long bearer token). Measure,
- * reserve, then format into place. */
-static int rb_printf(HttpConnection *conn, const char *fmt, ...)
-{
-    va_list ap, ap2;
-    va_start(ap, fmt);
-    va_copy(ap2, ap);
-    int n = vsnprintf(NULL, 0, fmt, ap);
-    va_end(ap);
-    if (n < 0) {
-        va_end(ap2);
-        return -1;
-    }
-    if (rb_reserve(conn, (size_t)n + 1) != 0) {
-        va_end(ap2);
-        return -1;
-    }
-    vsnprintf(conn->req_buf + conn->req_len, (size_t)n + 1, fmt, ap2);
-    va_end(ap2);
-    conn->req_len += (size_t)n;
-    return 0;
-}
-
 /* Dechunk states (chunk_remaining holds the current chunk's bytes). */
 enum
 {
@@ -372,7 +317,7 @@ static int conn_redial(HttpConnection *conn)
     conn->redial_ok = 0; /* one redial per exchange */
     http_connection_close_channel(conn);
     reset_response_state(conn);
-    conn->req_off = 0; /* the retained req_buf drains after the dial */
+    conn->req_off = 0; /* the retained request drains after the dial */
     if (begin_dial(conn) != 0) {
         conn->err = HTTP_ERR_SOCKET;
         conn->phase = HTTP_CONN_IDLE;
@@ -390,10 +335,17 @@ static int method_bodyless(const char *method)
            (strncasecmp(method, "HEAD", 4) == 0 && method[4] == '\0');
 }
 
+static void put_header(HttpBuf *b, const char *name, const char *value)
+{
+    http_buf_puts(b, name);
+    http_buf_puts(b, ": ");
+    http_buf_puts(b, value);
+    http_buf_puts(b, "\r\n");
+}
+
 HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
-                                     const char *path,
-                                     const HttpRequestHeader *headers,
-                                     size_t n_headers, const char *body,
+                                     const char *path, const HttpBuf *headers,
+                                     int strip_secret, const char *body,
                                      size_t body_len)
 {
     if (!conn || !method || !path)
@@ -403,52 +355,57 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
 
     /* Serialize into the owned buffer: request line + headers +
      * body, all in one contiguous byte stream so the drain can
-     * resume at any partial-send boundary. The wire policy lives HERE
-     * (the keep-alive switch below is its neighbour): every request
-     * carries `Accept-Encoding: gzip, deflate` — unconditional, no knob
-     * — and the head's verdict refuses anything the decoder does not
-     * speak. A body-less GET or HEAD carries no Content-Length (RFC
-     * 9110 §8.6); every other request states its body length. */
-    conn->req_len = 0;
-    conn->req_off = 0;
-    /* The Host header value: host[:port] per RFC 7230, the port dropped on
-     * the scheme's default (80 plain, 443 TLS) and bracketed for an IPv6
-     * literal (RFC 3986). Built here, not at connect, because the scheme
-     * is what decides the default — the transport attaches the TLS
-     * backend after the dial. The wire recorder reads the same value as
-     * the request's authority. */
+     * resume at any partial-send boundary. */
     if (http_host_header_value(conn->tls_host, conn->port, conn->use_tls,
                                conn->host, sizeof(conn->host)) != 0)
         return HTTP_ERR_SEND;
-    if (rb_printf(conn, "%s %s HTTP/1.1\r\n", method, path) != 0 ||
-        rb_printf(conn, "Host: %s\r\n", conn->host) != 0 ||
-        rb_puts(conn, "Accept-Encoding: gzip, deflate\r\n") != 0)
-        return HTTP_ERR_SEND;
-    for (size_t i = 0; i < n_headers; i++) {
-        if (rb_printf(conn, "%s: %s\r\n", headers[i].name, headers[i].value) != 0)
-            return HTTP_ERR_SEND;
+    const char *rec = headers && headers->len ? headers->p : "";
+    const char *end = rec + (headers ? headers->len : 0);
+    int has_host = 0, has_agent = 0, has_encoding = 0;
+    HttpBuf *out = &conn->req;
+    http_buf_reset(out);
+    conn->req_off = 0;
+    for (const char *p = rec; p < end;) {
+        int secret = *p++ == 's';
+        const char *name = p;
+        p += strlen(p) + 1;
+        p += strlen(p) + 1;
+        if (secret && strip_secret)
+            continue;
+        has_host |= http_name_eq(name, "host");
+        has_agent |= http_name_eq(name, "user-agent");
+        has_encoding |= http_name_eq(name, "accept-encoding");
     }
-    if (!(method_bodyless(method) && (!body || body_len == 0))) {
-        if (!body || body_len == 0) {
-            if (rb_puts(conn, "Content-Length: 0\r\n") != 0)
-                return HTTP_ERR_SEND;
-        } else {
-            if (rb_printf(conn, "Content-Length: %zu\r\n", body_len) != 0)
-                return HTTP_ERR_SEND;
-        }
+    http_buf_puts(out, method);
+    http_buf_putc(out, ' ');
+    http_buf_puts(out, path);
+    http_buf_puts(out, " HTTP/1.1\r\n");
+    if (!has_host)
+        put_header(out, "Host", conn->host);
+    if (!has_encoding)
+        put_header(out, "Accept-Encoding", "gzip, deflate");
+    if (!has_agent)
+        put_header(out, "User-Agent", HTTP_USER_AGENT);
+    for (const char *p = rec; p < end;) {
+        int secret = *p++ == 's';
+        const char *name = p;
+        p += strlen(p) + 1;
+        const char *value = p;
+        p += strlen(p) + 1;
+        if (!(secret && strip_secret))
+            put_header(out, name, value);
     }
-    /* The wire switch: off (the default) emits `Connection: close` —
-     * today's bytes exactly; on omits the field (HTTP/1.1 defaults to
-     * persistent) and the pool's release does the rest. The one place
-     * the policy touches the wire. */
-    if (rb_puts(conn, conn->keepalive
-                          ? "\r\n"
-                          : "Connection: close\r\n"
-                            "\r\n") != 0)
-        return HTTP_ERR_SEND;
-    if (body && body_len && rb_put(conn, body, body_len) != 0)
-        return HTTP_ERR_SEND;
-
+    if (body_len > 0 || !method_bodyless(method)) {
+        char num[32];
+        snprintf(num, sizeof(num), "%zu", body_len);
+        put_header(out, "Content-Length", num);
+    }
+    if (!conn->keepalive)
+        put_header(out, "Connection", "close");
+    http_buf_puts(out, "\r\n");
+    http_buf_add(out, body, body_len);
+    if (!http_buf_ok(out))
+        return HTTP_ERR_NOMEM;
     reset_response_state(conn);
 
     /* Phase: a connected socket goes straight to draining; an
@@ -469,9 +426,9 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
  * ERR_SEND on failure. */
 HttpStatus http_socket_step_send(HttpConnection *conn)
 {
-    while (conn->req_off < conn->req_len) {
-        long n = http_conn_write(conn, conn->req_buf + conn->req_off,
-                                 conn->req_len - conn->req_off);
+    while (conn->req_off < conn->req.len) {
+        long n = http_conn_write(conn, conn->req.p + conn->req_off,
+                                 conn->req.len - conn->req_off);
         if (n > 0) {
             conn->req_off += (size_t)n;
             continue;
@@ -590,7 +547,7 @@ static int hdr_value_is(const char *line, size_t llen, size_t name_len,
 /* Grow the connection's response-head accumulator to hold at least
  * `need` bytes, capped at HTTP_RESPONSE_HEAD_MAX. First allocation is
  * 4096; growth doubles (capacity is reused across exchanges on a pooled
- * connection, like req_buf). Returns 0, or -1 on OOM. */
+ * connection, like the request buffer). Returns 0, or -1 on OOM. */
 static int head_grow(HttpConnection *conn, size_t need)
 {
     if (need <= conn->head_cap)

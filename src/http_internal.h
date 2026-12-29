@@ -123,9 +123,8 @@ uint64_t http_connection_progress(const HttpConnection *conn);
 HttpSource http_connection_source(HttpConnection *conn);
 HttpStatus http_connection_step(HttpConnection *conn);
 HttpStatus http_request_queue(HttpConnection *conn, const char *method,
-                              const char *path,
-                              const HttpRequestHeader *headers,
-                              size_t n_headers, const char *body,
+                              const char *path, const HttpBuf *headers,
+                              int strip_secret, const char *body,
                               size_t body_len);
 const HttpResponse *http_response(const HttpConnection *conn);
 const char *http_response_header(const HttpConnection *conn, const char *name);
@@ -152,10 +151,10 @@ HttpSource http_source_none(void);
  * omitted, IPv6 bracketed). 0 on success, -1 on failure. */
 int http_host_header_value(const char *host, int port, int tls, char *out,
                            size_t cap);
+int http_name_eq(const char *a, const char *b);
 HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
-                                     const char *path,
-                                     const HttpRequestHeader *headers,
-                                     size_t n_headers, const char *body,
+                                     const char *path, const HttpBuf *headers,
+                                     int strip_secret, const char *body,
                                      size_t body_len);
 HttpStatus http_socket_step_send(HttpConnection *conn);
 int http_socket_wait_ms(const HttpConnection *conn);
