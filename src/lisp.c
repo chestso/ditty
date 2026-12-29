@@ -611,8 +611,8 @@ static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map
         return copy;
     }
     default:
-        /* Functions, macros, errors, streams and other handles are not
-         * plain data. */
+        /* Functions, macros, errors, streams and handles are not plain
+         * data. */
         return NULL;
     }
 }
@@ -861,7 +861,7 @@ static void init_well_known_symbols(Lisp *L)
     seed_symbol(L, "user", sym_user_obj);
 }
 
-/* Track an open handle (file stream) so lisp_free() can close it. */
+/* Track an open file stream so lisp_free() can close it. */
 void lisp_handle_register(Lisp *L, LispObject *handle)
 {
     LispObject *tail = (L->handles == NULL) ? NIL : L->handles;
@@ -878,6 +878,94 @@ void lisp_handle_unregister(Lisp *L, LispObject *handle)
         }
         link = &LISP_CDR(*link);
     }
+}
+
+/* ---- Generic handles ----
+ *
+ * The open-handle registry links HandleInfo through HandleNode; neither
+ * points back at the LispObject wrapper, so an unreachable wrapper can still
+ * be collected and its finalizer can close the resource while the node is
+ * unlinked in O(1). Close hooks must never allocate GC memory or call Lisp:
+ * they may run inside a GC allocation.
+ */
+typedef struct HandleNode
+{
+    HandleInfo *info;
+    struct HandleNode *next;
+    struct HandleNode **prev_link; /* &L->open_handles or &prev->next */
+} HandleNode;
+
+static void handle_node_unlink(HandleNode *node)
+{
+    if (!node)
+        return;
+    *node->prev_link = node->next;
+    if (node->next)
+        node->next->prev_link = node->prev_link;
+}
+
+/* Close the resource and unlink the handle from the interpreter's list. */
+static void handle_info_close(HandleInfo *info)
+{
+    if (!info)
+        return;
+    if (info->node) {
+        HandleNode *node = info->node;
+        info->node = NULL;
+        handle_node_unlink(node);
+    }
+    if (info->ptr) {
+        void *ptr = info->ptr;
+        info->ptr = NULL;
+        if (info->close_fn)
+            info->close_fn(ptr);
+    }
+}
+
+static void handle_finalizer(void *obj, void *cd)
+{
+    (void)cd;
+    LispObject *wrapper = obj;
+    if (wrapper && wrapper->value.handle)
+        handle_info_close(wrapper->value.handle);
+}
+
+LispObject *lisp_make_handle(Lisp *L, const char *type, void *ptr,
+                             void (*close_fn)(void *))
+{
+    LispObject *obj = GC_malloc(sizeof(LispObject));
+    obj->type = LISP_HANDLE;
+    HandleInfo *info = GC_malloc(sizeof(HandleInfo));
+    info->type = GC_strdup(type && *type ? type : "handle");
+    info->ptr = ptr;
+    info->close_fn = close_fn;
+    info->node = NULL;
+    obj->value.handle = info;
+    GC_register_finalizer(obj, handle_finalizer, NULL, NULL, NULL);
+
+    if (L) {
+        HandleNode *node = GC_malloc(sizeof(HandleNode));
+        node->info = info;
+        node->next = L->open_handles;
+        node->prev_link = &L->open_handles;
+        if (L->open_handles)
+            L->open_handles->prev_link = &node->next;
+        L->open_handles = node;
+        info->node = node;
+    }
+    return obj;
+}
+
+int lisp_handle_close(LispObject *handle)
+{
+    if (!handle || LISP_TYPE(handle) != LISP_HANDLE)
+        return 0;
+    HandleInfo *info = handle->value.handle;
+    if (!info)
+        return 0;
+    int was_open = info->ptr != NULL;
+    handle_info_close(info);
+    return was_open;
 }
 
 void lisp_define_module(Lisp *L, const char *module, const LispExport *exports)
@@ -912,8 +1000,11 @@ Lisp *lisp_new(void)
     L->keyword_table = lisp_make_hash_table();
     L->export_table = lisp_make_hash_table();
     L->handles = NIL;
+    L->open_handles = NULL;
     L->dns = NULL;
     L->dns_destroy = NULL;
+    L->tls_config = NULL;
+    L->tls_config_destroy = NULL;
 
     init_well_known_symbols(L);
 
@@ -966,11 +1057,35 @@ void lisp_free(Lisp *L)
     }
 
     L->handles = NIL;
+    /* Close every open generic handle and detach its HandleInfo so a later
+     * GC finalizer is a no-op. */
+    HandleNode *hnode = L->open_handles;
+    while (hnode) {
+        HandleNode *next = hnode->next;
+        HandleInfo *info = hnode->info;
+        if (info) {
+            info->node = NULL;
+            if (info->ptr) {
+                void *ptr = info->ptr;
+                info->ptr = NULL;
+                if (info->close_fn)
+                    info->close_fn(ptr);
+            }
+        }
+        hnode = next;
+    }
+    L->open_handles = NULL;
     if (L->dns) {
         if (L->dns_destroy)
             L->dns_destroy(L->dns);
         L->dns = NULL;
         L->dns_destroy = NULL;
+    }
+    if (L->tls_config) {
+        if (L->tls_config_destroy)
+            L->tls_config_destroy(L->tls_config);
+        L->tls_config = NULL;
+        L->tls_config_destroy = NULL;
     }
     L->eval_frame = NULL;
     L->call_stack = NULL;

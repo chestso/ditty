@@ -36,16 +36,21 @@ typedef enum
 /* "mbedtls", or NULL when built with --with-tls=none. */
 const char *ditty_tls_backend(void);
 
-/* System trust store, plus `ca_file` (PEM, may be NULL), plus the
+/* System trust store, plus `ca_file` (PEM path, may be NULL), plus the
  * DITTY_TLS_CA_FILE environment variable. NULL on failure, reason in
  * `err`. */
 DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
                                      size_t errcap);
+/* Like ditty_tls_config_new(), but adds trust anchors from PEM text in
+ * memory (`ca_pem`) instead of a file path. */
+DittyTlsConfig *ditty_tls_config_new_pem(const char *ca_pem, char *err,
+                                         size_t errcap);
 void ditty_tls_config_free(DittyTlsConfig *cfg);
 
-/* Wrap a connected socket. Performs no I/O. `cfg` NULL selects a shared
- * default config, created on first use; a non-NULL `cfg` must outlive
- * the DittyTls. `host` is used for SNI and certificate verification. */
+/* Wrap a connected socket. Performs no I/O. `cfg` must be non-NULL and
+ * outlive the DittyTls; owners such as HttpClient or a Lisp interpreter
+ * keep their default config per instance. `host` is used for SNI and
+ * certificate verification. */
 DittyTls *ditty_tls_new(DittyTlsConfig *cfg, intptr_t sock, const char *host,
                         char *err, size_t errcap);
 

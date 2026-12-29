@@ -30,6 +30,7 @@ struct HttpInflate;
 
 struct HttpConnection
 {
+    HttpPool *pool; /* owning pool (default TLS config), may be NULL */
     int fd;
     int use_tls;   /* 1 = https */
     DittyTls *tls; /* non-NULL once a TLS session exists */

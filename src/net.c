@@ -70,6 +70,91 @@ void ditty_net_close(intptr_t sock)
 #endif
 }
 
+long ditty_net_send(intptr_t sock, const void *buf, size_t len, char *err,
+                    size_t errcap)
+{
+    if (sock < 0) {
+        if (err && errcap)
+            snprintf(err, errcap, "not connected");
+        return -1;
+    }
+    if (len > 0x7fffffff)
+        len = 0x7fffffff;
+#ifdef _WIN32
+    int n;
+    do {
+        n = send((SOCKET)sock, (const char *)buf, (int)len, 0);
+    } while (n < 0 && WSAGetLastError() == WSAEINTR);
+    if (n < 0) {
+        int e = WSAGetLastError();
+        if (e == WSAEWOULDBLOCK || e == WSAEINTR)
+            return DITTY_IO_WOULD_BLOCK;
+        if (err && errcap)
+            error_text(e, err, errcap);
+        return -1;
+    }
+    return (long)n;
+#else
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL; /* a dead peer is EPIPE, not SIGPIPE */
+#else
+    const int flags = 0; /* BSD/macOS: SO_NOSIGPIPE, set by open_socket */
+#endif
+    ssize_t n;
+    do {
+        n = send((int)sock, buf, len, flags);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            return DITTY_IO_WOULD_BLOCK;
+        if (err && errcap)
+            error_text(errno, err, errcap);
+        return -1;
+    }
+    return (long)n;
+#endif
+}
+
+long ditty_net_recv(intptr_t sock, void *buf, size_t len, char *err,
+                    size_t errcap)
+{
+    if (sock < 0) {
+        if (err && errcap)
+            snprintf(err, errcap, "not connected");
+        return -1;
+    }
+    if (len > 0x7fffffff)
+        len = 0x7fffffff;
+#ifdef _WIN32
+    int n;
+    do {
+        n = recv((SOCKET)sock, (char *)buf, (int)len, 0);
+    } while (n < 0 && WSAGetLastError() == WSAEINTR);
+    if (n < 0) {
+        int e = WSAGetLastError();
+        if (e == WSAEWOULDBLOCK || e == WSAEINTR)
+            return DITTY_IO_WOULD_BLOCK;
+        if (err && errcap)
+            error_text(e, err, errcap);
+        return -1;
+    }
+    return (long)n;
+#else
+    ssize_t n;
+    do {
+        n = recv((int)sock, buf, len, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            return DITTY_IO_WOULD_BLOCK;
+        if (err && errcap)
+            error_text(errno, err, errcap);
+        return -1;
+    }
+    return (long)n;
+#endif
+}
+
 int ditty_net_resolve(void *ud, const char *host, int port, DittyAddr *out,
                       int cap, char *err, size_t errcap)
 {

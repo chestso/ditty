@@ -81,6 +81,15 @@ intptr_t ditty_dial_take(DittyDial *d);
 /* Close the socket if still owned, and empty the dial. */
 void ditty_dial_close(DittyDial *d);
 
+/* Non-blocking send/receive on a connected socket. > 0 = bytes transferred;
+ * recv returns 0 on orderly EOF; DITTY_IO_WOULD_BLOCK when the socket would
+ * block; -1 on error (reason in `err` when given). */
+#define DITTY_IO_WOULD_BLOCK (-2)
+long ditty_net_send(intptr_t sock, const void *buf, size_t len, char *err,
+                    size_t errcap);
+long ditty_net_recv(intptr_t sock, void *buf, size_t len, char *err,
+                    size_t errcap);
+
 /* Wait until `sock` is ready for `interest`: 1 = ready, 0 = timeout or
  * interrupted, -1 = error. With sock -1 or no interest, just sleeps.
  * timeout_ms < 0 waits forever. */
