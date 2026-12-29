@@ -207,6 +207,19 @@ static void test_resolve_library_in_dirs(void)
     r = file_resolve_library_in_dirs("", dirs, 1, resolved, sizeof(resolved));
     ASSERT_NULL(r, "empty name returns NULL");
 
+    /* Library names must be bare: no path separators and no ".." */
+    r = file_resolve_library_in_dirs("../sibling/tapestry", dirs, 1,
+                                     resolved, sizeof(resolved));
+    ASSERT_NULL(r, "name with ../ is refused");
+    r = file_resolve_library_in_dirs("sub/tapestry", dirs, 1, resolved,
+                                     sizeof(resolved));
+    ASSERT_NULL(r, "name with / is refused");
+    r = file_resolve_library_in_dirs("sub\\tapestry", dirs, 1, resolved,
+                                     sizeof(resolved));
+    ASSERT_NULL(r, "name with backslash is refused");
+    r = file_resolve_library_in_dirs("..", dirs, 1, resolved, sizeof(resolved));
+    ASSERT_NULL(r, "name .. is refused");
+
     /* Empty string entries are skipped (not crashed on) */
     const char *mixed[3] = { "", dir, "" };
     r = file_resolve_library_in_dirs("tapestry", mixed, 3,
