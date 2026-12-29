@@ -2,22 +2,21 @@
 #include "condition_internal.h"
 
 /* ---- Package export registry ---- */
-/* A static hash table mapping package name (string) -> list of exported symbols.
- * If a package has no entry, all its bindings are considered exported (default). */
-static LispObject *export_table = NULL;
-
-static LispObject *get_export_table(void)
+/* A per-interpreter hash table mapping package name (string) -> list of
+ * exported symbols. If a package has no entry, all its bindings are
+ * considered exported (default). */
+static LispObject *get_export_table(Lisp *L)
 {
-    if (export_table == NULL)
-        export_table = lisp_make_hash_table();
-    return export_table;
+    if (L->export_table == NULL)
+        L->export_table = lisp_make_hash_table();
+    return L->export_table;
 }
 
 /* Check if a symbol is in the export list for a package.
  * Returns 1 if exported (or if no export list exists = all exported), 0 if not. */
-static int is_symbol_exported(const char *pkg_name, LispObject *sym)
+static int is_symbol_exported(Lisp *L, const char *pkg_name, LispObject *sym)
 {
-    LispObject *table = get_export_table();
+    LispObject *table = get_export_table(L);
     LispObject *key = lisp_make_string(pkg_name);
     struct HashEntry *entry = hash_table_get_entry(table, key);
     if (entry == NULL)
@@ -348,10 +347,10 @@ static void write_value_expr(FILE *f, LispObject *val, ExtractedLambda *extracte
 }
 
 /* Save user session bindings to a file */
-static LispObject *builtin_package_save(LispObject *args, Environment *env)
+static LispObject *builtin_package_save(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "package-save requires 1-2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "package-save requires 1-2 arguments");
     }
 
     LispObject *first_arg = lisp_car(args);
@@ -369,7 +368,7 @@ static LispObject *builtin_package_save(LispObject *args, Environment *env)
         } else if (LISP_TYPE(arg) == LISP_KEYWORD && strcmp(LISP_SYM_VAL(arg)->name, ":format") == 0) {
             format_mode = 1;
         } else if (LISP_TYPE(arg) == LISP_STRING) {
-            target_pkg = LISP_SYM_VAL(lisp_intern(LISP_STR_VAL(arg)));
+            target_pkg = LISP_SYM_VAL(lisp_intern(L, LISP_STR_VAL(arg)));
         } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
             target_pkg = LISP_SYM_VAL(arg);
         }
@@ -380,7 +379,7 @@ static LispObject *builtin_package_save(LispObject *args, Environment *env)
     }
 
     if (LISP_TYPE(filename_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "package-save requires a string filename");
+        return lisp_raise_typed(L, sym_type_error, "package-save requires a string filename");
     }
 
     FILE *f = file_open(LISP_STR_VAL(filename_obj), "w");
@@ -388,7 +387,7 @@ static LispObject *builtin_package_save(LispObject *args, Environment *env)
         char error[512];
         snprintf(error, sizeof(error), "package-save: cannot open '%s': %s", LISP_STR_VAL(filename_obj),
                  strerror(errno));
-        return lisp_raise_typed_data(sym_file_error, error, filename_obj);
+        return lisp_raise_typed_data(L, sym_file_error, error, filename_obj);
     }
 
     fprintf(f, ";; Ditty Lisp package saved by package-save\n");
@@ -471,13 +470,13 @@ static LispObject *builtin_package_save(LispObject *args, Environment *env)
     if (format_mode) {
         static LispObject *fmt_sym = NULL;
         if (fmt_sym == NULL)
-            fmt_sym = lisp_intern("format-file");
+            fmt_sym = lisp_intern(L, "format-file");
         LispObject *fmt_func = env_lookup(env, LISP_SYM_VAL(fmt_sym));
         if (fmt_func == NULL) {
-            return lisp_raise_error("package-save: :format requires lisp-fmt.lisp to be loaded first");
+            return lisp_raise_error(L, "package-save: :format requires lisp-fmt.lisp to be loaded first");
         }
         LispObject *call = lisp_make_cons(fmt_sym, lisp_make_cons(filename_obj, NIL));
-        LispObject *result = lisp_eval(call, env);
+        LispObject *result = lisp_eval(L, call, env);
         if (result != NULL && LISP_TYPE(result) == LISP_STRING) {
             FILE *f2 = file_open(LISP_STR_VAL(filename_obj), "w");
             if (f2 != NULL) {
@@ -490,7 +489,7 @@ static LispObject *builtin_package_save(LispObject *args, Environment *env)
     return LISP_TRUE;
 }
 
-static LispObject *builtin_in_package(LispObject *args, Environment *env)
+static LispObject *builtin_in_package(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("in-package");
 
@@ -498,26 +497,26 @@ static LispObject *builtin_in_package(LispObject *args, Environment *env)
     LispObject *pkg_sym_obj;
 
     if (LISP_TYPE(arg) == LISP_STRING) {
-        pkg_sym_obj = lisp_intern(LISP_STR_VAL(arg));
+        pkg_sym_obj = lisp_intern(L, LISP_STR_VAL(arg));
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         pkg_sym_obj = arg;
     } else {
-        return lisp_raise_typed(sym_type_error, "in-package requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "in-package requires a string or symbol argument");
     }
 
     env_set(env, LISP_SYM_VAL(sym_star_package_star), pkg_sym_obj);
     return pkg_sym_obj;
 }
 
-static LispObject *builtin_current_package(LispObject *args, Environment *env)
+static LispObject *builtin_current_package(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     Symbol *pkg = env_current_package(env);
-    return lisp_intern(pkg->name);
+    return lisp_intern(L, pkg->name);
 }
 
 /* ---- provide: add a feature to *features* ---- */
-static LispObject *builtin_provide(LispObject *args, Environment *env)
+static LispObject *builtin_provide(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("provide");
 
@@ -525,11 +524,11 @@ static LispObject *builtin_provide(LispObject *args, Environment *env)
     LispObject *feature_sym;
 
     if (LISP_TYPE(arg) == LISP_STRING) {
-        feature_sym = lisp_intern(LISP_STR_VAL(arg));
+        feature_sym = lisp_intern(L, LISP_STR_VAL(arg));
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         feature_sym = arg;
     } else {
-        return lisp_raise_typed(sym_type_error, "provide requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "provide requires a string or symbol argument");
     }
 
     add_feature(env, feature_sym);
@@ -537,7 +536,7 @@ static LispObject *builtin_provide(LispObject *args, Environment *env)
 }
 
 /* ---- provided?: check if a feature is in *features* ---- */
-static LispObject *builtin_provided_question(LispObject *args, Environment *env)
+static LispObject *builtin_provided_question(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("provided?");
 
@@ -545,18 +544,18 @@ static LispObject *builtin_provided_question(LispObject *args, Environment *env)
     Symbol *feature_s;
 
     if (LISP_TYPE(arg) == LISP_STRING) {
-        feature_s = LISP_SYM_VAL(lisp_intern(LISP_STR_VAL(arg)));
+        feature_s = LISP_SYM_VAL(lisp_intern(L, LISP_STR_VAL(arg)));
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         feature_s = LISP_SYM_VAL(arg);
     } else {
-        return lisp_raise_typed(sym_type_error, "provided? requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "provided? requires a string or symbol argument");
     }
 
     return feature_provided(env, feature_s) ? LISP_TRUE : NIL;
 }
 
 /* ---- require: load a library if not already loaded ---- */
-static LispObject *builtin_require(LispObject *args, Environment *env)
+static LispObject *builtin_require(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("require");
 
@@ -566,12 +565,12 @@ static LispObject *builtin_require(LispObject *args, Environment *env)
 
     if (LISP_TYPE(arg) == LISP_STRING) {
         name_str = LISP_STR_VAL(arg);
-        feature_sym = lisp_intern(name_str);
+        feature_sym = lisp_intern(L, name_str);
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         feature_sym = arg;
         name_str = LISP_SYM_VAL(arg)->name;
     } else {
-        return lisp_raise_typed(sym_type_error, "require requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "require requires a string or symbol argument");
     }
 
     /* Already loaded? Return immediately. */
@@ -619,12 +618,12 @@ static LispObject *builtin_require(LispObject *args, Environment *env)
     }
 
     if (path == NULL)
-        path = file_resolve_library(name_str, resolved, sizeof(resolved));
+        path = file_resolve_library(L, name_str, resolved, sizeof(resolved));
 
     if (path == NULL) {
         char msg[512];
         snprintf(msg, sizeof(msg), "require: cannot find library '%s'", name_str);
-        return lisp_raise_typed(sym_file_error, msg);
+        return lisp_raise_typed(L, sym_file_error, msg);
     }
 
     /* Save *package* and restore it on the normal path and on any signal
@@ -634,7 +633,7 @@ static LispObject *builtin_require(LispObject *args, Environment *env)
 
     /* Load the library file. */
     LispObject *result;
-    LISP_UNWIND_PROTECT(result, lisp_load_file(path, env), {
+    LISP_UNWIND_PROTECT(L, result, lisp_load_file(L, path, env), {
         if (saved_pkg)
             env_set(env, LISP_SYM_VAL(sym_star_package_star), saved_pkg);
     });
@@ -646,20 +645,20 @@ static LispObject *builtin_require(LispObject *args, Environment *env)
         snprintf(msg, sizeof(msg),
                  "require: file for '%s' did not call (provide '%s)",
                  name_str, name_str);
-        return lisp_raise_typed(sym_file_error, msg);
+        return lisp_raise_typed(L, sym_file_error, msg);
     }
 
     return feature_sym;
 }
 
 /* ---- export: mark symbols as exported in the current package ---- */
-static LispObject *builtin_export(LispObject *args, Environment *env)
+static LispObject *builtin_export(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL)
-        return lisp_raise_typed(sym_program_error, "export requires at least one argument");
+        return lisp_raise_typed(L, sym_program_error, "export requires at least one argument");
 
     Symbol *pkg = env_current_package(env);
-    LispObject *table = get_export_table();
+    LispObject *table = get_export_table(L);
     LispObject *key = lisp_make_string(pkg->name);
 
     /* Get or create the export list for this package. */
@@ -676,7 +675,7 @@ static LispObject *builtin_export(LispObject *args, Environment *env)
     while (cur != NIL && LISP_TYPE(cur) == LISP_CONS) {
         LispObject *sym = lisp_car(cur);
         if (LISP_TYPE(sym) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "export requires symbol arguments");
+            return lisp_raise_typed(L, sym_type_error, "export requires symbol arguments");
         }
 
         /* Check if already in export list. */
@@ -705,7 +704,7 @@ static LispObject *builtin_export(LispObject *args, Environment *env)
 }
 
 /* ---- package-exports: return the list of exported symbols for a package ---- */
-static LispObject *builtin_package_exports(LispObject *args, Environment *env)
+static LispObject *builtin_package_exports(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("package-exports");
@@ -718,10 +717,10 @@ static LispObject *builtin_package_exports(LispObject *args, Environment *env)
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         pkg_name = LISP_SYM_VAL(arg)->name;
     } else {
-        return lisp_raise_typed(sym_type_error, "package-exports requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "package-exports requires a string or symbol argument");
     }
 
-    LispObject *table = get_export_table();
+    LispObject *table = get_export_table(L);
     LispObject *key = lisp_make_string(pkg_name);
     struct HashEntry *entry = hash_table_get_entry(table, key);
 
@@ -732,7 +731,7 @@ static LispObject *builtin_package_exports(LispObject *args, Environment *env)
 }
 
 /* ---- use-package: import exported symbols from one package into current ---- */
-static LispObject *builtin_use_package(LispObject *args, Environment *env)
+static LispObject *builtin_use_package(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("use-package");
 
@@ -740,11 +739,11 @@ static LispObject *builtin_use_package(LispObject *args, Environment *env)
     Symbol *src_pkg;
 
     if (LISP_TYPE(arg) == LISP_STRING) {
-        src_pkg = LISP_SYM_VAL(lisp_intern(LISP_STR_VAL(arg)));
+        src_pkg = LISP_SYM_VAL(lisp_intern(L, LISP_STR_VAL(arg)));
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         src_pkg = LISP_SYM_VAL(arg);
     } else {
-        return lisp_raise_typed(sym_type_error, "use-package requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "use-package requires a string or symbol argument");
     }
 
     /* Check if the package exists by looking for any bindings. */
@@ -766,7 +765,7 @@ static LispObject *builtin_use_package(LispObject *args, Environment *env)
     if (!pkg_exists) {
         char msg[256];
         snprintf(msg, sizeof(msg), "use-package: unknown package '%s'", src_pkg->name);
-        return lisp_raise_typed(sym_package_error, msg);
+        return lisp_raise_typed(L, sym_package_error, msg);
     }
 
     /* Import exported bindings from src_pkg into the current package.
@@ -782,8 +781,8 @@ static LispObject *builtin_use_package(LispObject *args, Environment *env)
         ENV_FOR_EACH_BINDING(e, binding)
         {
             if (binding->package == src_pkg) {
-                LispObject *sym = lisp_intern(binding->symbol->name);
-                if (is_symbol_exported(src_pkg->name, sym)) {
+                LispObject *sym = lisp_intern(L, binding->symbol->name);
+                if (is_symbol_exported(L, src_pkg->name, sym)) {
                     /* Only define if no binding exists yet (any package).
                      * If a binding already exists, the value is already
                      * accessible via env_lookup (unqualified) and
@@ -801,7 +800,7 @@ static LispObject *builtin_use_package(LispObject *args, Environment *env)
     return LISP_TRUE;
 }
 
-static LispObject *builtin_package_symbols(LispObject *args, Environment *env)
+static LispObject *builtin_package_symbols(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("package-symbols");
 
@@ -809,11 +808,11 @@ static LispObject *builtin_package_symbols(LispObject *args, Environment *env)
     Symbol *target_pkg;
 
     if (LISP_TYPE(arg) == LISP_STRING) {
-        target_pkg = LISP_SYM_VAL(lisp_intern(LISP_STR_VAL(arg)));
+        target_pkg = LISP_SYM_VAL(lisp_intern(L, LISP_STR_VAL(arg)));
     } else if (LISP_TYPE(arg) == LISP_SYMBOL) {
         target_pkg = LISP_SYM_VAL(arg);
     } else {
-        return lisp_raise_typed(sym_type_error, "package-symbols requires a string or symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "package-symbols requires a string or symbol argument");
     }
 
     LispObject *result = NIL;
@@ -822,7 +821,7 @@ static LispObject *builtin_package_symbols(LispObject *args, Environment *env)
         ENV_FOR_EACH_BINDING(e, binding)
         {
             if (binding->package == target_pkg) {
-                LispObject *sym = lisp_intern(binding->symbol->name);
+                LispObject *sym = lisp_intern(L, binding->symbol->name);
                 LispObject *pair = lisp_make_cons(sym, binding->value);
                 result = lisp_make_cons(pair, result);
             }
@@ -832,7 +831,7 @@ static LispObject *builtin_package_symbols(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_list_packages(LispObject *args, Environment *env)
+static LispObject *builtin_list_packages(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
 
@@ -855,7 +854,7 @@ static LispObject *builtin_list_packages(LispObject *args, Environment *env)
                     cur = lisp_cdr(cur);
                 }
                 if (!found) {
-                    packages = lisp_make_cons(lisp_intern(binding->package->name), packages);
+                    packages = lisp_make_cons(lisp_intern(L, binding->package->name), packages);
                 }
             }
         }
@@ -864,7 +863,7 @@ static LispObject *builtin_list_packages(LispObject *args, Environment *env)
     return packages;
 }
 
-void register_packages_builtins(Environment *env)
+void register_packages_builtins(Lisp *L, Environment *env)
 {
     REGISTER("in-package", builtin_in_package);
     REGISTER("current-package", builtin_current_package);

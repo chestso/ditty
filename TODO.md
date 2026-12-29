@@ -4,8 +4,9 @@
 
 ### `flare_highlight()` breaks the host's interpreter
 
-**Status:** FIXED — `flare_highlight()` checks `lisp_is_initialized()` and only
-cleans up an interpreter it created.
+**Status:** FIXED — `flare_highlight()` now uses a private interpreter created
+with `lisp_new()` and frees only that one (originally guarded with
+`lisp_is_initialized()`).
 
 `flare_highlight()` (`src/flare_highlight.c`) calls `lisp_init()` to classify
 symbols and `lisp_cleanup()` when it is done, even when the host already had an

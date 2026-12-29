@@ -22,7 +22,7 @@
 /* Create ditty-version alist with version information.
  * Called during initialization to define the ditty-version variable.
  */
-static LispObject *create_ditty_version_alist(void)
+static LispObject *create_ditty_version_alist(Lisp *L)
 {
     /* Build association list using tail-pointer pattern */
     LispObject *result = NIL;
@@ -31,7 +31,7 @@ static LispObject *create_ditty_version_alist(void)
     /* Helper macro to add key-value pairs */
 #define ADD_VERSION_PAIR(key_name, value_expr)            \
     do {                                                  \
-        LispObject *key = lisp_make_symbol(key_name);     \
+        LispObject *key = lisp_make_symbol(L, key_name);  \
         LispObject *value = (value_expr);                 \
         LispObject *pair = lisp_make_cons(key, value);    \
         LispObject *new_cons = lisp_make_cons(pair, NIL); \
@@ -72,35 +72,36 @@ static LispObject *create_ditty_version_alist(void)
     return result;
 }
 
-void register_builtins(Environment *env)
+void register_builtins(Lisp *L, Environment *env)
 {
-    register_arithmetic_builtins(env);
-    register_math_builtins(env);
-    register_comparison_builtins(env);
-    register_strings_builtins(env);
-    register_characters_builtins(env);
-    register_lists_builtins(env);
-    register_vectors_builtins(env);
-    register_hash_tables_builtins(env);
-    register_regex_builtins(env);
-    register_file_io_builtins(env);
-    register_string_ports_builtins(env);
-    register_type_predicates_builtins(env);
-    register_symbols_builtins(env);
-    register_functions_builtins(env);
-    register_printing_builtins(env);
-    register_errors_builtins(env);
-    register_packages_builtins(env);
-    register_filesystem_builtins(env);
-    register_time_profiling_builtins(env);
-    register_terminal_builtins(env);
+    register_arithmetic_builtins(L, env);
+    register_math_builtins(L, env);
+    register_comparison_builtins(L, env);
+    register_strings_builtins(L, env);
+    register_characters_builtins(L, env);
+    register_lists_builtins(L, env);
+    register_vectors_builtins(L, env);
+    register_hash_tables_builtins(L, env);
+    register_regex_builtins(L, env);
+    register_file_io_builtins(L, env);
+    register_string_ports_builtins(L, env);
+    register_type_predicates_builtins(L, env);
+    register_symbols_builtins(L, env);
+    register_functions_builtins(L, env);
+    register_printing_builtins(L, env);
+    register_errors_builtins(L, env);
+    register_packages_builtins(L, env);
+    register_filesystem_builtins(L, env);
+    register_time_profiling_builtins(L, env);
+    register_terminal_builtins(L, env);
 
     /* Assign docstrings to special form symbols */
     SPECIAL_FORMS(SET_SF_DOC)
 #undef SET_SF_DOC
 
     /* Define version information variable */
-    env_define(env, LISP_SYM_VAL(lisp_intern("ditty-version")), create_ditty_version_alist(), pkg_core);
+    env_define(env, LISP_SYM_VAL(lisp_intern(L, "ditty-version")),
+               create_ditty_version_alist(L), pkg_core);
 }
 
 /* ========================================================================== */

@@ -14,11 +14,11 @@
 /* Create a streaming ditty lexer that reads from src.
  * Returns a FlareTokenSource that owns src (will free it when freed).
  * Returns NULL on allocation failure. */
-FlareTokenSource *flare_lexer_ditty(FlareSource *src, Environment *env);
+FlareTokenSource *flare_lexer_ditty(FlareSource *src, Lisp *L);
 
 /* Create a streaming commonmark lexer that reads from src.
  * Returns a FlareTokenSource that owns src (will free it when freed).
  * Returns NULL on allocation failure. */
-FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Environment *env);
+FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Lisp *L);
 
 #endif /* DITTY_FLARE_LEXER_H */

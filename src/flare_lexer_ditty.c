@@ -16,7 +16,7 @@ typedef struct
 {
     FlareTokenSource base;
     FlareSource *src;     /* Owned: will free on destruction */
-    Environment *env;     /* Borrowed: caller owns this */
+    Lisp *L;              /* Borrowed: caller owns this */
     char *buffer;         /* Reusable read buffer */
     size_t buffer_pos;    /* Current position in buffer */
     size_t buffer_len;    /* Valid bytes in buffer */
@@ -226,7 +226,7 @@ static int ditty_pull(FlareTokenSource *src, FlareToken *out)
             end++;
         }
         size_t len = end - start;
-        type = ditty_classify_atom(lex->buffer + start, len, lex->env);
+        type = ditty_classify_atom(lex->buffer + start, len, lex->L);
     }
 
     /* Allocate token text */
@@ -268,7 +268,7 @@ static const FlareTokenSourceVTable ditty_vtable = {
     .free = ditty_free,
 };
 
-FlareTokenSource *flare_lexer_ditty(FlareSource *src, Environment *env)
+FlareTokenSource *flare_lexer_ditty(FlareSource *src, Lisp *L)
 {
     if (!src) {
         return NULL;
@@ -282,7 +282,7 @@ FlareTokenSource *flare_lexer_ditty(FlareSource *src, Environment *env)
 
     lex->base.vtable = &ditty_vtable;
     lex->src = src; /* Take ownership */
-    lex->env = env;
+    lex->L = L;
     lex->buffer = malloc(LEXER_BUFFER_SIZE);
     if (!lex->buffer) {
         flare_source_free(src);

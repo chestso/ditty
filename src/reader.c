@@ -18,14 +18,14 @@ static LispObject *reader_unclosed(const char *message)
 }
 
 static void skip_whitespace(const char **input);
-static LispObject *read_atom(const char **input);
+static LispObject *read_atom(Lisp *L, const char **input);
 static LispObject *read_string(const char **input);
-static LispObject *read_list(const char **input);
-static LispObject *read_quote(const char **input);
-static LispObject *read_backquote(const char **input);
-static LispObject *read_unquote(const char **input);
-static LispObject *read_unquote_splicing(const char **input);
-static LispObject *read_vector(const char **input);
+static LispObject *read_list(Lisp *L, const char **input);
+static LispObject *read_quote(Lisp *L, const char **input);
+static LispObject *read_backquote(Lisp *L, const char **input);
+static LispObject *read_unquote(Lisp *L, const char **input);
+static LispObject *read_unquote_splicing(Lisp *L, const char **input);
+static LispObject *read_vector(Lisp *L, const char **input);
 static LispObject *read_character(const char **input);
 
 static void skip_whitespace(const char **input)
@@ -225,7 +225,7 @@ static LispObject *read_string(const char **input)
     return obj;
 }
 
-static LispObject *read_atom(const char **input)
+static LispObject *read_atom(Lisp *L, const char **input)
 {
     const char *start = *input;
 
@@ -281,7 +281,7 @@ static LispObject *read_atom(const char **input)
         obj = LISP_TRUE;
     } else if (token[0] == ':' && length > 1) {
         /* Keyword: starts with : and has at least one character after */
-        obj = lisp_make_keyword(token);
+        obj = lisp_make_keyword(L, token);
     } else {
         /* Check for package-qualified symbol: pkg:name
          * The reader is side-effect free wrt the environment: it merely
@@ -295,16 +295,16 @@ static LispObject *read_atom(const char **input)
             memcpy(pkg_name, token, pkg_len);
             pkg_name[pkg_len] = '\0';
             char *sym_name = colon + 1;
-            obj = lisp_intern_qualified(pkg_name, sym_name);
+            obj = lisp_intern_qualified(L, pkg_name, sym_name);
         } else {
-            obj = lisp_make_symbol(token);
+            obj = lisp_make_symbol(L, token);
         }
     }
 
     return obj;
 }
 
-static LispObject *read_list(const char **input)
+static LispObject *read_list(Lisp *L, const char **input)
 {
     (*input)++; /* Skip opening paren */
     skip_whitespace(input);
@@ -324,7 +324,7 @@ static LispObject *read_list(const char **input)
             skip_whitespace(input);
 
             /* Read the cdr */
-            LispObject *cdr_elem = lisp_read(input);
+            LispObject *cdr_elem = lisp_read(L, input);
             if (cdr_elem == NULL) {
                 return reader_error("Syntax error after dot in list");
             }
@@ -345,7 +345,7 @@ static LispObject *read_list(const char **input)
             break;
         }
 
-        LispObject *elem = lisp_read(input);
+        LispObject *elem = lisp_read(L, input);
         if (elem == NULL) {
             return reader_error("Syntax error in list");
         }
@@ -375,7 +375,7 @@ static LispObject *read_list(const char **input)
     return head;
 }
 
-static LispObject *read_vector(const char **input)
+static LispObject *read_vector(Lisp *L, const char **input)
 {
     (*input)++; /* Skip # */
     (*input)++; /* Skip ( */
@@ -389,7 +389,7 @@ static LispObject *read_vector(const char **input)
     }
 
     while (**input && **input != ')') {
-        LispObject *elem = lisp_read(input);
+        LispObject *elem = lisp_read(L, input);
         if (elem == NULL) {
             return reader_error("Syntax error in vector");
         }
@@ -565,10 +565,10 @@ static LispObject *read_number_with_base(const char **input, int base)
     return lisp_make_integer(value);
 }
 
-static LispObject *read_quote(const char **input)
+static LispObject *read_quote(Lisp *L, const char **input)
 {
     (*input)++; /* Skip quote character */
-    LispObject *quoted = lisp_read(input);
+    LispObject *quoted = lisp_read(L, input);
     if (quoted == NULL) {
         return reader_error("Nothing to quote");
     }
@@ -581,10 +581,10 @@ static LispObject *read_quote(const char **input)
     return lisp_make_cons(sym_quote, quoted_list);
 }
 
-static LispObject *read_backquote(const char **input)
+static LispObject *read_backquote(Lisp *L, const char **input)
 {
     (*input)++; /* Skip backquote character */
-    LispObject *expr = lisp_read(input);
+    LispObject *expr = lisp_read(L, input);
     if (expr == NULL) {
         return reader_error("Nothing to backquote");
     }
@@ -597,10 +597,10 @@ static LispObject *read_backquote(const char **input)
     return lisp_make_cons(sym_quasiquote, expr_list);
 }
 
-static LispObject *read_unquote(const char **input)
+static LispObject *read_unquote(Lisp *L, const char **input)
 {
     (*input)++; /* Skip comma character */
-    LispObject *expr = lisp_read(input);
+    LispObject *expr = lisp_read(L, input);
     if (expr == NULL) {
         return reader_error("Nothing to unquote");
     }
@@ -613,10 +613,10 @@ static LispObject *read_unquote(const char **input)
     return lisp_make_cons(sym_unquote, expr_list);
 }
 
-static LispObject *read_unquote_splicing(const char **input)
+static LispObject *read_unquote_splicing(Lisp *L, const char **input)
 {
     (*input) += 2; /* Skip ,@ characters */
-    LispObject *expr = lisp_read(input);
+    LispObject *expr = lisp_read(L, input);
     if (expr == NULL) {
         return reader_error("Nothing to unquote-splice");
     }
@@ -629,7 +629,7 @@ static LispObject *read_unquote_splicing(const char **input)
     return lisp_make_cons(sym_unquote_splicing, expr_list);
 }
 
-LispObject *lisp_read(const char **input)
+LispObject *lisp_read(Lisp *L, const char **input)
 {
     skip_whitespace(input);
 
@@ -638,7 +638,7 @@ LispObject *lisp_read(const char **input)
     }
 
     if (**input == '(') {
-        return read_list(input);
+        return read_list(L, input);
     }
 
     if (**input == ')') {
@@ -646,19 +646,19 @@ LispObject *lisp_read(const char **input)
     }
 
     if (**input == '\'') {
-        return read_quote(input);
+        return read_quote(L, input);
     }
 
     if (**input == '`') {
-        return read_backquote(input);
+        return read_backquote(L, input);
     }
 
     if (**input == ',') {
         /* Check for ,@ (unquote-splicing) */
         if (*(*input + 1) == '@') {
-            return read_unquote_splicing(input);
+            return read_unquote_splicing(L, input);
         }
-        return read_unquote(input);
+        return read_unquote(L, input);
     }
 
     if (**input == '"') {
@@ -675,7 +675,7 @@ LispObject *lisp_read(const char **input)
             (*input) += 2;
             return NIL;
         } else if (*p == '(') {
-            return read_vector(input);
+            return read_vector(L, input);
         } else if (*p == '\\') {
             return read_character(input);
         } else if (*p == 'x' || *p == 'X') {
@@ -696,5 +696,5 @@ LispObject *lisp_read(const char **input)
         return reader_error("Unknown # syntax");
     }
 
-    return read_atom(input);
+    return read_atom(L, input);
 }
