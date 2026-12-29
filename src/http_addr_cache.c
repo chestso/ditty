@@ -18,7 +18,7 @@
 /* Included after the socket headers above (addr_cache.h pulls in
  * winsock2 on Windows; clock.h pulls in <windows.h>, which must come
  * second — house rule). */
-#include "http_clock.h"
+#include "ditty_clock.h"
 
 #define HTTP_ADDR_CACHE_ENTRIES 8
 
@@ -32,7 +32,7 @@ typedef struct
 {
     char host[ADDR_HOST_MAX];
     int port;
-    double expires; /* http_monotonic_seconds() */
+    double expires; /* ditty_monotonic_seconds() */
     int n;          /* 0 = nothing here */
     struct sockaddr_storage addrs[HTTP_ADDR_CACHE_MAX_ADDRS];
     unsigned lens[HTTP_ADDR_CACHE_MAX_ADDRS];
@@ -80,7 +80,7 @@ int http_addr_cache_get(const char *host, int port,
     if (!host || !host[0] || !out_addrs || !out_lens || max_addrs <= 0)
         return 0;
 
-    double now = http_monotonic_seconds();
+    double now = ditty_monotonic_seconds();
 
     for (unsigned i = 0; i < HTTP_ADDR_CACHE_ENTRIES; i++) {
         HttpAddrEntry *e = &s_entries[i];
@@ -123,7 +123,7 @@ void http_addr_cache_put(const char *host, int port,
         /* Not the same name: take a free or expired slot, and when every
          * one is live, the hand's — the oldest answer goes first, and a
          * full table means "stop remembering", never "fail". */
-        double now = http_monotonic_seconds();
+        double now = ditty_monotonic_seconds();
         for (unsigned i = 0; i < HTTP_ADDR_CACHE_ENTRIES; i++) {
             if (s_entries[i].n <= 0 || now >= s_entries[i].expires) {
                 e = &s_entries[i];
@@ -139,7 +139,7 @@ void http_addr_cache_put(const char *host, int port,
     snprintf(e->host, sizeof(e->host), "%s", host);
     e->port = port;
     e->n = n_addrs;
-    e->expires = http_monotonic_seconds() + HTTP_ADDR_CACHE_TTL_SECONDS;
+    e->expires = ditty_monotonic_seconds() + HTTP_ADDR_CACHE_TTL_SECONDS;
     memcpy(e->addrs, addrs, (size_t)n_addrs * sizeof(*addrs));
     memcpy(e->lens, lens, (size_t)n_addrs * sizeof(*lens));
 }

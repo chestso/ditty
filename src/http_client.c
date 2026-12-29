@@ -17,7 +17,7 @@
 #include "../include/ditty/http.h"
 #include "http_internal.h"
 #include "http_url.h"
-#include "http_clock.h"
+#include "ditty_clock.h"
 #include "ditty_version.h"
 
 #include <gc.h>
@@ -697,7 +697,7 @@ static HttpStatus request_check_idle(HttpRequest *req)
     if (phase != HTTP_CONN_SENDING && phase != HTTP_CONN_READING)
         return HTTP_PENDING;
     uint64_t progress = http_connection_progress(conn);
-    double now = http_monotonic_seconds();
+    double now = ditty_monotonic_seconds();
     if (req->deadline <= 0 || progress != req->seen_progress) {
         req->seen_progress = progress;
         req->deadline = now + (double)req->timeout_ms / 1000.0;
@@ -744,7 +744,7 @@ int http_request_wait_ms(const HttpRequest *req)
         return 0;
     int ms = http_connection_wait_ms(req->conn);
     if (req->timeout_ms > 0 && req->deadline > 0) {
-        int left = http_until_ms(req->deadline);
+        int left = ditty_until_ms(req->deadline);
         if (ms < 0 || left < ms)
             ms = left;
     }

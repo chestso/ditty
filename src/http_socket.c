@@ -62,7 +62,7 @@
 /* The one clock (clock.h) for the connect walk's per-attempt
  * budget. Included after winsock2.h on Windows (clock.h pulls in
  * <windows.h>, and winsock2.h must come first — house rule). */
-#include "http_clock.h"
+#include "ditty_clock.h"
 
 /* ---------------------------------------------------------------- */
 /* Diagnostics                                                        */
@@ -340,7 +340,7 @@ void http_socket_arm_attempt(HttpConnection *conn, int idx)
         http_socket_shutdown(conn->fd);
     conn->fd = -1;
     conn->conn_addr_idx = idx;
-    conn->conn_attempt_t0 = http_monotonic_seconds();
+    conn->conn_attempt_t0 = ditty_monotonic_seconds();
     if (idx < 0 || idx >= conn->conn_n_addrs)
         return;
     int fam = conn->conn_addrs[idx].ss_family;
@@ -483,7 +483,7 @@ static void walk_fail(HttpConnection *conn)
  * attempt that is still EALREADY/EWOULDBLOCK past this is moved on.) */
 static int attempt_budget_spent(const HttpConnection *conn)
 {
-    return (http_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0 >=
+    return (ditty_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0 >=
            (double)conn->connect_timeout_ms;
 }
 
@@ -513,7 +513,7 @@ int http_socket_wait_ms(const HttpConnection *conn)
         return -1;
     int budget = conn->connect_timeout_ms;
     double left =
-        (double)budget - (http_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0;
+        (double)budget - (ditty_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0;
     if (left <= 0)
         return 0; /* spent: the next step advances the walk */
     if (left > (double)budget)
