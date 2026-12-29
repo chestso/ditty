@@ -4,7 +4,7 @@
 #include <windows.h>
 #endif
 
-static LispObject *builtin_current_time_ms(LispObject *args, Environment *env)
+static LispObject *builtin_current_time_ms(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     (void)env;
@@ -25,25 +25,25 @@ static LispObject *builtin_current_time_ms(LispObject *args, Environment *env)
 }
 
 /* Profiling builtins */
-static LispObject *builtin_profile_start(LispObject *args, Environment *env)
+static LispObject *builtin_profile_start(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     (void)env;
-    profile_reset();
-    g_profile_state.enabled = 1;
-    g_profile_state.start_time_ns = profile_get_time_ns();
+    profile_reset(L);
+    L->profile.enabled = 1;
+    L->profile.start_time_ns = profile_get_time_ns();
     return LISP_TRUE;
 }
 
-static LispObject *builtin_profile_stop(LispObject *args, Environment *env)
+static LispObject *builtin_profile_stop(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     (void)env;
-    g_profile_state.enabled = 0;
+    L->profile.enabled = 0;
     return LISP_TRUE;
 }
 
-static LispObject *builtin_profile_report(LispObject *args, Environment *env)
+static LispObject *builtin_profile_report(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     (void)env;
@@ -51,7 +51,7 @@ static LispObject *builtin_profile_report(LispObject *args, Environment *env)
     /* Build alist of (function-name call-count total-ms) sorted by total time desc */
     /* First, count entries and collect into array for sorting */
     int count = 0;
-    for (ProfileEntry *e = g_profile_state.entries; e != NULL; e = e->next) {
+    for (ProfileEntry *e = L->profile.entries; e != NULL; e = e->next) {
         count++;
     }
 
@@ -62,7 +62,7 @@ static LispObject *builtin_profile_report(LispObject *args, Environment *env)
     /* Create array of pointers for sorting */
     ProfileEntry **arr = GC_malloc(sizeof(ProfileEntry *) * count);
     int i = 0;
-    for (ProfileEntry *e = g_profile_state.entries; e != NULL; e = e->next) {
+    for (ProfileEntry *e = L->profile.entries; e != NULL; e = e->next) {
         arr[i++] = e;
     }
 
@@ -94,15 +94,15 @@ static LispObject *builtin_profile_report(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_profile_reset(LispObject *args, Environment *env)
+static LispObject *builtin_profile_reset(Lisp *L, LispObject *args, Environment *env)
 {
     (void)args;
     (void)env;
-    profile_reset();
+    profile_reset(L);
     return LISP_TRUE;
 }
 
-void register_time_profiling_builtins(Environment *env)
+void register_time_profiling_builtins(Lisp *L, Environment *env)
 {
     REGISTER("current-time-ms", builtin_current_time_ms);
     REGISTER("profile-start", builtin_profile_start);

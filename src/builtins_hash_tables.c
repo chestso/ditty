@@ -1,20 +1,20 @@
 #include "builtins_internal.h"
 
-static LispObject *builtin_make_hash_table(LispObject *args, Environment *env)
+static LispObject *builtin_make_hash_table(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     (void)args;
     return lisp_make_hash_table();
 }
 
-static LispObject *builtin_hash_ref(LispObject *args, Environment *env)
+static LispObject *builtin_hash_ref(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("hash-ref");
 
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE) {
-        return lisp_raise_typed(sym_type_error, "hash-ref requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-ref requires a hash table");
     }
 
     LispObject *key_obj = lisp_car(lisp_cdr(args));
@@ -27,14 +27,14 @@ static LispObject *builtin_hash_ref(LispObject *args, Environment *env)
     return NIL; /* Key not found */
 }
 
-static LispObject *builtin_hash_set_bang(LispObject *args, Environment *env)
+static LispObject *builtin_hash_set_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_3("hash-set!");
 
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE) {
-        return lisp_raise_typed(sym_type_error, "hash-set! requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-set! requires a hash table");
     }
 
     LispObject *key_obj = lisp_car(lisp_cdr(args));
@@ -44,14 +44,14 @@ static LispObject *builtin_hash_set_bang(LispObject *args, Environment *env)
     return value;
 }
 
-static LispObject *builtin_hash_remove_bang(LispObject *args, Environment *env)
+static LispObject *builtin_hash_remove_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("hash-remove!");
 
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE) {
-        return lisp_raise_typed(sym_type_error, "hash-remove! requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-remove! requires a hash table");
     }
 
     LispObject *key_obj = lisp_car(lisp_cdr(args));
@@ -60,28 +60,28 @@ static LispObject *builtin_hash_remove_bang(LispObject *args, Environment *env)
     return removed ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_hash_clear_bang(LispObject *args, Environment *env)
+static LispObject *builtin_hash_clear_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("hash-clear!");
 
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE) {
-        return lisp_raise_typed(sym_type_error, "hash-clear! requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-clear! requires a hash table");
     }
 
     hash_table_clear(table);
     return NIL;
 }
 
-static LispObject *builtin_hash_count(LispObject *args, Environment *env)
+static LispObject *builtin_hash_count(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("hash-count");
 
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE) {
-        return lisp_raise_typed(sym_type_error, "hash-count requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-count requires a hash table");
     }
 
     return lisp_make_integer((long long)LISP_HT_ENTRY_COUNT(table));
@@ -121,37 +121,37 @@ static LispObject *hash_table_collect(LispObject *table, enum hash_iter_mode mod
     return result;
 }
 
-static LispObject *builtin_hash_keys(LispObject *args, Environment *env)
+static LispObject *builtin_hash_keys(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("hash-keys");
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE)
-        return lisp_raise_typed(sym_type_error, "hash-keys requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-keys requires a hash table");
     return hash_table_collect(table, HASH_KEYS);
 }
 
-static LispObject *builtin_hash_values(LispObject *args, Environment *env)
+static LispObject *builtin_hash_values(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("hash-values");
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE)
-        return lisp_raise_typed(sym_type_error, "hash-values requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-values requires a hash table");
     return hash_table_collect(table, HASH_VALUES);
 }
 
-static LispObject *builtin_hash_entries(LispObject *args, Environment *env)
+static LispObject *builtin_hash_entries(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("hash-entries");
     LispObject *table = lisp_car(args);
     if (LISP_TYPE(table) != LISP_HASH_TABLE)
-        return lisp_raise_typed(sym_type_error, "hash-entries requires a hash table");
+        return lisp_raise_typed(L, sym_type_error, "hash-entries requires a hash table");
     return hash_table_collect(table, HASH_ENTRIES);
 }
 
-void register_hash_tables_builtins(Environment *env)
+void register_hash_tables_builtins(Lisp *L, Environment *env)
 {
     REGISTER("make-hash-table", builtin_make_hash_table);
     REGISTER("hash-ref", builtin_hash_ref);

@@ -2,6 +2,7 @@
 #define LISP_H
 
 #include <gc.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,9 +12,11 @@
 #include <pcre2.h>
 
 /* Forward declarations */
+typedef struct Lisp Lisp;
 typedef struct LispObject LispObject;
 typedef struct Environment Environment;
 typedef struct CallStackFrame CallStackFrame;
+typedef struct EvalFrame EvalFrame;
 typedef struct Symbol Symbol;
 
 /* Symbol structure - interned with optional docstring.
@@ -52,12 +55,10 @@ typedef struct
     uint64_t start_time_ns; /* When profiling started */
 } ProfileState;
 
-extern ProfileState g_profile_state;
-
 /* Profiling functions */
 uint64_t profile_get_time_ns(void);
-void profile_record(const char *function_name, uint64_t elapsed_ns);
-void profile_reset(void);
+void profile_record(Lisp *L, const char *function_name, uint64_t elapsed_ns);
+void profile_reset(Lisp *L);
 
 /* Object types */
 typedef enum
@@ -84,7 +85,7 @@ typedef enum
 } LispType;
 
 /* Built-in function pointer type */
-typedef LispObject *(*BuiltinFunc)(LispObject *args, Environment *env);
+typedef LispObject *(*BuiltinFunc)(Lisp *L, LispObject *args, Environment *env);
 
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
@@ -225,15 +226,40 @@ struct Environment
         for (struct Binding *binding = (env)->buckets[_efi]; binding; \
              binding = binding->next)
 
+/* An independent interpreter: its own name spaces, grants, eval state and
+ * handles. Allocate with lisp_new(), release with lisp_free(). */
+struct Lisp
+{
+    Environment *env;          /* Root/global environment */
+    LispObject *symbol_table;  /* Interned symbols (per interpreter) */
+    LispObject *keyword_table; /* Interned keywords (per interpreter) */
+    LispObject *export_table;  /* Package export registry */
+    EvalFrame *eval_frame;     /* Innermost live eval frame */
+    CallStackFrame *call_stack;
+    CallStackFrame *frame_free_list;
+    ProfileState profile;
+    uint64_t random_state;
+    LispObject *handles;   /* Open file streams, closed by lisp_free() */
+    char *main_script_dir; /* Entry script directory for `require` fallback */
+    volatile sig_atomic_t interrupted;
+};
+
 /* NIL and LISP_TRUE are tagged immediate values defined as macros in
  * lisp_value.h (NIL = 0x3, LISP_TRUE = 0xB) — no heap objects behind them. */
 
-/* Simple API */
-Environment *lisp_init(void);
-void lisp_cleanup(void);
-/* Returns non-zero when a global interpreter already exists (it may be
- * shared with a host; only the code that created it should clean it up). */
-int lisp_is_initialized(void);
+/* Interpreter lifecycle. lisp_new() returns a fresh interpreter with core
+ * bindings and the standard library loaded; lisp_free() closes its open
+ * handles. */
+Lisp *lisp_new(void);
+void lisp_free(Lisp *L);
+Environment *lisp_env(Lisp *L);
+/* Directory of the entry script, used by `require`'s fallback search. Pass
+ * NULL or "" to clear. */
+void lisp_set_main_script_dir(Lisp *L, const char *dir);
+const char *lisp_get_main_script_dir(Lisp *L);
+/* Ask a running evaluation to stop at the next eval check. Safe to call from
+ * a signal handler or another thread. */
+void lisp_interrupt(Lisp *L);
 
 /* Advanced API
  *
@@ -249,24 +275,24 @@ int lisp_is_initialized(void);
  *   status; *out holds the value on LISP_OK and the error object on
  *   LISP_SIGNALED. A returned error value (for example the value of a
  *   condition-case handler) is LISP_OK, never LISP_SIGNALED. */
-LispObject *lisp_read(const char **input);
-LispObject *lisp_eval(LispObject *expr, Environment *env);
+LispObject *lisp_read(Lisp *L, const char **input);
+LispObject *lisp_eval(Lisp *L, LispObject *expr, Environment *env);
 
 /* Apply a function to already-evaluated arguments.
  * func must be LISP_BUILTIN or LISP_LAMBDA.
  * args is a Lisp list of evaluated argument values (or NIL for no args). */
-LispObject *lisp_apply(LispObject *func, LispObject *args, Environment *env);
+LispObject *lisp_apply(Lisp *L, LispObject *func, LispObject *args, Environment *env);
 
 /* Convenience wrappers for common arities */
-LispObject *lisp_call_0(LispObject *func, Environment *env);
-LispObject *lisp_call_1(LispObject *func, LispObject *arg1, Environment *env);
-LispObject *lisp_call_2(LispObject *func, LispObject *arg1, LispObject *arg2, Environment *env);
-LispObject *lisp_call_3(LispObject *func, LispObject *arg1, LispObject *arg2, LispObject *arg3, Environment *env);
+LispObject *lisp_call_0(Lisp *L, LispObject *func, Environment *env);
+LispObject *lisp_call_1(Lisp *L, LispObject *func, LispObject *arg1, Environment *env);
+LispObject *lisp_call_2(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, Environment *env);
+LispObject *lisp_call_3(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, LispObject *arg3, Environment *env);
 char *lisp_print(LispObject *obj);
 void lisp_princ(LispObject *obj);
 void lisp_prin1(LispObject *obj);
 void lisp_print_cl(LispObject *obj);
-LispObject *lisp_load_file(const char *filename, Environment *env);
+LispObject *lisp_load_file(Lisp *L, const char *filename, Environment *env);
 
 /* Protected API — the boundary between C and Lisp signals. */
 typedef enum
@@ -277,25 +303,26 @@ typedef enum
 
 typedef LispObject *(*LispThunk)(void *data);
 
-LispStatus lisp_try(LispThunk fn, void *data, LispObject **out);
-LispStatus lisp_try_eval(LispObject *expr, Environment *env, LispObject **out);
-LispStatus lisp_try_apply(LispObject *func, LispObject *args, Environment *env, LispObject **out);
-/* Parse and evaluate the first expression in CODE. A parse error is
- * reported as LISP_SIGNALED with the reader's error object in *out. */
-LispStatus lisp_try_eval_string(const char *code, Environment *env, LispObject **out);
-LispStatus lisp_try_load_file(const char *filename, Environment *env, LispObject **out);
+LispStatus lisp_try(Lisp *L, LispThunk fn, void *data, LispObject **out);
+LispStatus lisp_try_eval(Lisp *L, LispObject *expr, Environment *env, LispObject **out);
+LispStatus lisp_try_apply(Lisp *L, LispObject *func, LispObject *args, Environment *env, LispObject **out);
+/* Parse and evaluate the first expression in CODE in the interpreter's root
+ * environment. A parse error is reported as LISP_SIGNALED with the reader's
+ * error object in *out. */
+LispStatus lisp_try_eval_string(Lisp *L, const char *code, LispObject **out);
+LispStatus lisp_try_load_file(Lisp *L, const char *filename, Environment *env, LispObject **out);
 
 /* Signaling. lisp_raise transfers control to the innermost EvalFrame and
  * never returns. The error object is data everywhere else: returning one
  * from a builtin, binding one to a variable, or passing one to car/apply/
  * eval does not signal. */
-_Noreturn LispObject *lisp_raise(LispObject *error);
-_Noreturn LispObject *lisp_raise_error(const char *message); /* type 'simple-error */
+_Noreturn LispObject *lisp_raise(Lisp *L, LispObject *error);
+_Noreturn LispObject *lisp_raise_error(Lisp *L, const char *message); /* type 'simple-error */
 /* `type` is an interned symbol — a pre-interned ERROR_TYPES symbol (sym_type_error,
- * sym_program_error, ...) for the runtime types, or lisp_intern("name") for a custom
+ * sym_program_error, ...) for the runtime types, or lisp_intern(L, "name") for a custom
  * one. No interning happens here; pass the symbol you already have. */
-_Noreturn LispObject *lisp_raise_typed(LispObject *type, const char *message);
-_Noreturn LispObject *lisp_raise_typed_data(LispObject *type, const char *message, LispObject *data);
+_Noreturn LispObject *lisp_raise_typed(Lisp *L, LispObject *type, const char *message);
+_Noreturn LispObject *lisp_raise_typed_data(Lisp *L, LispObject *type, const char *message, LispObject *data);
 
 /* The multi-line diagnostic for a signaled error ("ERROR: [...] ... Call
  * stack:"). The CLI uses this on LISP_SIGNALED; lisp_print()/lisp_princ()
@@ -307,7 +334,7 @@ LispObject *lisp_make_number(double value);
 LispObject *lisp_make_integer(long long value);
 LispObject *lisp_make_char(unsigned int codepoint);
 LispObject *lisp_make_string(const char *value);
-LispObject *lisp_make_symbol(const char *name);
+LispObject *lisp_make_symbol(Lisp *L, const char *name);
 LispObject *lisp_make_boolean(int value);
 LispObject *lisp_make_cons(LispObject *car, LispObject *cdr);
 /* Pure constructor: builds an error object. No stack trace is captured and
@@ -319,7 +346,10 @@ LispObject *lisp_make_lambda_ext(LispObject *params, LispObject *required_params
                                  LispObject *optional_defaults, LispObject *rest_param, int required_count,
                                  int optional_count, LispObject *body, Environment *closure, const char *name);
 LispObject *lisp_make_macro(LispObject *params, LispObject *body, Environment *closure, const char *name);
-LispObject *lisp_make_file_stream(FILE *file);
+LispObject *lisp_make_file_stream(Lisp *L, FILE *file);
+/* Track open handles so lisp_free() can close them. */
+void lisp_handle_register(Lisp *L, LispObject *handle);
+void lisp_handle_unregister(Lisp *L, LispObject *handle);
 LispObject *lisp_make_vector(size_t capacity);
 LispObject *lisp_make_hash_table(void);
 LispObject *lisp_make_tail_call(LispObject *func, LispObject *args);
@@ -333,15 +363,15 @@ int lisp_string_port_write(LispObject *port, const char *data, size_t byte_len,
 LispObject *lisp_make_regex(pcre2_code *code);
 
 /* Symbol interning */
-LispObject *lisp_intern(const char *name);
+LispObject *lisp_intern(Lisp *L, const char *name);
 /* Intern a package-qualified symbol (namespace=name). The intern table key is
  * "namespace:name". Returns the existing qualified symbol if already interned,
  * otherwise creates one with sym->namespace set. */
-LispObject *lisp_intern_qualified(const char *namespace, const char *name);
-void lisp_set_docstring(const char *name, const char *docstring);
+LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *name);
+void lisp_set_docstring(Lisp *L, const char *name, const char *docstring);
 
 /* Keyword interning */
-LispObject *lisp_make_keyword(const char *name);
+LispObject *lisp_make_keyword(Lisp *L, const char *name);
 
 /* Semantic classification of special forms.
  * These categories describe the language-level role of each form,
@@ -448,6 +478,11 @@ int hash_table_remove_entry(LispObject *table, LispObject *key);
 void hash_table_clear(LispObject *table);
 int hash_keys_equal(LispObject *a, LispObject *b);
 
+/* Copy plain data (numbers, strings, symbols, keywords, lists, vectors and
+ * hash tables) into DST's interpreter. Returns NULL for functions, macros,
+ * errors and handles. */
+LispObject *lisp_copy(Lisp *dst, LispObject *value);
+
 /* Object utilities */
 int lisp_is_truthy(LispObject *obj);
 int lisp_is_list(LispObject *obj);
@@ -463,12 +498,12 @@ int env_set(Environment *env, Symbol *sym, LispObject *value);
 int env_set_in_package(Environment *env, Symbol *sym, Symbol *package, LispObject *value);
 void env_free(Environment *env);
 Symbol *env_current_package(Environment *env);
-/* Call stack — dynamic-extent state, deliberately process-global (like the
- * eval frame stack): it describes what is currently *active*, not what is
+/* Call stack — dynamic-extent state owned by the interpreter (like the eval
+ * frame stack): it describes what is currently *active*, not what is
  * reachable. Frames snapshot it and restore it on a non-local exit. */
-void push_call_frame(const char *function_name);
-void pop_call_frame(void);
-LispObject *capture_call_stack(void);
+void push_call_frame(Lisp *L, const char *function_name);
+void pop_call_frame(Lisp *L);
+LispObject *capture_call_stack(Lisp *L);
 
 /* Completion context for position-aware completion */
 typedef enum

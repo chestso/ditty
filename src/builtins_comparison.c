@@ -31,20 +31,20 @@ static int numeric_compare_accepts(enum numeric_compare_mode mode, int cmp)
     return 0;
 }
 
-static LispObject *numeric_compare_chain(LispObject *args, const char *name, enum numeric_compare_mode mode)
+static LispObject *numeric_compare_chain(Lisp *L, LispObject *args, const char *name, enum numeric_compare_mode mode)
 {
     char message[64];
 
     if (args == NIL || lisp_cdr(args) == NIL) {
         snprintf(message, sizeof(message), "%s requires 2 arguments", name);
-        return lisp_raise_typed(sym_program_error, message);
+        return lisp_raise_typed(L, sym_program_error, message);
     }
 
     LispObject *previous = lisp_car(args);
     LispType previous_type = LISP_TYPE(previous);
     if (previous_type != LISP_INTEGER && previous_type != LISP_NUMBER) {
         snprintf(message, sizeof(message), "%s requires numbers", name);
-        return lisp_raise_typed(sym_type_error, message);
+        return lisp_raise_typed(L, sym_type_error, message);
     }
 
     for (args = lisp_cdr(args); args != NIL && args != NULL; args = lisp_cdr(args)) {
@@ -52,7 +52,7 @@ static LispObject *numeric_compare_chain(LispObject *args, const char *name, enu
         LispType current_type = LISP_TYPE(current);
         if (current_type != LISP_INTEGER && current_type != LISP_NUMBER) {
             snprintf(message, sizeof(message), "%s requires numbers", name);
-            return lisp_raise_typed(sym_type_error, message);
+            return lisp_raise_typed(L, sym_type_error, message);
         }
 
         int unordered = 0;
@@ -66,38 +66,38 @@ static LispObject *numeric_compare_chain(LispObject *args, const char *name, enu
     return LISP_TRUE;
 }
 
-static LispObject *builtin_gt(LispObject *args, Environment *env)
+static LispObject *builtin_gt(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
-    return numeric_compare_chain(args, ">", NUMERIC_GT);
+    return numeric_compare_chain(L, args, ">", NUMERIC_GT);
 }
 
-static LispObject *builtin_lt(LispObject *args, Environment *env)
+static LispObject *builtin_lt(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
-    return numeric_compare_chain(args, "<", NUMERIC_LT);
+    return numeric_compare_chain(L, args, "<", NUMERIC_LT);
 }
 
-static LispObject *builtin_eq(LispObject *args, Environment *env)
+static LispObject *builtin_eq(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
-    return numeric_compare_chain(args, "=", NUMERIC_EQ);
+    return numeric_compare_chain(L, args, "=", NUMERIC_EQ);
 }
 
-static LispObject *builtin_gte(LispObject *args, Environment *env)
+static LispObject *builtin_gte(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
-    return numeric_compare_chain(args, ">=", NUMERIC_GE);
+    return numeric_compare_chain(L, args, ">=", NUMERIC_GE);
 }
 
-static LispObject *builtin_lte(LispObject *args, Environment *env)
+static LispObject *builtin_lte(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
-    return numeric_compare_chain(args, "<=", NUMERIC_LE);
+    return numeric_compare_chain(L, args, "<=", NUMERIC_LE);
 }
 
 /* Boolean operations */
-static LispObject *builtin_not(LispObject *args, Environment *env)
+static LispObject *builtin_not(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("not");
@@ -108,12 +108,12 @@ static LispObject *builtin_not(LispObject *args, Environment *env)
 
 /* Equality predicates */
 
-static LispObject *builtin_eq_question(LispObject *args, Environment *env)
+static LispObject *builtin_eq_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     /* Validate exactly 2 arguments */
     if (args == NIL || LISP_CDR(args) == NIL || LISP_CDR(LISP_CDR(args)) != NIL) {
-        return lisp_raise_typed(sym_program_error, "eq? expects exactly 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "eq? expects exactly 2 arguments");
     }
 
     LispObject *a = LISP_CAR(args);
@@ -123,12 +123,12 @@ static LispObject *builtin_eq_question(LispObject *args, Environment *env)
     return (a == b) ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_equal_question(LispObject *args, Environment *env)
+static LispObject *builtin_equal_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     /* Validate exactly 2 arguments */
     if (args == NIL || LISP_CDR(args) == NIL || LISP_CDR(LISP_CDR(args)) != NIL) {
-        return lisp_raise_typed(sym_program_error, "equal? expects exactly 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "equal? expects exactly 2 arguments");
     }
 
     LispObject *a = LISP_CAR(args);
@@ -138,12 +138,12 @@ static LispObject *builtin_equal_question(LispObject *args, Environment *env)
     return objects_equal_recursive(a, b) ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_string_eq_question(LispObject *args, Environment *env)
+static LispObject *builtin_string_eq_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     /* Validate exactly 2 arguments */
     if (args == NIL || LISP_CDR(args) == NIL || LISP_CDR(LISP_CDR(args)) != NIL) {
-        return lisp_raise_typed(sym_program_error, "string=? expects exactly 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "string=? expects exactly 2 arguments");
     }
 
     LispObject *a = LISP_CAR(args);
@@ -151,17 +151,17 @@ static LispObject *builtin_string_eq_question(LispObject *args, Environment *env
 
     /* Type validation */
     if (LISP_TYPE(a) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "string=?: first argument must be a string");
+        return lisp_raise_typed(L, sym_type_error, "string=?: first argument must be a string");
     }
     if (LISP_TYPE(b) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "string=?: second argument must be a string");
+        return lisp_raise_typed(L, sym_type_error, "string=?: second argument must be a string");
     }
 
     /* String comparison */
     return (strcmp(LISP_STR_VAL(a), LISP_STR_VAL(b)) == 0) ? LISP_TRUE : NIL;
 }
 
-void register_comparison_builtins(Environment *env)
+void register_comparison_builtins(Lisp *L, Environment *env)
 {
     REGISTER(">", builtin_gt);
     REGISTER("<", builtin_lt);

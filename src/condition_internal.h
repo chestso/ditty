@@ -23,44 +23,41 @@
 #include <assert.h>
 #include <setjmp.h>
 
-typedef struct EvalFrame
+struct EvalFrame
 {
     jmp_buf buf;
     struct EvalFrame *parent;
-    CallStackFrame *call_stack; /* g_call_stack when pushed; restored on catch */
+    CallStackFrame *call_stack; /* L->call_stack when pushed; restored on catch */
     LispObject *error;          /* written by lisp_raise just before the jump */
-} EvalFrame;
-
-extern EvalFrame *g_eval_frame;      /* innermost live frame, NULL when none */
-extern CallStackFrame *g_call_stack; /* innermost live call frame (env.c) */
+};
 
 /* Pop the call frames an abandoned evaluation left behind and detach the
  * frame. Catch path only — call it before running handlers or cleanups. */
-void frame_unwind(EvalFrame *f);
+void frame_unwind(Lisp *L, EvalFrame *f);
 
 /* The one condition-case handler matcher (condition.c). Returns the matched
  * handler form `(TYPE BODY...)`, or NIL when nothing matches. */
-LispObject *condition_find_handler(LispObject *handlers, LispObject *error);
+LispObject *condition_find_handler(Lisp *L, LispObject *handlers, LispObject *error);
 
 /* Build the error-type ancestor table from the ERROR_TYPES X-macro. Called
- * once by lisp_init() after the type symbols are interned. */
+ * once by lisp_new() after the type symbols are interned. */
 void condition_init_types(void);
 
-static inline void frame_push(EvalFrame *f)
+static inline void frame_push(Lisp *L, EvalFrame *f)
 {
-    f->parent = g_eval_frame;
-    f->call_stack = g_call_stack;
+    f->parent = L->eval_frame;
+    f->call_stack = L->call_stack;
     f->error = NULL;
-    g_eval_frame = f;
+    L->eval_frame = f;
 }
 
 /* Normal exit. The assertions make a leaked frame or an unbalanced call
  * stack abort immediately (the default build is ASan+UBSan). */
-static inline void frame_pop(EvalFrame *f)
+static inline void frame_pop(Lisp *L, EvalFrame *f)
 {
-    assert(g_eval_frame == f);
-    assert(g_call_stack == f->call_stack);
-    g_eval_frame = f->parent;
+    assert(L->eval_frame == f);
+    assert(L->call_stack == f->call_stack);
+    L->eval_frame = f->parent;
 }
 
 /* _setjmp/_longjmp skip the signal-mask dance that plain setjmp/longjmp do
@@ -87,19 +84,19 @@ static inline void frame_pop(EvalFrame *f)
  * PCRE2 handle or dynamic state across a call that can reach Lisp
  * (lisp_eval, lisp_apply, lisp_call_*, lisp_load_file) must use this, or an
  * eager raise will leak it. */
-#define LISP_UNWIND_PROTECT(RESULT, BODY, CLEANUP) \
-    do {                                           \
-        EvalFrame _uf;                             \
-        frame_push(&_uf);                          \
-        if (EVAL_SETJMP(_uf.buf) == 0) {           \
-            (RESULT) = (BODY);                     \
-            frame_pop(&_uf);                       \
-            CLEANUP;                               \
-        } else {                                   \
-            frame_unwind(&_uf);                    \
-            CLEANUP;                               \
-            lisp_raise(_uf.error);                 \
-        }                                          \
+#define LISP_UNWIND_PROTECT(L, RESULT, BODY, CLEANUP) \
+    do {                                              \
+        EvalFrame _uf;                                \
+        frame_push((L), &_uf);                        \
+        if (EVAL_SETJMP(_uf.buf) == 0) {              \
+            (RESULT) = (BODY);                        \
+            frame_pop((L), &_uf);                     \
+            CLEANUP;                                  \
+        } else {                                      \
+            frame_unwind((L), &_uf);                  \
+            CLEANUP;                                  \
+            lisp_raise((L), _uf.error);               \
+        }                                             \
     } while (0)
 
 #endif /* CONDITION_INTERNAL_H */

@@ -9,9 +9,6 @@
 #include <time.h>
 #endif
 
-/* Global profiling state */
-ProfileState g_profile_state = { 0, NULL, 0 };
-
 /* Get current time in nanoseconds */
 uint64_t profile_get_time_ns(void)
 {
@@ -19,9 +16,9 @@ uint64_t profile_get_time_ns(void)
 }
 
 /* Find or create profile entry for function */
-static ProfileEntry *profile_find_or_create(const char *function_name)
+static ProfileEntry *profile_find_or_create(Lisp *L, const char *function_name)
 {
-    ProfileEntry *entry = g_profile_state.entries;
+    ProfileEntry *entry = L->profile.entries;
     while (entry != NULL) {
         if (strcmp(entry->function_name, function_name) == 0) {
             return entry;
@@ -33,24 +30,24 @@ static ProfileEntry *profile_find_or_create(const char *function_name)
     entry->function_name = GC_strdup(function_name);
     entry->call_count = 0;
     entry->total_time_ns = 0;
-    entry->next = g_profile_state.entries;
-    g_profile_state.entries = entry;
+    entry->next = L->profile.entries;
+    L->profile.entries = entry;
     return entry;
 }
 
 /* Record a function call with elapsed time */
-void profile_record(const char *function_name, uint64_t elapsed_ns)
+void profile_record(Lisp *L, const char *function_name, uint64_t elapsed_ns)
 {
-    ProfileEntry *entry = profile_find_or_create(function_name);
+    ProfileEntry *entry = profile_find_or_create(L, function_name);
     entry->call_count++;
     entry->total_time_ns += elapsed_ns;
 }
 
 /* Reset profiling data */
-void profile_reset(void)
+void profile_reset(Lisp *L)
 {
-    g_profile_state.entries = NULL;
-    g_profile_state.start_time_ns = 0;
+    L->profile.entries = NULL;
+    L->profile.start_time_ns = 0;
 }
 
 static inline size_t hash_symbol(Symbol *sym, size_t bucket_count)
@@ -207,53 +204,46 @@ void env_free(Environment *env)
     (void)env; /* Suppress unused parameter warning */
 }
 
-/* Call stack frame free-list (LIFO reuse, avoids GC_malloc per call) */
-static CallStackFrame *frame_free_list = NULL;
-
-/* Innermost live call frame. Global on purpose: the call stack is
- * dynamic-extent state, not a property of an environment (which is copied
- * around by closures and tail calls). EvalFrames snapshot and restore it. */
-CallStackFrame *g_call_stack = NULL;
-
-/* Call stack functions */
-void push_call_frame(const char *function_name)
+/* Call stack functions. The call stack lives on the interpreter (L): it
+ * describes what is currently active, not what env is reachable. */
+void push_call_frame(Lisp *L, const char *function_name)
 {
     CallStackFrame *frame;
-    if (frame_free_list != NULL) {
-        frame = frame_free_list;
-        frame_free_list = frame->parent;
+    if (L->frame_free_list != NULL) {
+        frame = L->frame_free_list;
+        L->frame_free_list = frame->parent;
     } else {
         frame = GC_malloc(sizeof(CallStackFrame));
     }
     frame->function_name = (char *)function_name;
-    frame->parent = g_call_stack;
+    frame->parent = L->call_stack;
     frame->entry_time_ns = 0;
 
-    if (g_profile_state.enabled) {
+    if (L->profile.enabled) {
         frame->entry_time_ns = profile_get_time_ns();
     }
 
-    g_call_stack = frame;
+    L->call_stack = frame;
 }
 
-void pop_call_frame(void)
+void pop_call_frame(Lisp *L)
 {
-    if (g_call_stack != NULL) {
-        if (g_profile_state.enabled && g_call_stack->entry_time_ns != 0) {
-            uint64_t elapsed = profile_get_time_ns() - g_call_stack->entry_time_ns;
-            profile_record(g_call_stack->function_name, elapsed);
+    if (L->call_stack != NULL) {
+        if (L->profile.enabled && L->call_stack->entry_time_ns != 0) {
+            uint64_t elapsed = profile_get_time_ns() - L->call_stack->entry_time_ns;
+            profile_record(L, L->call_stack->function_name, elapsed);
         }
-        CallStackFrame *frame = g_call_stack;
-        g_call_stack = frame->parent;
-        frame->parent = frame_free_list;
-        frame_free_list = frame;
+        CallStackFrame *frame = L->call_stack;
+        L->call_stack = frame->parent;
+        frame->parent = L->frame_free_list;
+        L->frame_free_list = frame;
     }
 }
 
-LispObject *capture_call_stack(void)
+LispObject *capture_call_stack(Lisp *L)
 {
     LispObject *stack = NIL;
-    CallStackFrame *frame = g_call_stack;
+    CallStackFrame *frame = L->call_stack;
     int depth = 0;
     const int MAX_STACK_DEPTH = 20;
 

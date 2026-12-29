@@ -1,7 +1,7 @@
 #include "builtins_internal.h"
 
 /* error? - Test if object is an error */
-static LispObject *builtin_error_question(LispObject *args, Environment *env)
+static LispObject *builtin_error_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
@@ -12,14 +12,14 @@ static LispObject *builtin_error_question(LispObject *args, Environment *env)
 }
 
 /* error-type - Get error type symbol */
-static LispObject *builtin_error_type(LispObject *args, Environment *env)
+static LispObject *builtin_error_type(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "error-type requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "error-type requires 1 argument");
     }
     LispObject *obj = lisp_car(args);
     if (LISP_TYPE(obj) != LISP_ERROR) {
-        return lisp_raise_typed(sym_type_error, "error-type: argument must be an error");
+        return lisp_raise_typed(L, sym_type_error, "error-type: argument must be an error");
     }
     /* Return error type (guaranteed to be a symbol) */
     if (LISP_ERROR_TYPE(obj) != NULL) {
@@ -30,41 +30,41 @@ static LispObject *builtin_error_type(LispObject *args, Environment *env)
 }
 
 /* error-message - Get error message string */
-static LispObject *builtin_error_message(LispObject *args, Environment *env)
+static LispObject *builtin_error_message(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "error-message requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "error-message requires 1 argument");
     }
     LispObject *obj = lisp_car(args);
     if (LISP_TYPE(obj) != LISP_ERROR) {
-        return lisp_raise_typed(sym_type_error, "error-message: argument must be an error");
+        return lisp_raise_typed(L, sym_type_error, "error-message: argument must be an error");
     }
     return lisp_make_string(LISP_ERROR_MESSAGE(obj));
 }
 
 /* error-stack - Get error stack trace */
-static LispObject *builtin_error_stack(LispObject *args, Environment *env)
+static LispObject *builtin_error_stack(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "error-stack requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "error-stack requires 1 argument");
     }
     LispObject *obj = lisp_car(args);
     if (LISP_TYPE(obj) != LISP_ERROR) {
-        return lisp_raise_typed(sym_type_error, "error-stack: argument must be an error");
+        return lisp_raise_typed(L, sym_type_error, "error-stack: argument must be an error");
     }
     LispObject *stack = LISP_ERROR_STACK_TRACE(obj);
     return (stack != NULL) ? stack : NIL;
 }
 
 /* error-data - Get error data payload */
-static LispObject *builtin_error_data(LispObject *args, Environment *env)
+static LispObject *builtin_error_data(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "error-data requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "error-data requires 1 argument");
     }
     LispObject *obj = lisp_car(args);
     if (LISP_TYPE(obj) != LISP_ERROR) {
-        return lisp_raise_typed(sym_type_error, "error-data: argument must be an error");
+        return lisp_raise_typed(L, sym_type_error, "error-data: argument must be an error");
     }
     LispObject *data = LISP_ERROR_DATA(obj);
     return (data != NULL) ? data : NIL;
@@ -74,11 +74,11 @@ static LispObject *builtin_error_data(LispObject *args, Environment *env)
  * (signal ERROR-SYMBOL DATA)
  * (signal ERROR-OBJECT)
  */
-static LispObject *builtin_signal(LispObject *args, Environment *env)
+static LispObject *builtin_signal(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "signal requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "signal requires at least 1 argument");
     }
 
     LispObject *error_type = lisp_car(args);
@@ -86,10 +86,10 @@ static LispObject *builtin_signal(LispObject *args, Environment *env)
     /* (signal ERR) re-raises the very same object — same type, message and
      * original stack. It is the one way to re-signal from a handler. */
     if (LISP_TYPE(error_type) == LISP_ERROR)
-        lisp_raise(error_type);
+        lisp_raise(L, error_type);
 
     if (LISP_TYPE(error_type) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "signal: first argument must be a symbol or an error");
+        return lisp_raise_typed(L, sym_type_error, "signal: first argument must be a symbol or an error");
     }
 
     /* Get optional data argument */
@@ -107,17 +107,17 @@ static LispObject *builtin_signal(LispObject *args, Environment *env)
         snprintf(message, sizeof(message), "%s", LISP_SYM_VAL(error_type)->name);
     }
 
-    return lisp_raise_typed_data(error_type, message, data);
+    return lisp_raise_typed_data(L, error_type, message, data);
 }
 
 /* error - Convenience function to signal generic error
  * (error MESSAGE)
  */
-static LispObject *builtin_error(LispObject *args, Environment *env)
+static LispObject *builtin_error(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "error requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "error requires 1 argument");
     }
 
     LispObject *message_obj = lisp_car(args);
@@ -129,10 +129,10 @@ static LispObject *builtin_error(LispObject *args, Environment *env)
         message = lisp_print(message_obj);
     }
 
-    return lisp_raise_typed_data(sym_simple_error, message, NIL);
+    return lisp_raise_typed_data(L, sym_simple_error, message, NIL);
 }
 
-void register_errors_builtins(Environment *env)
+void register_errors_builtins(Lisp *L, Environment *env)
 {
     REGISTER("error?", builtin_error_question);
     REGISTER("error-type", builtin_error_type);

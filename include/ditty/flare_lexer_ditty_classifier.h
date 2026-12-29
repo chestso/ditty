@@ -1,8 +1,8 @@
 /* flare_lexer_ditty_classifier.h - Shared ditty atom classifier
  *
  * Classifies a single ditty atom (symbol/identifier/literal) into a
- * FlareTokenType using the runtime Environment for dynamic lookup of
- * special forms, builtins, lambdas, and macros.
+ * FlareTokenType using the interpreter for dynamic lookup of special
+ * forms, builtins, lambdas, and macros.
  */
 
 #ifndef DITTY_FLARE_LEXER_DITTY_CLASSIFIER_H
@@ -21,10 +21,10 @@ int ditty_is_delimiter(char c);
 /* Classify a single atom token.
  * text: atom text (not necessarily NUL-terminated)
  * len: byte length of atom text
- * env: runtime environment for dynamic classification
+ * L: interpreter for dynamic classification
  *
  * Returns the appropriate FlareTokenType. */
-FlareTokenType ditty_classify_atom(const char *text, size_t len, Environment *env);
+FlareTokenType ditty_classify_atom(const char *text, size_t len, Lisp *L);
 
 #ifdef __cplusplus
 }

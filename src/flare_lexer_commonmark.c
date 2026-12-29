@@ -56,7 +56,7 @@ typedef struct
 {
     FlareTokenSource base;
     FlareSource *src;
-    Environment *env;
+    Lisp *L;
     FlareToken *tokens;
     size_t count;
     size_t capacity;
@@ -998,7 +998,7 @@ static void cm_emit_fenced_code(CommonmarkLexer *lex, const CmBlock *block)
 
     /* Check if this is a lisp/ditty code block that should be sub-lexed */
     int is_lisp_block = 0;
-    if (block->text_len > 0 && lex->env) {
+    if (block->text_len > 0 && lex->L) {
         const char *info = block->text;
         size_t info_len = block->text_len;
         /* Check for "lisp" or "ditty" info string (case-insensitive) */
@@ -1036,7 +1036,7 @@ static void cm_emit_fenced_code(CommonmarkLexer *lex, const CmBlock *block)
                 /* Create string source and ditty lexer */
                 FlareSource *code_src = flare_source_string(code, pos, 0);
                 if (code_src) {
-                    FlareTokenSource *ditty = flare_lexer_ditty(code_src, lex->env);
+                    FlareTokenSource *ditty = flare_lexer_ditty(code_src, lex->L);
                     if (ditty) {
                         FlareToken tok;
                         while (flare_token_source_pull(ditty, &tok) > 0) {
@@ -1213,7 +1213,7 @@ static const FlareTokenSourceVTable commonmark_vtable = {
  * Public constructor
  * -------------------------------------------------------------------------- */
 
-FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Environment *env)
+FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Lisp *L)
 {
     if (!src)
         return NULL;
@@ -1225,7 +1225,7 @@ FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Environment *env)
     }
     lex->base.vtable = &commonmark_vtable;
     lex->src = src;
-    lex->env = env;
+    lex->L = L;
 
     char *input = NULL;
     size_t input_len = 0;

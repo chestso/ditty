@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static Lisp *g_L;
+
 static int tests_run = 0;
 static int tests_passed = 0;
 
@@ -35,7 +37,7 @@ static void test_read_incomplete_paren(void)
 {
     const char *input = "(define x";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for incomplete input");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "incomplete paren should be an error");
@@ -48,7 +50,7 @@ static void test_read_complete_form(void)
 {
     const char *input = "(define x 10)";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for complete input");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_CONS, "complete form should be a cons cell");
@@ -59,7 +61,7 @@ static void test_read_stops_at_first_complete_form(void)
 {
     const char *input = "(+ 1 2) extra";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_CONS, "first form should be a cons cell");
@@ -71,7 +73,7 @@ static void test_read_incomplete_string(void)
 {
     const char *input = "(\"hello";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for unclosed string");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "unclosed string should be an error");
@@ -84,7 +86,7 @@ static void test_read_incomplete_vector(void)
 {
     const char *input = "#(1 2";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for unclosed vector");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "unclosed vector should be an error");
@@ -97,7 +99,7 @@ static void test_read_complete_atom(void)
 {
     const char *input = "hello";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for atom");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_SYMBOL, "atom should be a symbol");
@@ -108,7 +110,7 @@ static void test_read_nested_complete(void)
 {
     const char *input = "(+ (* 2 3) 1)";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for nested form");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_CONS, "nested complete form should be a cons cell");
@@ -119,7 +121,7 @@ static void test_read_nested_incomplete(void)
 {
     const char *input = "(+ (* 2 3)";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for nested incomplete");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "nested incomplete should be an error");
@@ -132,7 +134,7 @@ static void test_read_whitespace_only(void)
 {
     const char *input = "   \t  \n  ";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result == NULL, "whitespace-only should return NULL");
 }
@@ -142,7 +144,7 @@ static void test_read_quote_unclosed(void)
 {
     const char *input = "'(";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for '(");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "'( should be an error");
@@ -155,7 +157,7 @@ static void test_read_backquote_unclosed(void)
 {
     const char *input = "`(";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for `(");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "`( should be an error");
@@ -168,7 +170,7 @@ static void test_read_unquote_unclosed(void)
 {
     const char *input = ",(";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for ,(");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, ",( should be an error");
@@ -181,7 +183,7 @@ static void test_read_unquote_splicing_unclosed(void)
 {
     const char *input = ",@(";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for ,@(");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, ",@( should be an error");
@@ -196,7 +198,7 @@ static void test_read_string_trailing_backslash(void)
 {
     const char *input = "\"abc\\";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL for trailing backslash");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "trailing backslash should be an error");
@@ -211,7 +213,7 @@ static void test_read_string_truncated_hex_escape(void)
     const char *inputs[] = { "\"\\x1", "\"\\u12", "\"\\U0001F6" };
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
         const char *ptr = inputs[i];
-        LispObject *result = lisp_read(&ptr);
+        LispObject *result = lisp_read(g_L, &ptr);
 
         ASSERT_TRUE(result != NULL, "read should return non-NULL for truncated escape");
         ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "truncated escape should be an error");
@@ -233,7 +235,7 @@ static void test_read_string_bad_escape(void)
     };
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
         const char *ptr = inputs[i];
-        LispObject *result = lisp_read(&ptr);
+        LispObject *result = lisp_read(g_L, &ptr);
 
         ASSERT_TRUE(result != NULL, "read should return non-NULL for bad escape");
         ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "bad escape should be an error");
@@ -247,7 +249,7 @@ static void test_read_string_hex_fixed_width(void)
 {
     const char *input = "\"\\x41bc\"";
     const char *ptr = input;
-    LispObject *result = lisp_read(&ptr);
+    LispObject *result = lisp_read(g_L, &ptr);
 
     ASSERT_TRUE(result != NULL, "read should return non-NULL");
     ASSERT_TRUE(LISP_TYPE(result) == LISP_STRING, "hex escape string should read as a string");
@@ -258,7 +260,7 @@ static void test_read_string_hex_fixed_width(void)
 
 int main(void)
 {
-    lisp_init();
+    g_L = lisp_new();
 
     RUN_TEST(test_read_incomplete_paren);
     RUN_TEST(test_read_complete_form);
@@ -278,7 +280,7 @@ int main(void)
     RUN_TEST(test_read_string_bad_escape);
     RUN_TEST(test_read_string_hex_fixed_width);
 
-    lisp_cleanup();
+    lisp_free(g_L);
 
     printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;

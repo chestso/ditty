@@ -4,13 +4,14 @@
 /* Helper function to create a file stream object. EOL state starts as
  * LF ("\n"); read-mode opens subsequently run detect_eol_from_file to
  * upgrade to "\r\n" if the source is CRLF. */
-LispObject *lisp_make_file_stream(FILE *file)
+LispObject *lisp_make_file_stream(Lisp *L, FILE *file)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_FILE_STREAM;
     obj->value.file.fp = file;
     obj->value.file.eol[0] = '\n';
     obj->value.file.eol[1] = '\0';
+    lisp_handle_register(L, obj);
     return obj;
 }
 
@@ -44,16 +45,16 @@ static void detect_eol_from_file(LispObject *stream_obj)
     }
 }
 
-static LispObject *builtin_open(LispObject *args, Environment *env)
+static LispObject *builtin_open(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "open requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "open requires at least 1 argument");
     }
 
     LispObject *filename_obj = lisp_car(args);
     if (LISP_TYPE(filename_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "open requires a string filename");
+        return lisp_raise_typed(L, sym_type_error, "open requires a string filename");
     }
 
     /* Default mode is "r" (read) */
@@ -62,7 +63,7 @@ static LispObject *builtin_open(LispObject *args, Environment *env)
     if (rest != NIL && rest != NULL) {
         LispObject *mode_obj = lisp_car(rest);
         if (LISP_TYPE(mode_obj) != LISP_STRING) {
-            return lisp_raise_typed(sym_type_error, "open mode must be a string");
+            return lisp_raise_typed(L, sym_type_error, "open mode must be a string");
         }
         mode = LISP_STR_VAL(mode_obj);
         rest = lisp_cdr(rest);
@@ -72,10 +73,10 @@ static LispObject *builtin_open(LispObject *args, Environment *env)
     if (file == NULL) {
         char error[512];
         snprintf(error, sizeof(error), "open: cannot open file '%s'", LISP_STR_VAL(filename_obj));
-        return lisp_raise_typed_data(sym_file_error, error, filename_obj);
+        return lisp_raise_typed_data(L, sym_file_error, error, filename_obj);
     }
 
-    LispObject *stream = lisp_make_file_stream(file);
+    LispObject *stream = lisp_make_file_stream(L, file);
 
     /* Optional third argument: explicit EOL style ("\n" or "\r\n"). */
     if (rest != NIL && rest != NULL) {
@@ -83,7 +84,9 @@ static LispObject *builtin_open(LispObject *args, Environment *env)
         if (eol_obj != NIL && eol_obj != NULL) {
             if (LISP_TYPE(eol_obj) != LISP_STRING) {
                 fclose(file);
-                return lisp_raise_typed(sym_type_error, "open: eol argument must be a string or nil");
+                LISP_FILE_FP(stream) = NULL;
+                lisp_handle_unregister(L, stream);
+                return lisp_raise_typed(L, sym_type_error, "open: eol argument must be a string or nil");
             }
             const char *e = LISP_STR_VAL(eol_obj);
             if (strcmp(e, "\n") == 0) {
@@ -100,7 +103,9 @@ static LispObject *builtin_open(LispObject *args, Environment *env)
                 [2] = '\0';
             } else {
                 fclose(file);
-                return lisp_raise_typed(sym_type_error, "open: eol must be \"\\n\" or \"\\r\\n\"");
+                LISP_FILE_FP(stream) = NULL;
+                lisp_handle_unregister(L, stream);
+                return lisp_raise_typed(L, sym_type_error, "open: eol must be \"\\n\" or \"\\r\\n\"");
             }
             return stream;
         }
@@ -114,37 +119,38 @@ static LispObject *builtin_open(LispObject *args, Environment *env)
     return stream;
 }
 
-static LispObject *builtin_close(LispObject *args, Environment *env)
+static LispObject *builtin_close(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("close");
 
     LispObject *stream_obj = lisp_car(args);
     if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM) {
-        return lisp_raise_typed(sym_type_error, "close requires a file stream");
+        return lisp_raise_typed(L, sym_type_error, "close requires a file stream");
     }
 
     if (LISP_FILE_FP(stream_obj) != NULL) {
         fclose(LISP_FILE_FP(stream_obj));
         LISP_FILE_FP(stream_obj) = NULL;
     }
+    lisp_handle_unregister(L, stream_obj);
 
     return NIL;
 }
 
-static LispObject *builtin_read_line(LispObject *args, Environment *env)
+static LispObject *builtin_read_line(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-line");
 
     LispObject *stream_obj = lisp_car(args);
     if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM) {
-        return lisp_raise_typed(sym_type_error, "read-line requires a file stream");
+        return lisp_raise_typed(L, sym_type_error, "read-line requires a file stream");
     }
 
     FILE *file = LISP_FILE_FP(stream_obj);
     if (file == NULL) {
-        return lisp_raise_typed(sym_stream_error, "read-line: file is closed");
+        return lisp_raise_typed(L, sym_stream_error, "read-line: file is closed");
     }
 
     /* Read line with dynamic buffer */
@@ -212,31 +218,31 @@ static void write_with_eol_translation(FILE *fp, const char *bytes, size_t len,
     }
 }
 
-static LispObject *builtin_write_line(LispObject *args, Environment *env)
+static LispObject *builtin_write_line(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "write-line requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "write-line requires at least 1 argument");
     }
 
     LispObject *stream_obj = lisp_car(args);
     if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM) {
-        return lisp_raise_typed(sym_type_error, "write-line requires a file stream");
+        return lisp_raise_typed(L, sym_type_error, "write-line requires a file stream");
     }
 
     FILE *file = LISP_FILE_FP(stream_obj);
     if (file == NULL) {
-        return lisp_raise_typed(sym_stream_error, "write-line: file is closed");
+        return lisp_raise_typed(L, sym_stream_error, "write-line: file is closed");
     }
 
     LispObject *rest = lisp_cdr(args);
     if (rest == NIL) {
-        return lisp_raise_typed(sym_type_error, "write-line requires a string to write");
+        return lisp_raise_typed(L, sym_type_error, "write-line requires a string to write");
     }
 
     LispObject *text_obj = lisp_car(rest);
     if (LISP_TYPE(text_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "write-line requires a string");
+        return lisp_raise_typed(L, sym_type_error, "write-line requires a string");
     }
 
     const char *text = LISP_STR_VAL(text_obj);
@@ -249,31 +255,31 @@ static LispObject *builtin_write_line(LispObject *args, Environment *env)
     return text_obj;
 }
 
-static LispObject *builtin_write_string(LispObject *args, Environment *env)
+static LispObject *builtin_write_string(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "write-string requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "write-string requires at least 1 argument");
     }
 
     LispObject *stream_obj = lisp_car(args);
     if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM) {
-        return lisp_raise_typed(sym_type_error, "write-string requires a file stream");
+        return lisp_raise_typed(L, sym_type_error, "write-string requires a file stream");
     }
 
     FILE *file = LISP_FILE_FP(stream_obj);
     if (file == NULL) {
-        return lisp_raise_typed(sym_stream_error, "write-string: file is closed");
+        return lisp_raise_typed(L, sym_stream_error, "write-string: file is closed");
     }
 
     LispObject *rest = lisp_cdr(args);
     if (rest == NIL) {
-        return lisp_raise_typed(sym_type_error, "write-string requires a string to write");
+        return lisp_raise_typed(L, sym_type_error, "write-string requires a string to write");
     }
 
     LispObject *text_obj = lisp_car(rest);
     if (LISP_TYPE(text_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "write-string requires a string");
+        return lisp_raise_typed(L, sym_type_error, "write-string requires a string");
     }
 
     const char *text = LISP_STR_VAL(text_obj);
@@ -288,14 +294,14 @@ static LispObject *builtin_write_string(LispObject *args, Environment *env)
     return text_obj;
 }
 
-static LispObject *builtin_stream_eol(LispObject *args, Environment *env)
+static LispObject *builtin_stream_eol(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("stream-eol");
 
     LispObject *stream_obj = lisp_car(args);
     if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM) {
-        return lisp_raise_typed(sym_type_error, "stream-eol requires a file stream");
+        return lisp_raise_typed(L, sym_type_error, "stream-eol requires a file stream");
     }
 
     return lisp_make_string(LISP_FILE_EOL(stream_obj));
@@ -303,26 +309,26 @@ static LispObject *builtin_stream_eol(LispObject *args, Environment *env)
 
 /* Read the first S-expression from a string, as data (unevaluated).
  * Parse failures raise with the reader's typed error, like read-sexp. */
-static LispObject *builtin_read_from_string(LispObject *args, Environment *env)
+static LispObject *builtin_read_from_string(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-from-string");
 
     LispObject *arg = lisp_car(args);
     if (LISP_TYPE(arg) != LISP_STRING)
-        return lisp_raise_typed(sym_type_error, "read-from-string requires a string");
+        return lisp_raise_typed(L, sym_type_error, "read-from-string requires a string");
 
     const char *input = LISP_STR_VAL(arg);
-    LispObject *expr = lisp_read(&input);
+    LispObject *expr = lisp_read(L, &input);
     if (expr == NULL)
         return NIL; /* empty or whitespace/comment-only input */
     if (LISP_TYPE(expr) == LISP_ERROR)
-        return lisp_raise(expr);
+        return lisp_raise(L, expr);
     return expr;
 }
 
 /* Read S-expressions from file */
-static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
+static LispObject *builtin_read_sexp(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-sexp");
@@ -335,7 +341,7 @@ static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
     if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
         file = LISP_FILE_FP(arg);
         if (file == NULL) {
-            return lisp_raise_typed(sym_stream_error, "read-sexp: file is closed");
+            return lisp_raise_typed(L, sym_stream_error, "read-sexp: file is closed");
         }
     } else if (LISP_TYPE(arg) == LISP_STRING) {
         /* Open file */
@@ -343,11 +349,11 @@ static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
         if (file == NULL) {
             char error[512];
             snprintf(error, sizeof(error), "read-sexp: cannot open file '%s'", LISP_STR_VAL(arg));
-            return lisp_raise_typed_data(sym_file_error, error, arg);
+            return lisp_raise_typed_data(L, sym_file_error, error, arg);
         }
         should_close = 1;
     } else {
-        return lisp_raise_typed(sym_type_error, "read-sexp requires a filename (string) or file stream");
+        return lisp_raise_typed(L, sym_type_error, "read-sexp requires a filename (string) or file stream");
     }
 
     /* Read entire file */
@@ -359,7 +365,7 @@ static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
         if (should_close) {
             fclose(file);
         }
-        return lisp_raise_typed(sym_file_error, "read-sexp: cannot determine file size");
+        return lisp_raise_typed(L, sym_file_error, "read-sexp: cannot determine file size");
     }
 
     char *buffer = GC_malloc(size + 1);
@@ -392,13 +398,13 @@ static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
         }
 
         /* Parse expression */
-        LispObject *expr = lisp_read(&input);
+        LispObject *expr = lisp_read(L, &input);
         if (expr == NULL) {
             break;
         }
 
         if (LISP_TYPE(expr) == LISP_ERROR)
-            lisp_raise(expr);
+            lisp_raise(L, expr);
 
         LIST_APPEND(result, last, expr);
     }
@@ -412,7 +418,7 @@ static LispObject *builtin_read_sexp(LispObject *args, Environment *env)
 }
 
 /* Read JSON from file - basic JSON parser */
-static LispObject *builtin_read_json(LispObject *args, Environment *env)
+static LispObject *builtin_read_json(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-json");
@@ -425,7 +431,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
     if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
         file = LISP_FILE_FP(arg);
         if (file == NULL) {
-            return lisp_raise_typed(sym_stream_error, "read-json: file is closed");
+            return lisp_raise_typed(L, sym_stream_error, "read-json: file is closed");
         }
     } else if (LISP_TYPE(arg) == LISP_STRING) {
         /* Open file */
@@ -433,11 +439,11 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
         if (file == NULL) {
             char error[512];
             snprintf(error, sizeof(error), "read-json: cannot open file '%s'", LISP_STR_VAL(arg));
-            return lisp_raise_typed_data(sym_file_error, error, arg);
+            return lisp_raise_typed_data(L, sym_file_error, error, arg);
         }
         should_close = 1;
     } else {
-        return lisp_raise_typed(sym_type_error, "read-json requires a filename (string) or file stream");
+        return lisp_raise_typed(L, sym_type_error, "read-json requires a filename (string) or file stream");
     }
 
     /* Read entire file */
@@ -449,7 +455,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
         if (should_close) {
             fclose(file);
         }
-        return lisp_raise_typed(sym_file_error, "read-json: cannot determine file size");
+        return lisp_raise_typed(L, sym_file_error, "read-json: cannot determine file size");
     }
 
     char *buffer = GC_malloc(size + 1);
@@ -488,7 +494,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
 
             /* Parse key (must be string) */
             if (*p != '"') {
-                return lisp_raise_typed(sym_reader_error, "read-json: object key must be a string");
+                return lisp_raise_typed(L, sym_reader_error, "read-json: object key must be a string");
             }
             p++; /* Skip '"' */
             const char *key_start = p;
@@ -500,7 +506,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
                 }
             }
             if (*p != '"') {
-                return lisp_raise_typed(sym_reader_error, "read-json: unterminated string");
+                return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
             }
             size_t key_len = p - key_start;
             char *key = GC_malloc(key_len + 1);
@@ -513,7 +519,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
                 p++;
             }
             if (*p != ':') {
-                return lisp_raise_typed(sym_reader_error, "read-json: expected ':' after key");
+                return lisp_raise_typed(L, sym_reader_error, "read-json: expected ':' after key");
             }
             p++; /* Skip ':' */
 
@@ -536,7 +542,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
                     }
                 }
                 if (*p != '"') {
-                    return lisp_raise_typed(sym_reader_error, "read-json: unterminated string");
+                    return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
                 }
                 size_t val_len = p - val_start;
                 char *val_str = GC_malloc(val_len + 1);
@@ -546,10 +552,10 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
                 p++; /* Skip '"' */
             } else if (*p == '{') {
                 /* Nested object - simplified: return error for now */
-                return lisp_raise_error("read-json: nested objects not yet supported");
+                return lisp_raise_error(L, "read-json: nested objects not yet supported");
             } else if (*p == '[') {
                 /* Array - simplified: return error for now */
-                return lisp_raise_error("read-json: arrays not yet supported");
+                return lisp_raise_error(L, "read-json: arrays not yet supported");
             } else if (strncmp(p, "true", 4) == 0) {
                 json_value = lisp_make_boolean(1);
                 p += 4;
@@ -575,7 +581,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
                     json_value = lisp_make_integer(atoll(num_str));
                 }
             } else {
-                return lisp_raise_typed(sym_reader_error, "read-json: unexpected character");
+                return lisp_raise_typed(L, sym_reader_error, "read-json: unexpected character");
             }
 
             /* Store in hash table */
@@ -588,7 +594,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
             if (*p == ',') {
                 p++; /* Skip ',' */
             } else if (*p != '}') {
-                return lisp_raise_typed(sym_reader_error, "read-json: expected ',' or '}'");
+                return lisp_raise_typed(L, sym_reader_error, "read-json: expected ',' or '}'");
             }
         }
         if (*p == '}') {
@@ -606,7 +612,7 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
             }
         }
         if (*p != '"') {
-            return lisp_raise_typed(sym_reader_error, "read-json: unterminated string");
+            return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
         }
         size_t str_len = p - str_start;
         char *str = GC_malloc(str_len + 1);
@@ -636,21 +642,21 @@ static LispObject *builtin_read_json(LispObject *args, Environment *env)
             result = lisp_make_integer(atoll(num_str));
         }
     } else {
-        return lisp_raise_typed(sym_reader_error, "read-json: unsupported JSON value type");
+        return lisp_raise_typed(L, sym_reader_error, "read-json: unsupported JSON value type");
     }
 
     return result;
 }
 
 /* Delete a file (not a directory — use delete-directory for directories). */
-static LispObject *builtin_delete_file(LispObject *args, Environment *env)
+static LispObject *builtin_delete_file(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("delete-file");
 
     LispObject *filename_obj = lisp_car(args);
     if (LISP_TYPE(filename_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "delete-file requires a string filename");
+        return lisp_raise_typed(L, sym_type_error, "delete-file requires a string filename");
     }
 
     if (file_is_directory(LISP_STR_VAL(filename_obj))) {
@@ -658,7 +664,7 @@ static LispObject *builtin_delete_file(LispObject *args, Environment *env)
         snprintf(errbuf, sizeof(errbuf),
                  "delete-file: '%s' is a directory; use delete-directory instead",
                  LISP_STR_VAL(filename_obj));
-        return lisp_raise_typed_data(sym_file_error, errbuf, filename_obj);
+        return lisp_raise_typed_data(L, sym_file_error, errbuf, filename_obj);
     }
 
     /* Attempt to delete the file */
@@ -670,18 +676,18 @@ static LispObject *builtin_delete_file(LispObject *args, Environment *env)
         char error[512];
         snprintf(error, sizeof(error), "delete-file: failed to delete '%s': %s", LISP_STR_VAL(filename_obj),
                  strerror(errno));
-        return lisp_raise_typed_data(sym_file_error, error, filename_obj);
+        return lisp_raise_typed_data(L, sym_file_error, error, filename_obj);
     }
 }
 
 /* Load and evaluate a Lisp file */
-static LispObject *builtin_load(LispObject *args, Environment *env)
+static LispObject *builtin_load(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("load");
 
     LispObject *filename_obj = lisp_car(args);
     if (LISP_TYPE(filename_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "load requires a string filename");
+        return lisp_raise_typed(L, sym_type_error, "load requires a string filename");
     }
 
     /* Save current *package* and restore it on the normal path and on any
@@ -689,7 +695,7 @@ static LispObject *builtin_load(LispObject *args, Environment *env)
     LispObject *volatile saved_pkg = env_lookup(env, LISP_SYM_VAL(sym_star_package_star));
 
     LispObject *result;
-    LISP_UNWIND_PROTECT(result, lisp_load_file(LISP_STR_VAL(filename_obj), env), {
+    LISP_UNWIND_PROTECT(L, result, lisp_load_file(L, LISP_STR_VAL(filename_obj), env), {
         if (saved_pkg)
             env_set(env, LISP_SYM_VAL(sym_star_package_star), saved_pkg);
     });
@@ -698,14 +704,14 @@ static LispObject *builtin_load(LispObject *args, Environment *env)
     return result ? result : NIL;
 }
 
-static LispObject *builtin_read_file_raw(LispObject *args, Environment *env)
+static LispObject *builtin_read_file_raw(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-file-raw");
 
     LispObject *filename_obj = lisp_car(args);
     if (LISP_TYPE(filename_obj) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "read-file-raw requires a string filename");
+        return lisp_raise_typed(L, sym_type_error, "read-file-raw requires a string filename");
     }
 
     FILE *file = file_open(LISP_STR_VAL(filename_obj), "rb");
@@ -713,18 +719,18 @@ static LispObject *builtin_read_file_raw(LispObject *args, Environment *env)
         char error[512];
         snprintf(error, sizeof(error), "read-file-raw: cannot open file '%s'",
                  LISP_STR_VAL(filename_obj));
-        return lisp_raise_typed_data(sym_file_error, error, filename_obj);
+        return lisp_raise_typed_data(L, sym_file_error, error, filename_obj);
     }
 
     /* Determine file size */
     if (fseek(file, 0, SEEK_END) != 0) {
         fclose(file);
-        return lisp_raise_typed(sym_file_error, "read-file-raw: fseek failed");
+        return lisp_raise_typed(L, sym_file_error, "read-file-raw: fseek failed");
     }
     long size = ftell(file);
     if (size < 0) {
         fclose(file);
-        return lisp_raise_typed(sym_file_error, "read-file-raw: ftell failed");
+        return lisp_raise_typed(L, sym_file_error, "read-file-raw: ftell failed");
     }
     rewind(file);
 
@@ -732,19 +738,19 @@ static LispObject *builtin_read_file_raw(LispObject *args, Environment *env)
     char *buffer = GC_malloc((size_t)size + 1);
     if (buffer == NULL) {
         fclose(file);
-        return lisp_raise_error("read-file-raw: allocation failed");
+        return lisp_raise_error(L, "read-file-raw: allocation failed");
     }
     size_t read = fread(buffer, 1, (size_t)size, file);
     fclose(file);
     if (read != (size_t)size) {
-        return lisp_raise_typed(sym_file_error, "read-file-raw: short read");
+        return lisp_raise_typed(L, sym_file_error, "read-file-raw: short read");
     }
     buffer[size] = '\0';
 
     return lisp_make_string(buffer);
 }
 
-void register_file_io_builtins(Environment *env)
+void register_file_io_builtins(Lisp *L, Environment *env)
 {
     REGISTER("open", builtin_open);
     REGISTER("close", builtin_close);

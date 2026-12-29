@@ -9,25 +9,25 @@
 #include <stdio.h>
 #include <string.h>
 
-static Environment *g_env;
+static Lisp *g_L;
 
 static void setup(void)
 {
-    g_env = lisp_init();
-    ASSERT_NOT_NULL(g_env);
+    g_L = lisp_new();
+    ASSERT_NOT_NULL(g_L);
 }
 
 static void teardown(void)
 {
-    lisp_cleanup();
-    g_env = NULL;
+    lisp_free(g_L);
+    g_L = NULL;
 }
 
 static FlareTokenSource *lex_string(const char *text)
 {
     FlareSource *src = flare_source_string(text, strlen(text), 0);
     ASSERT_NOT_NULL(src);
-    return flare_lexer_commonmark(src, g_env);
+    return flare_lexer_commonmark(src, g_L);
 }
 
 static void test_cm_empty(void)

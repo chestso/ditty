@@ -3,7 +3,7 @@
 /* Resolve a pattern argument that may be a string or a precompiled regex.
  * On success returns NULL and sets *re_out. On failure returns an error
  * LispObject. The caller owns *re_out iff LISP_TYPE(pattern_obj) != LISP_REGEX. */
-static LispObject *resolve_pattern(LispObject *pattern_obj, const char *name,
+static LispObject *resolve_pattern(Lisp *L, LispObject *pattern_obj, const char *name,
                                    pcre2_code **re_out)
 {
     if (LISP_TYPE(pattern_obj) == LISP_REGEX) {
@@ -13,14 +13,14 @@ static LispObject *resolve_pattern(LispObject *pattern_obj, const char *name,
     if (LISP_TYPE(pattern_obj) != LISP_STRING) {
         char buf[128];
         snprintf(buf, sizeof(buf), "%s: pattern must be a string or compiled regex", name);
-        return lisp_raise_typed(sym_type_error, buf);
+        return lisp_raise_typed(L, sym_type_error, buf);
     }
     char *error_msg = NULL;
     *re_out = compile_regex_pattern(LISP_STR_VAL(pattern_obj), &error_msg);
     if (*re_out == NULL) {
         char buf[512];
         snprintf(buf, sizeof(buf), "%s: %s", name, error_msg ? error_msg : "invalid pattern");
-        return lisp_raise_typed(sym_type_error, buf);
+        return lisp_raise_typed(L, sym_type_error, buf);
     }
     return NULL;
 }
@@ -29,7 +29,7 @@ static LispObject *resolve_pattern(LispObject *pattern_obj, const char *name,
  * pcre2_code. Returns NULL on success (sets *pattern_obj_out, *string_out,
  * *re_out). Returns error LispObject on failure. The caller owns *re_out iff
  * LISP_TYPE((*pattern_obj_out)) != LISP_REGEX. */
-static LispObject *regex_compile_args(LispObject *args, const char *name,
+static LispObject *regex_compile_args(Lisp *L, LispObject *args, const char *name,
                                       LispObject **pattern_obj_out,
                                       LispObject **string_out,
                                       pcre2_code **re_out)
@@ -37,24 +37,24 @@ static LispObject *regex_compile_args(LispObject *args, const char *name,
     if (args == NIL || lisp_cdr(args) == NIL) {
         char buf[128];
         snprintf(buf, sizeof(buf), "%s requires 2 arguments", name);
-        return lisp_raise_typed(sym_program_error, buf);
+        return lisp_raise_typed(L, sym_program_error, buf);
     }
     *pattern_obj_out = lisp_car(args);
     *string_out = lisp_car(lisp_cdr(args));
     if (LISP_TYPE((*string_out)) != LISP_STRING) {
         char buf[128];
         snprintf(buf, sizeof(buf), "%s: subject must be a string", name);
-        return lisp_raise_typed(sym_type_error, buf);
+        return lisp_raise_typed(L, sym_type_error, buf);
     }
-    return resolve_pattern(*pattern_obj_out, name, re_out);
+    return resolve_pattern(L, *pattern_obj_out, name, re_out);
 }
 
-static LispObject *builtin_regex_match_question(LispObject *args, Environment *env)
+static LispObject *builtin_regex_match_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     LispObject *pattern_obj, *string_obj;
     pcre2_code *re;
-    LispObject *err = regex_compile_args(args, "regex-match?", &pattern_obj, &string_obj, &re);
+    LispObject *err = regex_compile_args(L, args, "regex-match?", &pattern_obj, &string_obj, &re);
     if (err)
         return err;
 
@@ -67,12 +67,12 @@ static LispObject *builtin_regex_match_question(LispObject *args, Environment *e
     return result ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_regex_find(LispObject *args, Environment *env)
+static LispObject *builtin_regex_find(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     LispObject *pattern_obj, *string_obj;
     pcre2_code *re;
-    LispObject *err = regex_compile_args(args, "regex-find", &pattern_obj, &string_obj, &re);
+    LispObject *err = regex_compile_args(L, args, "regex-find", &pattern_obj, &string_obj, &re);
     if (err)
         return err;
 
@@ -89,12 +89,12 @@ static LispObject *builtin_regex_find(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_regex_find_all(LispObject *args, Environment *env)
+static LispObject *builtin_regex_find_all(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     LispObject *pattern_obj, *string_obj;
     pcre2_code *re;
-    LispObject *err = regex_compile_args(args, "regex-find-all", &pattern_obj, &string_obj, &re);
+    LispObject *err = regex_compile_args(L, args, "regex-find-all", &pattern_obj, &string_obj, &re);
     if (err)
         return err;
 
@@ -136,12 +136,12 @@ static LispObject *builtin_regex_find_all(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_regex_extract(LispObject *args, Environment *env)
+static LispObject *builtin_regex_extract(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     LispObject *pattern_obj, *string_obj;
     pcre2_code *re;
-    LispObject *err = regex_compile_args(args, "regex-extract", &pattern_obj, &string_obj, &re);
+    LispObject *err = regex_compile_args(L, args, "regex-extract", &pattern_obj, &string_obj, &re);
     if (err)
         return err;
 
@@ -162,7 +162,7 @@ static LispObject *builtin_regex_extract(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_regex_replace(LispObject *args, Environment *env)
+static LispObject *builtin_regex_replace(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_3("regex-replace");
@@ -172,10 +172,10 @@ static LispObject *builtin_regex_replace(LispObject *args, Environment *env)
     LispObject *replacement_obj = lisp_car(lisp_cdr(lisp_cdr(args)));
 
     if (LISP_TYPE(string_obj) != LISP_STRING || LISP_TYPE(replacement_obj) != LISP_STRING)
-        return lisp_raise_typed(sym_type_error, "regex-replace: subject and replacement must be strings");
+        return lisp_raise_typed(L, sym_type_error, "regex-replace: subject and replacement must be strings");
 
     pcre2_code *re;
-    LispObject *err = resolve_pattern(pattern_obj, "regex-replace", &re);
+    LispObject *err = resolve_pattern(L, pattern_obj, "regex-replace", &re);
     if (err)
         return err;
 
@@ -195,7 +195,7 @@ static LispObject *builtin_regex_replace(LispObject *args, Environment *env)
     if (rc < 0) {
         char error[256];
         snprintf(error, sizeof(error), "regex-replace: substitution failed (error code: %d)", rc);
-        return lisp_raise_error(error);
+        return lisp_raise_error(L, error);
     }
 
     /* Ensure null termination */
@@ -204,18 +204,18 @@ static LispObject *builtin_regex_replace(LispObject *args, Environment *env)
     return lisp_make_string((char *)output);
 }
 
-static LispObject *builtin_regex_replace_all(LispObject *args, Environment *env)
+static LispObject *builtin_regex_replace_all(Lisp *L, LispObject *args, Environment *env)
 {
     /* Same as regex-replace since we use PCRE2_SUBSTITUTE_GLOBAL */
-    return builtin_regex_replace(args, env);
+    return builtin_regex_replace(L, args, env);
 }
 
-static LispObject *builtin_regex_split(LispObject *args, Environment *env)
+static LispObject *builtin_regex_split(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     LispObject *pattern_obj, *string_obj;
     pcre2_code *re;
-    LispObject *err = regex_compile_args(args, "regex-split", &pattern_obj, &string_obj, &re);
+    LispObject *err = regex_compile_args(L, args, "regex-split", &pattern_obj, &string_obj, &re);
     if (err)
         return err;
 
@@ -261,13 +261,13 @@ static LispObject *builtin_regex_split(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_regex_escape(LispObject *args, Environment *env)
+static LispObject *builtin_regex_escape(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("regex-escape");
     LispObject *string_obj = lisp_car(args);
     if (LISP_TYPE(string_obj) != LISP_STRING)
-        return lisp_raise_typed(sym_type_error, "regex-escape requires a string");
+        return lisp_raise_typed(L, sym_type_error, "regex-escape requires a string");
 
     const char *str = LISP_STR_VAL(string_obj);
     size_t len = strlen(str);
@@ -287,7 +287,7 @@ static LispObject *builtin_regex_escape(LispObject *args, Environment *env)
     return lisp_make_string(escaped);
 }
 
-static LispObject *builtin_regex_valid_question(LispObject *args, Environment *env)
+static LispObject *builtin_regex_valid_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("regex-valid?");
@@ -297,7 +297,7 @@ static LispObject *builtin_regex_valid_question(LispObject *args, Environment *e
         return LISP_TRUE;
 
     if (LISP_TYPE(pattern_obj) != LISP_STRING)
-        return lisp_raise_typed(sym_type_error, "regex-valid? requires a string or compiled regex");
+        return lisp_raise_typed(L, sym_type_error, "regex-valid? requires a string or compiled regex");
 
     char *error_msg = NULL;
     pcre2_code *re = compile_regex_pattern(LISP_STR_VAL(pattern_obj), &error_msg);
@@ -310,24 +310,24 @@ static LispObject *builtin_regex_valid_question(LispObject *args, Environment *e
     return LISP_TRUE;
 }
 
-static LispObject *builtin_regex_compile(LispObject *args, Environment *env)
+static LispObject *builtin_regex_compile(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("regex-compile");
     LispObject *p = lisp_car(args);
     if (LISP_TYPE(p) != LISP_STRING)
-        return lisp_raise_typed(sym_type_error, "regex-compile requires a string");
+        return lisp_raise_typed(L, sym_type_error, "regex-compile requires a string");
     char *error_msg = NULL;
     pcre2_code *re = compile_regex_pattern(LISP_STR_VAL(p), &error_msg);
     if (re == NULL) {
         char buf[512];
         snprintf(buf, sizeof(buf), "regex-compile: %s", error_msg ? error_msg : "invalid pattern");
-        return lisp_raise_typed(sym_type_error, buf);
+        return lisp_raise_typed(L, sym_type_error, buf);
     }
     return lisp_make_regex(re);
 }
 
-void register_regex_builtins(Environment *env)
+void register_regex_builtins(Lisp *L, Environment *env)
 {
     REGISTER("regex-compile", builtin_regex_compile);
     REGISTER("regex-match?", builtin_regex_match_question);

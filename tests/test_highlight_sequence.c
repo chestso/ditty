@@ -9,7 +9,7 @@
 #include <stdio.h>
 
 /* Simulate the REPL highlight callback - direct token collection */
-static char *simulate_repl_highlight(const char *text, size_t len, Environment *env)
+static char *simulate_repl_highlight(const char *text, size_t len, Lisp *L)
 {
     if (!text || len == 0) {
         char *empty = malloc(1);
@@ -30,7 +30,7 @@ static char *simulate_repl_highlight(const char *text, size_t len, Environment *
         goto fallback;
     }
 
-    FlareTokenSource *lexer = flare_lexer_ditty(source, env);
+    FlareTokenSource *lexer = flare_lexer_ditty(source, L);
     if (!lexer) {
         flare_source_free(source);
         flare_style_free(style);
@@ -93,73 +93,73 @@ fallback:
 
 static void test_highlight_foo_sequence(void)
 {
-    Environment *env = lisp_init();
-    ASSERT_NOT_NULL(env);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
 
     /* Sequence: "foo" -> "foo " -> "foo" (backspace) */
     char *result;
 
     printf("\n=== Step 1: 'foo' ===\n");
-    result = simulate_repl_highlight("foo", 3, env);
+    result = simulate_repl_highlight("foo", 3, L);
     ASSERT_NOT_NULL(result);
     printf("Result: '%s'\n", result);
     free(result);
 
     printf("\n=== Step 2: 'foo ' ===\n");
-    result = simulate_repl_highlight("foo ", 4, env);
+    result = simulate_repl_highlight("foo ", 4, L);
     ASSERT_NOT_NULL(result);
     printf("Result: '%s'\n", result);
     free(result);
 
     printf("\n=== Step 3: 'foo' (after backspace) ===\n");
-    result = simulate_repl_highlight("foo", 3, env);
+    result = simulate_repl_highlight("foo", 3, L);
     ASSERT_NOT_NULL(result);
     printf("Result: '%s'\n", result);
     free(result);
 
-    lisp_cleanup();
+    lisp_free(L);
 }
 
 static void test_highlight_quoted_foo_sequence(void)
 {
-    Environment *env = lisp_init();
-    ASSERT_NOT_NULL(env);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
 
     /* Test that backspace sequence works correctly */
     char *result;
 
     printf("\n=== Step 1: '\\\"foo\\\"' ===\n");
-    result = simulate_repl_highlight("\"foo\"", 5, env);
+    result = simulate_repl_highlight("\"foo\"", 5, L);
     ASSERT_NOT_NULL(result);
     ASSERT_EQ(strlen(result), 30);
     printf("Result strlen: %zu (correct!)\n", strlen(result));
     free(result);
 
     printf("\n=== Step 2: '\\\"foo\\\" ' ===\n");
-    result = simulate_repl_highlight("\"foo\" ", 6, env);
+    result = simulate_repl_highlight("\"foo\" ", 6, L);
     ASSERT_NOT_NULL(result);
     ASSERT_EQ(strlen(result), 52);
     printf("Result strlen: %zu (correct!)\n", strlen(result));
     free(result);
 
     printf("\n=== Step 3: '\\\"foo\\\"' (after backspace) ===\n");
-    result = simulate_repl_highlight("\"foo\"", 5, env);
+    result = simulate_repl_highlight("\"foo\"", 5, L);
     ASSERT_NOT_NULL(result);
     /* This was the bug: strlen was 52 instead of 30 because the writer wasn't null-terminating */
     ASSERT_EQ(strlen(result), 30);
     printf("Result strlen: %zu (correct!)\n", strlen(result));
     free(result);
 
-    lisp_cleanup();
+    lisp_free(L);
 }
 
 static void test_flare_highlight_preserves_host_interpreter(void)
 {
-    Environment *env = lisp_init();
-    ASSERT_NOT_NULL(env);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
 
     LispObject *out = NULL;
-    ASSERT_EQ(lisp_try_eval_string("(define (f) 1)", env, &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define (f) 1)", &out), LISP_OK);
 
     /* flare_highlight() must not clean up an interpreter it shares with the
      * host. This used to fail on the second call. */
@@ -172,11 +172,11 @@ static void test_flare_highlight_preserves_host_interpreter(void)
     flare_result_free(r2);
 
     out = NULL;
-    ASSERT_EQ(lisp_try_eval_string("(f)", env, &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(f)", &out), LISP_OK);
     ASSERT_EQ(LISP_TYPE(out), LISP_INTEGER);
     ASSERT_EQ(LISP_INT_VAL(out), 1);
 
-    lisp_cleanup();
+    lisp_free(L);
 }
 
 int main(void)
