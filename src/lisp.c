@@ -149,7 +149,9 @@ LispObject *lisp_intern(Lisp *L, const char *name)
     sym->docstring = NULL;
     sym->base = NULL;
     sym->scope = NULL;
+    sym->package = NULL;
     sym->uninterned = 0;
+    sym->namespace_private = 0;
 
     /* Create LispObject wrapper */
     LispObject *obj = GC_malloc(sizeof(LispObject));
@@ -163,20 +165,24 @@ LispObject *lisp_intern(Lisp *L, const char *name)
     return obj;
 }
 
-LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *name)
+LispObject *lisp_intern_qualified_ex(Lisp *L, const char *namespace, const char *name,
+                                     int is_private)
 {
     if (L->symbol_table == NULL) {
         L->symbol_table = lisp_make_hash_table();
     }
 
-    /* Build the full intern key: "namespace:name" */
+    /* Build the full intern key: "namespace:name" or "namespace::name" */
     size_t ns_len = strlen(namespace);
     size_t name_len = strlen(name);
-    char *full_name = GC_malloc(ns_len + 1 + name_len + 1);
+    size_t sep_len = is_private ? 2 : 1;
+    char *full_name = GC_malloc(ns_len + sep_len + name_len + 1);
     memcpy(full_name, namespace, ns_len);
     full_name[ns_len] = ':';
-    memcpy(full_name + ns_len + 1, name, name_len);
-    full_name[ns_len + 1 + name_len] = '\0';
+    if (is_private)
+        full_name[ns_len + 1] = ':';
+    memcpy(full_name + ns_len + sep_len, name, name_len);
+    full_name[ns_len + sep_len + name_len] = '\0';
 
     /* Look up symbol in intern table by the full key */
     LispObject *name_key = lisp_make_string(full_name);
@@ -192,7 +198,9 @@ LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *na
     sym->docstring = NULL;
     sym->base = NULL;
     sym->scope = NULL;
+    sym->package = NULL;
     sym->uninterned = 0;
+    sym->namespace_private = is_private ? 1 : 0;
 
     /* Create LispObject wrapper */
     LispObject *obj = GC_malloc(sizeof(LispObject));
@@ -204,6 +212,11 @@ LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *na
     hash_table_set_entry(L->symbol_table, name_key, obj);
 
     return obj;
+}
+
+LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *name)
+{
+    return lisp_intern_qualified_ex(L, namespace, name, 0);
 }
 
 void lisp_set_docstring(Lisp *L, const char *name, const char *docstring)
@@ -226,7 +239,9 @@ static LispObject *make_uninterned_symbol(const char *name)
     sym->docstring = NULL;
     sym->base = NULL;
     sym->scope = NULL;
+    sym->package = NULL;
     sym->uninterned = 1;
+    sym->namespace_private = 0;
 
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_SYMBOL;
@@ -246,7 +261,9 @@ LispObject *lisp_make_alias_symbol(Lisp *L, LispObject *base, Environment *scope
     sym->docstring = NULL;
     sym->base = base;
     sym->scope = scope;
+    sym->package = NULL;
     sym->uninterned = 1;
+    sym->namespace_private = 0;
 
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_SYMBOL;
@@ -288,7 +305,9 @@ LispObject *lisp_make_keyword(Lisp *L, const char *name)
     sym->docstring = NULL;
     sym->base = NULL;
     sym->scope = NULL;
+    sym->package = NULL;
     sym->uninterned = 0;
+    sym->namespace_private = 0;
 
     /* Create LispObject wrapper with LISP_KEYWORD type */
     LispObject *obj = GC_malloc(sizeof(LispObject));
@@ -361,6 +380,7 @@ LispObject *lisp_make_lambda(LispObject *params, LispObject *body, Environment *
     LISP_LAMBDA_OPTIONAL_COUNT(obj) = 0;
     LISP_LAMBDA_BODY(obj) = body;
     LISP_LAMBDA_CLOSURE(obj) = closure;
+    LISP_LAMBDA_PACKAGE(obj) = NULL;
     LISP_LAMBDA_NAME(obj) = name ? GC_strdup(name) : NULL;
     LISP_LAMBDA_DOCSTRING(obj) = NULL;
     return obj;
@@ -382,6 +402,7 @@ LispObject *lisp_make_lambda_ext(LispObject *params, LispObject *required_params
     LISP_LAMBDA_OPTIONAL_COUNT(obj) = optional_count;
     LISP_LAMBDA_BODY(obj) = body;
     LISP_LAMBDA_CLOSURE(obj) = closure;
+    LISP_LAMBDA_PACKAGE(obj) = NULL;
     LISP_LAMBDA_NAME(obj) = name ? GC_strdup(name) : NULL;
     LISP_LAMBDA_DOCSTRING(obj) = NULL;
     return obj;
@@ -395,6 +416,7 @@ LispObject *lisp_make_macro(LispObject *params, LispObject *body, Environment *c
     LISP_MACRO_PARAMS(obj) = params;
     LISP_MACRO_BODY(obj) = body;
     LISP_MACRO_CLOSURE(obj) = closure;
+    LISP_MACRO_PACKAGE(obj) = NULL;
     LISP_MACRO_NAME(obj) = name ? GC_strdup(name) : NULL;
     LISP_MACRO_DOCSTRING(obj) = NULL;
     return obj;
@@ -631,7 +653,8 @@ static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map
             return copy;
         }
         if (sym->namespace != NULL)
-            return lisp_intern_qualified(dst, sym->namespace, sym->name);
+            return lisp_intern_qualified_ex(dst, sym->namespace, sym->name,
+                                            sym->namespace_private);
         return lisp_intern(dst, sym->name);
     }
     case LISP_KEYWORD:
@@ -1074,18 +1097,20 @@ void lisp_define_module(Lisp *L, const char *module, const LispExport *exports)
 {
     if (!L || !L->env || !module || !module[0] || !exports)
         return;
-    Symbol *pkg = LISP_SYM_VAL(lisp_intern(L, module));
+    Package *pkg = lisp_package_ensure_named(L, module);
+    pkg->sealed = 1;
+    pkg->host_module = 1;
+    pkg->exports_all = 1;
     for (const LispExport *e = exports; e->name != NULL; e++) {
         if (!e->func || !e->name[0])
             continue;
-        LispObject *sym = lisp_intern_qualified(L, module, e->name);
+        LispObject *sym = lisp_intern(L, e->name);
         size_t len = strlen(module) + 1 + strlen(e->name) + 1;
         char *full = GC_malloc(len);
         snprintf(full, len, "%s:%s", module, e->name);
         LispObject *fn = lisp_make_builtin(e->func, full);
-        if (e->doc)
-            LISP_SYM_VAL(sym)->docstring = GC_strdup(e->doc);
-        env_define(L->env, LISP_SYM_VAL(sym), fn, pkg);
+        lisp_package_define(pkg, LISP_SYM_VAL(sym), fn, e->doc);
+        lisp_package_export(L, pkg, LISP_SYM_VAL(sym));
     }
 }
 
@@ -1100,7 +1125,6 @@ Lisp *lisp_new(void)
     Lisp *L = GC_malloc(sizeof(Lisp)); /* zeroed */
     L->symbol_table = lisp_make_hash_table();
     L->keyword_table = lisp_make_hash_table();
-    L->export_table = lisp_make_hash_table();
     L->handles = NIL;
     L->open_handles = NULL;
     L->dns = NULL;
@@ -1112,22 +1136,25 @@ Lisp *lisp_new(void)
 
     init_well_known_symbols(L);
 
-    /* Create environment with builtins and stdlib */
+    /* Create root environment with builtins and stdlib. The root env holds
+     * dynamic special variables; package bindings live in Package tables. */
     Environment *env = env_create(NULL);
+    env->L = L;
+    env->is_root = 1;
     L->env = env;
 
+    lisp_packages_init(L);
+    Package *core = lisp_core_package(L);
+    Package *user = lisp_user_package(L);
+    env->package = core;
+
     /* Set *package* to core for builtin and stdlib registration */
-    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern(L, "core"), pkg_core);
+    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern(L, "core"), NULL);
 
-    /* Initialize *features* to nil (empty list) */
-    env_define(env, LISP_SYM_VAL(sym_star_features_star), NIL, pkg_core);
-
-    /* Initialize *load-path* to nil (populated by the CLI at startup, or by
-     * embedders; require falls back to env-var search when nil). */
-    env_define(env, LISP_SYM_VAL(sym_star_load_path_star), NIL, pkg_core);
-
-    /* Initialize *load-pathname* to nil */
-    env_define(env, LISP_SYM_VAL(sym_star_load_pathname_star), NIL, pkg_core);
+    /* Initialize dynamic special variables (root env bindings, owner NULL) */
+    env_define(env, LISP_SYM_VAL(sym_star_features_star), NIL, NULL);
+    env_define(env, LISP_SYM_VAL(sym_star_load_path_star), NIL, NULL);
+    env_define(env, LISP_SYM_VAL(sym_star_load_pathname_star), NIL, NULL);
 
     register_builtins(L, env);
 
@@ -1137,8 +1164,12 @@ Lisp *lisp_new(void)
         return NULL;
     }
 
+    /* Seal core now that the host has finished populating it. */
+    core->sealed = 1;
+
     /* Switch to user package for user code */
-    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern(L, "user"), pkg_core);
+    (void)user;
+    lisp_set_current_package(L, LISP_SYM_VAL(lisp_intern(L, "user")));
 
     return L;
 }

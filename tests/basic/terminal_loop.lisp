@@ -131,7 +131,7 @@
  "a handler error is caught by the loop's condition-case and returned as its value")
 
 ;; ... and the session depth is restored.
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "raw depth is restored after a handler error")
 
 ;; ---------------------------------------------------------------------------
@@ -406,7 +406,7 @@
 (assert-true (error? idle-error)
  "an error from :on-idle is returned by the loop")
 
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "raw depth is restored after an :on-idle error")
 
 ;; ---------------------------------------------------------------------------

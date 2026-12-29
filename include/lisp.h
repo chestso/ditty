@@ -15,6 +15,8 @@
 typedef struct Lisp Lisp;
 typedef struct LispObject LispObject;
 typedef struct Environment Environment;
+typedef struct Package Package;
+typedef struct Binding Binding;
 typedef struct CallStackFrame CallStackFrame;
 typedef struct EvalFrame EvalFrame;
 typedef struct Symbol Symbol;
@@ -30,14 +32,16 @@ struct Symbol
 {
     char *name;
     char *namespace; /* NULL for unqualified symbols */
-    char *docstring; /* Documentation string (CommonMark format) */
+    char *docstring; /* Special-form documentation (CommonMark format) */
     /* Macro-hygiene alias: an uninterned symbol created by backquote renaming
      * inside a macro expansion. `base` is the symbol written in the template
-     * (which may itself be an alias) and `scope` is the environment where
-     * that template was written. Both NULL for ordinary symbols. */
+     * (which may itself be an alias), `scope` is the lexical environment where
+     * that template was written and `package` is its code package. */
     LispObject *base;
     Environment *scope;
-    int uninterned; /* gensym or alias: never in the intern table */
+    Package *package;
+    int uninterned;        /* gensym or alias: never in the intern table */
+    int namespace_private; /* pkg::name (private access) */
 };
 
 /* Call stack frame structure */
@@ -47,6 +51,7 @@ struct CallStackFrame
     CallStackFrame *parent;
     uint64_t entry_time_ns; /* Entry timestamp for profiling */
     Environment *closure;   /* Definition environment (NULL for builtins) */
+    Package *package;       /* Code package (NULL for builtins) */
 };
 
 /* Profiling data structures */
@@ -99,19 +104,18 @@ typedef enum
 /* Built-in function pointer type */
 typedef LispObject *(*BuiltinFunc)(Lisp *L, LispObject *args, Environment *env);
 
-/* Host module export table (NULL-terminated). A module binds each export
- * under its qualified name `module:name`; the grant is the module's
- * registration with lisp_define_module(). */
+/* Host module export table (NULL-terminated). A module is a sealed package
+ * named `module`; each export is a binding there with its own docstring. */
 typedef struct LispExport
 {
-    const char *name; /* unqualified name: bound as module:name */
+    const char *name; /* unqualified export name */
     BuiltinFunc func;
     const char *doc; /* docstring; NULL = none */
 } LispExport;
 
-/* Bind every export of a host module under its qualified name. Until
- * package namespaces are implemented, `use-package` does not import these
- * names; scripts call them qualified (`mud:send`). */
+/* Register a sealed host-module package in L. Scripts call its exports as
+ * `module:name`, may `(use-package 'module)` for unqualified access, and
+ * `(require 'module)` succeeds only in interpreters where it was granted. */
 void lisp_define_module(Lisp *L, const char *module, const LispExport *exports);
 
 /* Per-interpreter name-resolution cache, created on first use. */
@@ -149,6 +153,7 @@ typedef struct LambdaInfo
     int optional_count;            /* Number of optional params */
     LispObject *body;              /* Body expressions */
     Environment *closure;          /* Lexical environment */
+    Package *package;              /* Package where the lambda was written */
     char *name;                    /* Optional function name for debugging */
     char *docstring;               /* Documentation string (CommonMark format) */
 } LambdaInfo;
@@ -158,8 +163,9 @@ typedef struct MacroInfo
     LispObject *params;
     LispObject *body;
     Environment *closure;
-    char *name;      /* Optional macro name for debugging */
-    char *docstring; /* Documentation string (CommonMark format) */
+    Package *package; /* Package where the macro was written */
+    char *name;       /* Optional macro name for debugging */
+    char *docstring;  /* Documentation string (CommonMark format) */
 } MacroInfo;
 
 typedef struct ErrorInfo
@@ -292,7 +298,8 @@ struct Binding
 {
     Symbol *symbol; /* Interned symbol (pointer comparison for lookup) */
     LispObject *value;
-    Symbol *package;      /* Owning package symbol (NULL for local scopes) */
+    char *docstring;      /* Per-binding documentation (CommonMark format) */
+    Package *owner;       /* Owning package; NULL for lexical/special bindings */
     struct Binding *next; /* Next binding in same hash bucket */
 };
 
@@ -303,6 +310,24 @@ struct Environment
     size_t bucket_count;
     size_t binding_count;
     Environment *parent;
+    struct Lisp *L;   /* Owning interpreter (set on every environment) */
+    Package *package; /* Fixed code package for this frame; NULL = root/dynamic */
+    int is_root;      /* Top-level env: bindings here are special variables */
+};
+
+/* A package namespace. Owns its bindings, export list and used packages.
+ * The core package and host modules are sealed: Lisp code cannot define or
+ * set! their bindings. */
+struct Package
+{
+    Symbol *name;          /* Interned unqualified package name symbol */
+    Environment *bindings; /* Binding table (parent NULL, owner = this) */
+    LispObject *exports;   /* List of exported unqualified Symbols (NIL = none) */
+    LispObject *uses;      /* List of used package name Symbols, newest first */
+    int exports_all;       /* core and host modules export everything */
+    int sealed;            /* cannot be modified by scripts */
+    int host_module;       /* registered by lisp_define_module() */
+    Package *next;         /* Interpreter package registry link */
 };
 
 /* Iterate all bindings in an environment frame */
@@ -318,7 +343,7 @@ struct Lisp
     Environment *env;          /* Root/global environment */
     LispObject *symbol_table;  /* Interned symbols (per interpreter) */
     LispObject *keyword_table; /* Interned keywords (per interpreter) */
-    LispObject *export_table;  /* Package export registry */
+    Package *packages;         /* Registered packages */
     EvalFrame *eval_frame;     /* Innermost live eval frame */
     CallStackFrame *call_stack;
     CallStackFrame *frame_free_list;
@@ -482,8 +507,9 @@ LispObject *lisp_make_regex(pcre2_code *code);
 /* Symbol interning */
 LispObject *lisp_intern(Lisp *L, const char *name);
 /* Intern a package-qualified symbol (namespace=name). The intern table key is
- * "namespace:name". Returns the existing qualified symbol if already interned,
- * otherwise creates one with sym->namespace set. */
+ * "namespace:name" (or "namespace::name" when `is_private`). */
+LispObject *lisp_intern_qualified_ex(Lisp *L, const char *namespace, const char *name,
+                                     int is_private);
 LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *name);
 void lisp_set_docstring(Lisp *L, const char *name, const char *docstring);
 
@@ -609,14 +635,37 @@ size_t lisp_list_length(LispObject *list);
 
 /* Environment functions */
 Environment *env_create(Environment *parent);
+/* Define a local (lexical) binding / public package binding. `package` NULL
+ * defines in ENV itself; a non-NULL package routes to that package (creating
+ * it if needed). Local Lisp bindings use env_define_local(). */
 void env_define(Environment *env, Symbol *sym, LispObject *value, Symbol *package);
+Binding *env_define_local(Environment *env, Symbol *sym, LispObject *value, const char *docstring);
 LispObject *env_lookup(Environment *env, Symbol *sym);
-/* Like env_lookup/env_set, but an alias symbol falls back through its
- * base/scope chain when no expansion-made binding exists. */
+/* Lexical-chain lookup/update, ignoring packages. */
+Binding *env_lookup_local(Environment *env, Symbol *sym);
+int env_set(Environment *env, Symbol *sym, LispObject *value);
+/* Package-aware resolution used by the evaluator and Lisp builtins. */
+Package *lisp_package_find(Lisp *L, const char *name);
+Package *lisp_package_find_symbol(Lisp *L, Symbol *name);
+Package *lisp_package_ensure(Lisp *L, Symbol *name);
+Package *lisp_package_ensure_named(Lisp *L, const char *name);
+Package *lisp_core_package(Lisp *L);
+Package *lisp_user_package(Lisp *L);
+Package *lisp_code_package(Lisp *L, Environment *env);
+Binding *lisp_package_lookup(Package *pkg, Symbol *sym);
+Binding *lisp_package_define(Package *pkg, Symbol *sym, LispObject *value, const char *docstring);
+int lisp_package_is_exported(Lisp *L, Package *pkg, Symbol *sym);
+void lisp_package_export(Lisp *L, Package *pkg, Symbol *sym);
+Binding *lisp_resolve_binding(Lisp *L, Environment *env, Symbol *sym);
+LispObject *lisp_resolve_value(Lisp *L, Environment *env, Symbol *sym);
+const char *lisp_resolve_documentation(Lisp *L, Environment *env, Symbol *sym);
+void lisp_packages_init(Lisp *L);
+void lisp_set_current_package(Lisp *L, Symbol *pkg_name);
+LispObject *lisp_symbol_object(Lisp *L, Symbol *sym);
+/* Compatibility wrappers. */
 LispObject *env_lookup_symbol(Environment *env, Symbol *sym);
 int env_set_symbol(Environment *env, Symbol *sym, LispObject *value);
 LispObject *env_lookup_in_package(Environment *env, Symbol *sym, Symbol *package);
-int env_set(Environment *env, Symbol *sym, LispObject *value);
 int env_set_in_package(Environment *env, Symbol *sym, Symbol *package, LispObject *value);
 void env_free(Environment *env);
 Symbol *env_current_package(Environment *env);
@@ -625,8 +674,10 @@ Symbol *env_current_package(Environment *env);
  * reachable. Frames snapshot it and restore it on a non-local exit. */
 void push_call_frame(Lisp *L, const char *function_name);
 /* Like push_call_frame, also recording the callable's definition environment
- * so backquote renaming inside a macro/helper uses its own scope. */
+ * and package so backquote renaming/hygiene uses its own scope. */
 void push_call_frame_closure(Lisp *L, const char *function_name, Environment *closure);
+void push_call_frame_context(Lisp *L, const char *function_name, Environment *closure,
+                             Package *package);
 void pop_call_frame(Lisp *L);
 LispObject *capture_call_stack(Lisp *L);
 

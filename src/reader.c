@@ -284,19 +284,27 @@ static LispObject *read_atom(Lisp *L, const char **input)
         /* Keyword: starts with : and has at least one character after */
         obj = lisp_make_keyword(L, token);
     } else {
-        /* Check for package-qualified symbol: pkg:name
+        /* Check for package-qualified symbol: pkg:name or pkg::name.
          * The reader is side-effect free wrt the environment: it merely
-         * records the namespace on the Symbol so the evaluator can resolve
-         * it later. This lets forward references work (the package need not
-         * exist at read time, only at eval time). */
+         * records the namespace/privacy on the Symbol so the evaluator can
+         * resolve it later. This lets forward references work (the package
+         * need not exist at read time, only at eval time). */
         char *colon = strchr(token, ':');
         if (colon && colon != token && colon[1] != '\0') {
             size_t pkg_len = colon - token;
             char *pkg_name = GC_malloc(pkg_len + 1);
             memcpy(pkg_name, token, pkg_len);
             pkg_name[pkg_len] = '\0';
+            int is_private = 0;
             char *sym_name = colon + 1;
-            obj = lisp_intern_qualified(L, pkg_name, sym_name);
+            if (*sym_name == ':') {
+                is_private = 1;
+                sym_name++;
+            }
+            if (*sym_name != '\0')
+                obj = lisp_intern_qualified_ex(L, pkg_name, sym_name, is_private);
+            else
+                obj = lisp_make_symbol(L, token);
         } else {
             obj = lisp_make_symbol(L, token);
         }

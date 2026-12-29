@@ -4,6 +4,8 @@
 ;; and then (require 'extra-lib) must succeed purely via the mutation.
 (in-package 'extra-lib)
 
+(export 'extra-lib-value)
+
 (define extra-lib-value 4242)
 
 (provide 'extra-lib)

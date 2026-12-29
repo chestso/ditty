@@ -64,8 +64,8 @@ so it can be loaded with `require`:
 - `terminal-env-capabilities`, `terminal-capabilities-from-replies`,
   `terminal-capabilities`, `terminal-query`
 
-Internal helpers are not exported and can only be accessed via the `terminal:`
-package prefix (for example, `terminal:terminal-last`).
+Internal helpers are not exported and can only be accessed via the private
+`terminal::` package syntax (for example, `terminal::terminal-last`).
 
 ### Event shapes
 

@@ -264,7 +264,7 @@ children. Clauses are tried in order and the first match wins.
 | `stream-error`     | `error`            | Operation on a closed stream                       |
 | `reader-error`     | `error`            | Reader/parse syntax failure                        |
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
-| `package-error`    | `error`            | Unknown package                                    |
+| `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 
 `error` is the root of the hierarchy and the catch-all handler name. A

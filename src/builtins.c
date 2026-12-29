@@ -4,8 +4,8 @@
 #include <pcre2.h>
 
 /* Assign docstrings to special form symbols from the generated doc table.
- * Uses the same lookup_builtin_doc() as REGISTER, but applies it to
- * pre-interned special form symbols which are not registered as builtins. */
+ * Special forms are syntax, not package bindings, so their docs stay on the
+ * pre-interned symbols. */
 #define SET_SF_DOC(c_name, lisp_name, ...)                \
     do {                                                  \
         const char *_d = lookup_builtin_doc(lisp_name);   \
@@ -128,18 +128,6 @@ static int is_callable(LispObject *value)
 }
 
 /*
- * Check if a symbol name is a special form.
- */
-static int is_special_form(const char *name)
-{
-    for (int i = 0; lisp_special_forms[i]; i++) {
-        if (strcmp(name, lisp_special_forms[i]) == 0)
-            return 1;
-    }
-    return 0;
-}
-
-/*
  * Case-insensitive prefix match.
  */
 static int prefix_match(const char *str, const char *prefix)
@@ -153,160 +141,146 @@ static int prefix_match(const char *str, const char *prefix)
     return 1;
 }
 
+typedef struct CompletionState
+{
+    char **results;
+    char **seen;
+    int count;
+    int seen_count;
+    int capacity;
+    const char *prefix;
+    LispCompleteContext ctx;
+} CompletionState;
+
+static int completion_add(CompletionState *st, const char *name, int callable)
+{
+    if (name == NULL || !prefix_match(name, st->prefix))
+        return 0;
+    for (int i = 0; i < st->seen_count; i++) {
+        if (strcmp(st->seen[i], name) == 0)
+            return 0;
+    }
+    if (st->ctx == LISP_COMPLETE_CALLABLE && !callable)
+        return 0;
+    if (st->ctx == LISP_COMPLETE_VARIABLE && callable)
+        return 0;
+
+    if (st->count >= st->capacity - 1) {
+        int new_capacity = st->capacity * 2;
+        char **new_results = realloc(st->results, new_capacity * sizeof(char *));
+        if (!new_results)
+            return -1;
+        st->results = new_results;
+        char **new_seen = realloc(st->seen, new_capacity * sizeof(char *));
+        if (!new_seen)
+            return -1;
+        st->seen = new_seen;
+        st->capacity = new_capacity;
+    }
+    st->results[st->count] = strdup(name);
+    if (!st->results[st->count])
+        return -1;
+    st->seen[st->seen_count++] = st->results[st->count];
+    st->count++;
+    return 0;
+}
+
+static int completion_add_bindings(CompletionState *st, Environment *table, Package *export_filter,
+                                   Lisp *L)
+{
+    if (table == NULL)
+        return 0;
+    ENV_FOR_EACH_BINDING(table, b)
+    {
+        if (b->symbol->base != NULL || b->symbol->uninterned)
+            continue;
+        if (export_filter != NULL &&
+            !lisp_package_is_exported(L, export_filter, b->symbol))
+            continue;
+        if (completion_add(st, b->symbol->name, is_callable(b->value)) != 0)
+            return -1;
+    }
+    return 0;
+}
+
 /*
- * Get completion candidates from environment.
- *
- * Traverses env and all parent scopes, collecting symbol names that
- * match the given prefix. When ctx is LISP_COMPLETE_CALLABLE, only
- * callable symbols are included.
- *
- * Returns NULL-terminated array of strings. Caller must free with
- * lisp_free_completions().
+ * Get completion candidates from the current lexical and package scope.
  */
 char **lisp_get_completions(Environment *env, const char *prefix, LispCompleteContext ctx)
 {
     if (!env || !prefix)
         return NULL;
 
-    /* First pass: count matches */
-    int count = 0;
-    int capacity = 64;
-    char **results = malloc(capacity * sizeof(char *));
-    if (!results)
-        return NULL;
-
-    /* Track seen names to avoid duplicates (shadowed bindings) */
-    char **seen = malloc(capacity * sizeof(char *));
-    int seen_count = 0;
-    if (!seen) {
-        free(results);
+    CompletionState st;
+    memset(&st, 0, sizeof(st));
+    st.capacity = 64;
+    st.prefix = prefix;
+    st.ctx = ctx;
+    st.results = malloc(st.capacity * sizeof(char *));
+    st.seen = malloc(st.capacity * sizeof(char *));
+    if (!st.results || !st.seen) {
+        free(st.results);
+        free(st.seen);
         return NULL;
     }
 
-    /* Traverse environment chain */
+    Lisp *L = env->L;
+    /* Local variables (including root dynamic specials). */
     for (Environment *e = env; e != NULL; e = e->parent) {
-        ENV_FOR_EACH_BINDING(e, b)
-        {
-            const char *bname = b->symbol->name;
-
-            /* Check prefix match */
-            if (!prefix_match(bname, prefix))
-                continue;
-
-            /* Check if already seen (shadowed) */
-            int already_seen = 0;
-            for (int i = 0; i < seen_count; i++) {
-                if (strcmp(seen[i], bname) == 0) {
-                    already_seen = 1;
-                    break;
-                }
-            }
-            if (already_seen)
-                continue;
-
-            /* Check callable filter */
-            if (ctx == LISP_COMPLETE_CALLABLE) {
-                if (!is_callable(b->value) && !is_special_form(bname))
+        for (size_t i = 0; i < e->bucket_count; i++) {
+            for (Binding *b = e->buckets[i]; b != NULL; b = b->next) {
+                if (b->symbol->base != NULL || b->symbol->uninterned)
                     continue;
+                if (completion_add(&st, b->symbol->name, is_callable(b->value)) != 0)
+                    goto fail;
             }
-
-            /* Check variable filter (exclude callables) */
-            if (ctx == LISP_COMPLETE_VARIABLE) {
-                if (is_callable(b->value))
-                    continue;
-            }
-
-            /* Add to results */
-            if (count >= capacity - 1) {
-                int new_capacity = capacity * 2;
-                char **new_results = realloc(results, new_capacity * sizeof(char *));
-                if (!new_results) {
-                    for (int i = 0; i < count; i++)
-                        free(results[i]);
-                    free(results);
-                    free(seen);
-                    return NULL;
-                }
-                results = new_results;
-
-                char **new_seen = realloc(seen, new_capacity * sizeof(char *));
-                if (!new_seen) {
-                    for (int i = 0; i < count; i++)
-                        free(results[i]);
-                    free(results);
-                    return NULL;
-                }
-                seen = new_seen;
-                capacity = new_capacity;
-            }
-
-            results[count] = strdup(bname);
-            seen[seen_count++] = results[count]; /* Point to same string */
-            count++;
         }
     }
 
-    /* Add special forms (they're not in the environment, handled by eval) */
-    /* Skip for variable context - special forms are not variables */
-    if (ctx != LISP_COMPLETE_VARIABLE) {
-        for (int i = 0; lisp_special_forms[i]; i++) {
-            /* Check prefix match */
-            if (!prefix_match(lisp_special_forms[i], prefix))
-                continue;
-
-            /* Check if already seen (some may be bound as macros too) */
-            int already_seen = 0;
-            for (int j = 0; j < seen_count; j++) {
-                if (strcmp(seen[j], lisp_special_forms[i]) == 0) {
-                    already_seen = 1;
-                    break;
-                }
+    if (L != NULL) {
+        Package *pkg = lisp_code_package(L, env);
+        if (pkg != NULL) {
+            if (completion_add_bindings(&st, pkg->bindings, NULL, L) != 0)
+                goto fail;
+            for (LispObject *u = pkg->uses; u != NIL && u != NULL && LISP_TYPE(u) == LISP_CONS;
+                 u = lisp_cdr(u)) {
+                LispObject *name_obj = lisp_car(u);
+                if (name_obj == NULL || LISP_TYPE(name_obj) != LISP_SYMBOL)
+                    continue;
+                Package *used = lisp_package_find_symbol(L, LISP_SYM_VAL(name_obj));
+                if (used == NULL || used == pkg)
+                    continue;
+                if (completion_add_bindings(&st, used->bindings, used, L) != 0)
+                    goto fail;
             }
-            if (already_seen)
-                continue;
-
-            /* Add to results */
-            if (count >= capacity - 1) {
-                int new_capacity = capacity * 2;
-                char **new_results = realloc(results, new_capacity * sizeof(char *));
-                if (!new_results) {
-                    for (int j = 0; j < count; j++)
-                        free(results[j]);
-                    free(results);
-                    free(seen);
-                    return NULL;
-                }
-                results = new_results;
-
-                char **new_seen = realloc(seen, new_capacity * sizeof(char *));
-                if (!new_seen) {
-                    for (int j = 0; j < count; j++)
-                        free(results[j]);
-                    free(results);
-                    return NULL;
-                }
-                seen = new_seen;
-                capacity = new_capacity;
-            }
-
-            results[count] = strdup(lisp_special_forms[i]);
-            seen[seen_count++] = results[count];
-            count++;
+        }
+        Package *core = lisp_core_package(L);
+        if (core != NULL && core != pkg) {
+            if (completion_add_bindings(&st, core->bindings, NULL, L) != 0)
+                goto fail;
         }
     }
 
-    /* Null-terminate */
-    results[count] = NULL;
+    /* Special forms (syntax keywords, not bindings). */
+    for (int i = 0; lisp_special_forms[i]; i++) {
+        if (completion_add(&st, lisp_special_forms[i], 1) != 0)
+            goto fail;
+    }
 
-    free(seen);
-
-    /* Return NULL if no matches */
-    if (count == 0) {
-        free(results);
+    st.results[st.count] = NULL;
+    free(st.seen);
+    if (st.count == 0) {
+        free(st.results);
         return NULL;
     }
+    return st.results;
 
-    return results;
+fail:
+    for (int i = 0; i < st.count; i++)
+        free(st.results[i]);
+    free(st.results);
+    free(st.seen);
+    return NULL;
 }
 
 /*

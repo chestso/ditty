@@ -215,25 +215,25 @@
  "a DECRQM reply event is accepted")
 
 ;; The probe asks for it, ahead of the DA1 sentinel.
-(assert-true (string-contains? terminal:*terminal-probe* "\033[?2026$p")
+(assert-true (string-contains? terminal::*terminal-probe* "\033[?2026$p")
  "the probe sends the synchronized-output DECRQM")
 (assert-true
- (< (string-index terminal:*terminal-probe* "\033[?2026$p")
-  (string-index terminal:*terminal-probe* "\033[c"))
+ (< (string-index terminal::*terminal-probe* "\033[?2026$p")
+  (string-index terminal::*terminal-probe* "\033[c"))
  "the DECRQM query comes before the DA1 sentinel")
 
 ;; `terminal-query` appends the DA1 sentinel itself, so what
 ;; `terminal-capabilities` hands it must not already end in one: a second DA1
 ;; makes the terminal send a second reply that nobody reads.
 (assert-false
- (string-contains? terminal:*terminal-probe-queries* "\033[c")
+ (string-contains? terminal::*terminal-probe-queries* "\033[c")
  "the probe queries carry no DA1 sentinel")
 
-(assert-equal (concat terminal:*terminal-probe-queries* "\033[c")
- terminal:*terminal-probe*
+(assert-equal (concat terminal::*terminal-probe-queries* "\033[c")
+ terminal::*terminal-probe*
  "the event-loop probe is the queries plus one DA1 sentinel")
-(assert-equal (- (length terminal:*terminal-probe*) 3)
- (string-index terminal:*terminal-probe* "\033[c")
+(assert-equal (- (length terminal::*terminal-probe*) 3)
+ (string-index terminal::*terminal-probe* "\033[c")
  "the event-loop probe has its only DA1 sentinel at the end")
 
 ;; Every capability alist contains all eight keys.

@@ -46,14 +46,15 @@
             lisp_mark_cons_chain(result);                \
     } while (0)
 
-/* Helper macro to register a builtin and set its symbol's docstring */
-#define REGISTER(name, func)                                                         \
-    do {                                                                             \
-        LispObject *sym = lisp_intern(L, name);                                      \
-        const char *_doc = lookup_builtin_doc(name);                                 \
-        if (_doc != NULL)                                                            \
-            LISP_SYM_VAL(sym)->docstring = (char *)_doc;                             \
-        env_define(env, LISP_SYM_VAL(sym), lisp_make_builtin(func, name), pkg_core); \
+/* Helper macro to register a builtin in the core package (docstring on the
+ * binding, not on the shared symbol). */
+#define REGISTER(name, func)                                         \
+    do {                                                             \
+        (void)(env);                                                 \
+        LispObject *sym = lisp_intern(L, name);                      \
+        const char *_doc = lookup_builtin_doc(name);                 \
+        lisp_package_define(lisp_core_package(L), LISP_SYM_VAL(sym), \
+                            lisp_make_builtin(func, name), _doc);    \
     } while (0)
 
 /* Helper function to get numeric value */

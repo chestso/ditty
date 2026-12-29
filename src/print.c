@@ -118,7 +118,7 @@ static void print_object(LispObject *obj, char **buffer, size_t *size, size_t *p
     case LISP_SYMBOL:
         if (LISP_SYM_VAL(obj)->namespace != NULL) {
             append_str(buffer, size, pos, LISP_SYM_VAL(obj)->namespace);
-            append_char(buffer, size, pos, ':');
+            append_str(buffer, size, pos, LISP_SYM_VAL(obj)->namespace_private ? "::" : ":");
         }
         append_str(buffer, size, pos, LISP_SYM_VAL(obj)->name);
         break;
@@ -376,7 +376,8 @@ static void princ_object(LispObject *obj)
 
     case LISP_SYMBOL:
         if (LISP_SYM_VAL(obj)->namespace != NULL) {
-            printf("%s:", LISP_SYM_VAL(obj)->namespace);
+            printf("%s%s", LISP_SYM_VAL(obj)->namespace,
+                   LISP_SYM_VAL(obj)->namespace_private ? "::" : ":");
         }
         printf("%s", LISP_SYM_VAL(obj)->name);
         break;

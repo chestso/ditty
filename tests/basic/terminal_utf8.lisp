@@ -16,7 +16,7 @@
         (out nil))
     (let loop ()
       (let ((cp
-             (terminal:terminal-decoder-next dec
+             (terminal::terminal-decoder-next dec
               (lambda ()
                 (if (null? remaining)
                   nil

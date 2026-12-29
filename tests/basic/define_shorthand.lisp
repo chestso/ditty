@@ -86,6 +86,10 @@
 ;; ===========================================
 (in-package 'shorthand-test-pkg)
 
+(use-package 'user)
+
+(export 'pkg-fn)
+
 (define (pkg-fn x) (* x 10))
 
 (assert-equal 30 (pkg-fn 3) "shorthand works inside a custom package")
@@ -127,6 +131,8 @@
 
 ;; defmacro shorthand inside a non-user/core package
 (in-package 'macro-test-pkg)
+
+(use-package 'user)
 
 (defmacro (double-it x) `(* 2 ,x))
 

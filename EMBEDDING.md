@@ -26,7 +26,7 @@ int main(void) {
 ```
 
 Each `Lisp *` is an independent interpreter: it owns its root environment,
-symbol and keyword tables, package exports, eval frames, call stack,
+symbol and keyword tables, package registry, eval frames, call stack,
 profiling and random state, and open handles. Memory is managed by Boehm GC;
 call `lisp_free(L)` when done to close its open handles. To stop a running
 evaluation, call `lisp_interrupt(L)` (safe from a signal handler or another
@@ -102,7 +102,7 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_try(L, thunk, data, &out)`                  | Protected: run an arbitrary C thunk with a frame installed               |
 | `lisp_load_file(L, filename, env)`                | Raising: load and evaluate a file                                        |
 | `lisp_copy(dst, value)`                           | Copy plain data into `dst`; `NULL` for functions, macros and handles     |
-| `lisp_define_module(L, name, exports)`            | Grant a host module; binds each export as `name:export`                 |
+| `lisp_define_module(L, name, exports)`            | Grant a sealed host module package; exports are `name:export`            |
 | `lisp_register_dns(L)`                            | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)        |
 | `lisp_dns(L)`                                     | The interpreter's `DittyDns` cache (created on first use)               |
 | `lisp_register_net(L)`                            | Grant the `net` module (TCP/TLS connections)                            |
@@ -252,18 +252,29 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 
 | Function                                   | Description                          |
 | ------------------------------------------ | ------------------------------------ |
-| `env_create(parent)`                       | Create child environment frame       |
-| `env_define(env, sym, value, package)`     | Define variable in package           |
-| `env_lookup(env, sym)`                     | Look up variable                     |
-| `env_lookup_in_package(env, sym, package)` | Look up variable in specific package |
-| `env_set(env, sym, value)`                 | Update existing variable             |
-| `env_current_package(env)`                 | Get current package symbol           |
+| `env_create(parent)`                       | Create child environment frame                    |
+| `env_define(env, sym, value, package)`     | Define a package binding (NULL = local frame)     |
+| `env_define_local(env, sym, value, doc)`   | Define a lexical binding with a docstring         |
+| `env_lookup(env, sym)`                     | Look up a symbol using package resolution         |
+| `env_lookup_local(env, sym)`               | Look up only the lexical chain                    |
+| `env_lookup_in_package(env, sym, package)` | Look up a binding in a specific package           |
+| `env_set(env, sym, value)`                 | Update an existing lexical/special variable       |
+| `env_current_package(env)`                 | Get current package symbol                        |
+| `lisp_package_define(pkg, sym, val, doc)`  | Define a binding with per-binding documentation   |
+| `lisp_resolve_binding(L, env, sym)`        | Resolve local/package/used/core binding           |
+| `lisp_resolve_value(L, env, sym)`          | Same, returning the value                         |
+| `lisp_resolve_documentation(L, env, sym)`  | Same, returning binding documentation             |
+| `lisp_package_find(L, name)`               | Find a package by name                            |
 
 ## Host modules and grants
 
 Core itself reaches no files, environment variables, terminal or network. The
-host grants a module with `lisp_define_module()`; each export is bound under
-its qualified name (`module:name`) and is visible only in that interpreter.
+host grants a module with `lisp_define_module()`; it creates a sealed package
+whose exports are visible only in that interpreter. Scripts call them
+qualified (`module:name`), may `(use-package 'module)` for unqualified access,
+and `(require 'module)` succeeds only when the module was granted. Docstrings
+live on each binding, not on the symbol, so modules with the same export name
+keep distinct documentation.
 
 ```c
 static LispObject *builtin_mud_send(Lisp *L, LispObject *args, Environment *env)

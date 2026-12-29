@@ -269,6 +269,13 @@ NAME is spliced into the test name."
   (should-not (eq (ditty-test-face-at "(mypkg:foo)" 9)
                   'ditty-package-face)))
 
+(ert-deftest ditty-test-package-private-prefix ()
+  "The `pkg' prefix in `pkg::symbol' should get ditty-package-face."
+  (should (eq (ditty-test-face-at "(mypkg::foo)" 2)
+              'ditty-package-face))
+  (should-not (eq (ditty-test-face-at "(mypkg::foo)" 10)
+                  'ditty-package-face)))
+
 ;; ============================================================================
 ;; Font-lock: builtins (one test per category, representative sample)
 ;; ============================================================================
