@@ -44,7 +44,7 @@
 /* The one clock (clock.h): the handshake budget's t0 stamps and the
  * remaining-budget arithmetic. After the platform headers — clock.h
  * pulls <windows.h> on Windows, and winsock2.h must come first. */
-#include "http_clock.h"
+#include "ditty_clock.h"
 
 /* Full definition lives in transport.c — this file needs field access,
  * so pull it in via the shared connection layout. */
@@ -71,7 +71,7 @@ const HttpTlsBackend *http_tls_backend(void)
 /* ---------------------------------------------------------------- */
 
 /* The handshake's remaining budget, measured from `t0` (a
- * http_monotonic_seconds() stamp the backend takes before its first TLS call):
+ * ditty_monotonic_seconds() stamp the backend takes before its first TLS call):
  * the ms left, 0 when there is NO budget (budget_ms <= 0, the
  * `handshake_timeout = off` spelling — the wait is then the OS
  * default), or -1 when the budget is spent and the backend must fail.
@@ -84,7 +84,7 @@ int http_handshake_left(double t0, int budget_ms)
 {
     if (budget_ms <= 0)
         return 0;
-    double left = (double)budget_ms - (http_monotonic_seconds() - t0) * 1000.0;
+    double left = (double)budget_ms - (ditty_monotonic_seconds() - t0) * 1000.0;
     if (left <= 0)
         return -1;
     int ms = (int)left;
@@ -329,7 +329,7 @@ HttpStatus http_connection_step(HttpConnection *conn)
         conn->addr_len = 0;
         if (conn->tls) {
             conn->phase = HTTP_CONN_HANDSHAKE;
-            conn->hs_t0 = http_monotonic_seconds();
+            conn->hs_t0 = ditty_monotonic_seconds();
             conn->hs_want_write = 0;
             return conn_handshake_step(conn);
         }
@@ -525,7 +525,7 @@ HttpConnection *http_pool_acquire(HttpPool *pool, const char *host, int port,
         info->detail[0] = '\0';
     }
     if (pool && host && pool->keepalive) {
-        double now = http_monotonic_seconds();
+        double now = ditty_monotonic_seconds();
         for (int i = 0; i < HTTP_POOL_SLOTS; i++) {
             HttpConnection *c = pool->slots[i].conn;
             if (!c || !pool_key_matches(c, host, port, mode, policy))
@@ -586,7 +586,7 @@ void http_pool_release(HttpPool *pool, HttpConnection *conn)
          * 0) until its next request flips it to SENDING. */
         conn->phase = HTTP_CONN_IDLE;
         pool->slots[target].conn = conn;
-        pool->slots[target].idle_at = http_monotonic_seconds();
+        pool->slots[target].idle_at = ditty_monotonic_seconds();
         return;
     }
     http_connection_recycle(pool, conn);
@@ -960,7 +960,7 @@ int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms)
      * retry: select(2) leaves both in an unspecified state when a
      * signal interrupts it, so reusing them could drop a descriptor or
      * shorten the budget. */
-    double end = http_monotonic_seconds() + (double)timeout_ms / 1000.0;
+    double end = ditty_monotonic_seconds() + (double)timeout_ms / 1000.0;
     for (;;) {
         fd_set r, w;
         FD_ZERO(&r);
@@ -981,7 +981,7 @@ int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms)
         }
         if (!any)
             return -1;
-        int left = http_until_ms(end);
+        int left = ditty_until_ms(end);
         struct timeval tv;
         tv.tv_sec = left / 1000;
         tv.tv_usec = (left % 1000) * 1000;
@@ -992,7 +992,7 @@ int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms)
             return 1;
         if (errno != EINTR)
             return -1;
-        if (http_until_ms(end) == 0)
+        if (ditty_until_ms(end) == 0)
             return 1; /* the budget ran out while the signal landed */
     }
 #endif

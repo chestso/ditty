@@ -21,7 +21,7 @@ EXTRA_DIST = \
     http_addr_cache.h \
     http_addr_policy.h \
     http_sigpipe.h \
-    http_clock.h
+    ditty_clock.h
 
 .PHONY: ditty_version_force
 ditty_version.h: ditty_version_force
@@ -126,7 +126,7 @@ libditty_a_SOURCES = \
     http_buf.c \
     http_transport.c \
     http_socket.c \
-    http_clock.c \
+    ditty_clock.c \
     http_inflate.c \
     http_idna.c \
     http_url.c \
