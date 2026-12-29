@@ -26,6 +26,7 @@ static LispObject *read_backquote(Lisp *L, const char **input);
 static LispObject *read_unquote(Lisp *L, const char **input);
 static LispObject *read_unquote_splicing(Lisp *L, const char **input);
 static LispObject *read_vector(Lisp *L, const char **input);
+static LispObject *read_bytevector(Lisp *L, const char **input);
 static LispObject *read_character(const char **input);
 
 static void skip_whitespace(const char **input)
@@ -427,6 +428,49 @@ static LispObject *read_vector(Lisp *L, const char **input)
     return vec;
 }
 
+static LispObject *read_bytevector(Lisp *L, const char **input)
+{
+    /* Caller matched "#u8(" */
+    (*input) += 4;
+    skip_whitespace(input);
+
+    size_t capacity = 16;
+    size_t count = 0;
+    unsigned char *bytes = GC_malloc_atomic(capacity);
+
+    while (**input && **input != ')') {
+        LispObject *elem = lisp_read(L, input);
+        if (elem == NULL)
+            return reader_unclosed("Unclosed bytevector");
+        if (LISP_TYPE(elem) == LISP_ERROR)
+            return elem;
+        if (LISP_TYPE(elem) != LISP_INTEGER)
+            return reader_error("Bytevector element must be an integer");
+        long long value = LISP_INT_VAL(elem);
+        if (value < 0 || value > 255)
+            return reader_error("Bytevector element must be between 0 and 255");
+
+        if (count >= capacity) {
+            size_t new_capacity = capacity * 2;
+            unsigned char *grown = GC_malloc_atomic(new_capacity);
+            memcpy(grown, bytes, count);
+            bytes = grown;
+            capacity = new_capacity;
+        }
+        bytes[count++] = (unsigned char)value;
+        skip_whitespace(input);
+    }
+
+    if (**input != ')')
+        return reader_unclosed("Unclosed bytevector");
+    (*input)++;
+
+    LispObject *bv = lisp_make_bytevector(count);
+    if (count > 0)
+        memcpy(LISP_BYTEVECTOR_DATA(bv), bytes, count);
+    return bv;
+}
+
 static LispObject *read_character(const char **input)
 {
     (*input) += 2; /* Skip #\ */
@@ -676,6 +720,8 @@ LispObject *lisp_read(Lisp *L, const char **input)
             return NIL;
         } else if (*p == '(') {
             return read_vector(L, input);
+        } else if ((p[0] == 'u' || p[0] == 'U') && p[1] == '8' && p[2] == '(') {
+            return read_bytevector(L, input);
         } else if (*p == '\\') {
             return read_character(input);
         } else if (*p == 'x' || *p == 'X') {

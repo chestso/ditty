@@ -41,6 +41,7 @@ ditty_version_force:
 
 DOC_FILES = \
     $(top_srcdir)/docstrings/arithmetic.md \
+    $(top_srcdir)/docstrings/bytevectors.md \
     $(top_srcdir)/docstrings/characters.md \
     $(top_srcdir)/docstrings/comparison.md \
     $(top_srcdir)/docstrings/errors.md \
@@ -80,6 +81,7 @@ libditty_a_SOURCES = \
     builtins_characters.c \
     builtins_lists.c \
     builtins_vectors.c \
+    builtins_bytevectors.c \
     builtins_hash_tables.c \
     builtins_regex.c \
     builtins_file_io.c \

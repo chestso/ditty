@@ -94,6 +94,34 @@ static void test_read_incomplete_vector(void)
                 "unclosed vector should be unclosed-input error type");
 }
 
+/* Test: lisp_read on "#u8(1 2" returns unclosed-input (unclosed bytevector) */
+static void test_read_incomplete_bytevector(void)
+{
+    const char *input = "#u8(1 2";
+    const char *ptr = input;
+    LispObject *result = lisp_read(g_L, &ptr);
+
+    ASSERT_TRUE(result != NULL, "read should return non-NULL for unclosed bytevector");
+    ASSERT_TRUE(LISP_TYPE(result) == LISP_ERROR, "unclosed bytevector should be an error");
+    ASSERT_TRUE(LISP_ERROR_TYPE(result) == sym_unclosed_input,
+                "unclosed bytevector should be unclosed-input error type");
+}
+
+/* Test: lisp_read parses complete bytevector literals */
+static void test_read_complete_bytevector(void)
+{
+    const char *input = "#u8(72 105 0 255)";
+    const char *ptr = input;
+    LispObject *result = lisp_read(g_L, &ptr);
+
+    ASSERT_TRUE(result != NULL, "complete bytevector should read");
+    ASSERT_TRUE(LISP_TYPE(result) == LISP_BYTEVECTOR, "form should be a bytevector");
+    ASSERT_TRUE(LISP_BYTEVECTOR_LEN(result) == 4, "bytevector should have 4 bytes");
+    ASSERT_TRUE(LISP_BYTEVECTOR_DATA(result)[0] == 72, "byte 0");
+    ASSERT_TRUE(LISP_BYTEVECTOR_DATA(result)[2] == 0, "byte 2 is NUL");
+    ASSERT_TRUE(LISP_BYTEVECTOR_DATA(result)[3] == 255, "byte 3 is 0xFF");
+}
+
 /* Test: lisp_read on a complete atom returns a symbol */
 static void test_read_complete_atom(void)
 {
@@ -267,6 +295,8 @@ int main(void)
     RUN_TEST(test_read_stops_at_first_complete_form);
     RUN_TEST(test_read_incomplete_string);
     RUN_TEST(test_read_incomplete_vector);
+    RUN_TEST(test_read_incomplete_bytevector);
+    RUN_TEST(test_read_complete_bytevector);
     RUN_TEST(test_read_complete_atom);
     RUN_TEST(test_read_nested_complete);
     RUN_TEST(test_read_nested_incomplete);

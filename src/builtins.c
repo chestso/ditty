@@ -81,6 +81,7 @@ void register_builtins(Lisp *L, Environment *env)
     register_characters_builtins(L, env);
     register_lists_builtins(L, env);
     register_vectors_builtins(L, env);
+    register_bytevectors_builtins(L, env);
     register_hash_tables_builtins(L, env);
     register_regex_builtins(L, env);
     register_file_io_builtins(L, env);

@@ -28,6 +28,21 @@
 (assert-equal "#()" (sexp-to-string #()) "empty vector")
 (assert-equal "#(1 2 3)" (sexp-to-string #(1 2 3)) "simple vector")
 ;; ============================================================
+;; Bytevector Formatting
+;; ============================================================
+(assert-equal "#u8()" (sexp-to-string #u8()) "empty bytevector")
+(assert-equal "#u8(1 2 255)" (sexp-to-string #u8(1 2 255))
+ "simple bytevector")
+(assert-equal "#u8(72 105 0 255)\n"
+ (format-source-string "#u8(72 105 0 255)\n")
+ "format-source-string keeps #u8 literal")
+(assert-equal "(define bv #u8(1 2 3))\n"
+ (format-source-string "(define  bv   #u8(1 2 3))\n")
+ "define with bytevector literal formatted with #u8")
+(let ((once (format-source-string "#u8(1 2 3)\n#(4 5)\n")))
+  (assert-equal once (format-source-string once)
+   "bytevector formatting is idempotent"))
+;; ============================================================
 ;; Quote/Quasiquote Shorthand
 ;; ============================================================
 ;; Quote shorthand

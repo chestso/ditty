@@ -316,6 +316,17 @@
        (make-token 'boolean #f line col))
       ((char=? ch #\() (reader-advance! state)
        (make-token 'vector-start nil line col))
+      ((or (char=? ch #\u) (char=? ch #\U))
+       (reader-advance! state)
+       (if (and (reader-peek state) (char=? (reader-peek state) #\8))
+         (progn (reader-advance! state)
+           (if (and (reader-peek state) (char=? (reader-peek state) #\())
+             (progn (reader-advance! state)
+               (make-token 'bytevector-start nil line col))
+             (error (format nil "Unknown # syntax: #u8 at line ~A" line))))
+         (error
+          (format nil "Unknown # syntax: #u~A at line ~A"
+           (reader-peek state) line))))
       ((char=? ch #\\)
        (let ((char-val (read-character-literal state)))
          (make-token 'char char-val line col)))
@@ -487,6 +498,7 @@
       ((eq? type 'unquote) (parse-quoted pstate 'unquote))
       ((eq? type 'unquote-splicing) (parse-quoted pstate 'unquote-splicing))
       ((eq? type 'vector-start) (parse-vector pstate))
+      ((eq? type 'bytevector-start) (parse-bytevector pstate))
       ((eq? type 'atom)
        (let ((line (token-line tok))
              (val (token-value tok)))
@@ -592,6 +604,25 @@
       (parser-advance! pstate))
     (make-annotated (list-to-vector (reverse elements)) nil open-line
      close-line)))
+
+(defun parse-bytevector (pstate)
+  "Parse #u8(elements...). Bytevector literals stay single-line."
+  (let ((open-line (token-line (parser-current pstate)))
+        (elements '())
+        (close-line -1))
+    (parser-advance! pstate) ; consume bytevector-start
+    (do ()
+      ((let ((tok (parser-current pstate)))
+         (or (eq? (token-type tok) 'rparen) (eq? (token-type tok) 'eof))))
+      (let ((tok (parser-current pstate)))
+        (cond
+          ((eq? (token-type tok) 'comment) (parser-advance! pstate))
+          (#t (set! elements (cons (parse-expression pstate) elements))))))
+    (when (eq? (token-type (parser-current pstate)) 'rparen)
+      (set! close-line (token-line (parser-current pstate)))
+      (parser-advance! pstate))
+    (let ((values (map (lambda (elem) (ann-value elem)) (reverse elements))))
+      (make-annotated (apply bytevector values) nil open-line close-line))))
 
 ;;; ----------------------------------------------------------------------------
 ;;; Top-Level Reader
@@ -762,6 +793,7 @@
     ((string? sexp) (string-to-source sexp))
     ((symbol? sexp) (symbol->string sexp))
     ((char? sexp) (format nil "~S" sexp))
+    ((bytevector? sexp) (bytevector-to-string sexp))
     ((vector? sexp) (vector-to-string sexp))
     ;; Quote/quasiquote shorthand - check before generic list handling
     ((quote-shorthand? sexp 'quote) (concat "'" (sexp-to-string (cadr sexp))))
@@ -781,6 +813,14 @@
     (do ((i 0 (+ i 1))) ((>= i len))
       (set! parts (cons (sexp-to-string (vector-ref vec i)) parts)))
     (concat "#(" (join (reverse parts) " ") ")")))
+
+(defun bytevector-to-string (bv)
+  "Convert bytevector to string like #u8(1 2 3)."
+  (let ((parts '())
+        (len (bytevector-length bv)))
+    (do ((i 0 (+ i 1))) ((>= i len))
+      (set! parts (cons (number->string (bytevector-u8-ref bv i)) parts)))
+    (concat "#u8(" (join (reverse parts) " ") ")")))
 
 (defun list-to-string (lst)
   "Convert list to string like (a b c). Comment-node children are skipped —

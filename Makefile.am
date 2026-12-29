@@ -36,6 +36,7 @@ EXTRA_DIST = \
     icons/ditty.ico \
     cli/ditty.rc \
     docstrings/arithmetic.md \
+    docstrings/bytevectors.md \
     docstrings/characters.md \
     docstrings/comparison.md \
     docstrings/errors.md \

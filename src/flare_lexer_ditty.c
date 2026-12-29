@@ -174,6 +174,10 @@ static int ditty_pull(FlareTokenSource *src, FlareToken *out)
             } else if (next == '(') {
                 end++;
                 type = HL_PUNCT_HASH;
+            } else if (next == 'u' && end + 2 < lex->buffer_len &&
+                       lex->buffer[end + 1] == '8' && lex->buffer[end + 2] == '(') {
+                end = start + 4; /* "#u8(" */
+                type = HL_PUNCT_HASH;
             } else if (next == 't') {
                 end = start + 2;
                 type = HL_LITERAL_BOOLEAN;
