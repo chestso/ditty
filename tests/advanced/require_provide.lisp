@@ -58,8 +58,8 @@
     (assert-equal 'test-req-lib (require 'test-req-lib)
      "require loads library and returns feature symbol")
     ;; Library binding should be accessible via package-qualified access
-    (assert-equal 42 test-req-lib:req-lib-val
-     "library binding accessible after require")
+    (assert-equal 42 test-req-lib::req-lib-val
+     "private library binding accessible with pkg::name after require")
     ;; provided? should now return true
     (assert-true (provided? 'test-req-lib)
      "provided? returns #t after require loads library"))
@@ -99,14 +99,14 @@
     (define main-file (open "test-main-lib.lisp" "w"))
     (write-line main-file "(require 'test-dep)")
     (write-line main-file "(in-package 'test-main-lib)")
-    (write-line main-file "(define main-val (+ test-dep:dep-val 1))")
+    (write-line main-file "(define main-val (+ test-dep::dep-val 1))")
     (write-line main-file "(provide 'test-main-lib)")
     (close main-file)
     ;; Require the main library — should transitively load dep
     (require 'test-main-lib)
     (assert-true (provided? 'test-dep) "transitive dependency loaded")
     (assert-true (provided? 'test-main-lib) "main library loaded")
-    (assert-equal 100 test-main-lib:main-val
+    (assert-equal 100 test-main-lib::main-val
      "transitive dependency values accessible"))
   (progn (delete-file "test-dep.lisp") (delete-file "test-main-lib.lisp")))
 
@@ -239,9 +239,13 @@
  "use-package brings exported function into current scope")
 (assert-equal "Goodbye, World" (farewell "World")
  "use-package brings all exported functions")
+(assert-error (eval 'export-test:internal-helper)
+ "pkg:name refuses a private function")
+(assert-equal "secret" (export-test::internal-helper)
+ "pkg::name reaches a private function")
 
 ;; ===========================================
-;; use-package with no explicit exports imports all bindings
+;; names are private unless exported
 ;; ===========================================
 (in-package 'no-export-pkg)
 
@@ -255,10 +259,14 @@
 
 (use-package 'no-export-pkg)
 
-(assert-equal 123 no-export-val
- "use-package imports all bindings when no exports defined")
-(assert-equal 10 (no-export-fn 5)
- "use-package imports all functions when no exports defined")
+(assert-nil (bound? 'no-export-val)
+ "use-package does not import unexported bindings")
+(assert-error (eval 'no-export-pkg:no-export-val)
+ "pkg:name refuses an unexported binding")
+(assert-equal 123 no-export-pkg::no-export-val
+ "pkg::name reaches an unexported binding")
+(assert-equal 10 (no-export-pkg::no-export-fn 5)
+ "pkg::name reaches an unexported function")
 
 ;; ===========================================
 ;; use-package errors on unknown package

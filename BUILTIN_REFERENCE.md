@@ -2756,7 +2756,7 @@ children. Clauses are tried in order and the first match wins.
 | `stream-error`     | `error`            | Operation on a closed stream                       |
 | `reader-error`     | `error`            | Reader/parse syntax failure                        |
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
-| `package-error`    | `error`            | Unknown package                                    |
+| `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
@@ -3979,7 +3979,9 @@ The name as a string, or nil if anonymous.
 
 ### `documentation`
 
-Get the documentation string stored on a symbol.
+Get the documentation string of a binding. The symbol is resolved with the same
+lookup as evaluation: local scope, the code's package, used packages, then
+`core`; `pkg:name`, `pkg::name`, and macro-hygiene aliases are followed.
 
 #### Parameters
 
@@ -3987,7 +3989,7 @@ Get the documentation string stored on a symbol.
 
 #### Returns
 
-String containing the documentation, or `nil` if the symbol has no docstring.
+String containing the documentation, or `nil` if the binding has no docstring.
 
 #### Examples
 
@@ -4001,9 +4003,9 @@ String containing the documentation, or `nil` if the symbol has no docstring.
 (documentation 'calculate-area)
 ; => "Calculate the area of a rectangle."
 
-; Unbound symbol with a docstring
-(set-documentation! 'future-var "Will be defined later.")
-(documentation 'future-var)  ; => "Will be defined later."
+; Qualified and private package bindings
+(documentation 'net:read)   ; => docs for the net module's read
+(documentation 'net::read)  ; => same binding via private qualified syntax
 
 ; Unbound symbol without a docstring
 (documentation 'nonexistent)  ; => nil
@@ -4016,8 +4018,9 @@ String containing the documentation, or `nil` if the symbol has no docstring.
 #### Notes
 
 - Similar to Emacs Lisp's `documentation` function
-- Docstrings are stored on interned symbols, not on bindings
-- Works with lambdas, macros, and built-in functions only when their docstring is set on the symbol
+- Docstrings are stored per binding, so packages can define the same name with
+  different documentation (`net:read` and `http:read` are distinct)
+- Special forms keep their documentation on the syntax name
 - Docstrings use CommonMark (Markdown) format
 
 #### Errors
@@ -4034,7 +4037,7 @@ Returns error if:
 
 ### `bound?`
 
-Check if a symbol is bound in the environment.
+Check if a symbol resolves to a binding.
 
 #### Parameters
 
@@ -4047,16 +4050,20 @@ Check if a symbol is bound in the environment.
 #### Examples
 
 ```lisp
-(bound? 'car)              ; => #t (built-in)
+(bound? 'car)              ; => #t (core fallback)
 (bound? 'nonexistent)      ; => #f
 (define my-var 42)
 (bound? 'my-var)           ; => #t
+(bound? 'net:read)         ; => #t when the net module is granted
+(bound? 'net::private)     ; => #t only for private qualified names
 ```
 
 #### Notes
 
 - Used by `defvar` macro to conditionally define variables
-- Checks current and parent environments
+- Follows the same package lookup as evaluation (`pkg:name` requires export,
+  `pkg::name` reaches private bindings) and macro-hygiene aliases
+- Checks local/parent scopes, the code's package, used packages and `core`
 
 #### See Also
 
@@ -4065,7 +4072,8 @@ Check if a symbol is bound in the environment.
 
 ### `set-documentation!`
 
-Set documentation string directly on a symbol. Since symbols are interned (globally shared), this sets the docstring globally. The symbol does not need to be bound.
+Set the documentation string of a binding. The symbol is resolved with the same
+lookup as evaluation; the binding must exist.
 
 #### Parameters
 
@@ -4084,24 +4092,26 @@ Set documentation string directly on a symbol. Since symbols are interned (globa
 (set-documentation! 'my-var "The answer to everything.")
 (documentation 'my-var)  ; => "The answer to everything."
 
-; Can also set docstring on unbound symbols
-(set-documentation! 'future-var "Will be defined later.")
-(documentation 'future-var)  ; => "Will be defined later."
+; Set a package binding's docstring
+(set-documentation! 'mylib:helper "Internal helper.")
 ```
 
 #### Notes
 
 - Used by `defvar` and `defconst` macros
 - Docstrings use CommonMark (Markdown) format
-- Docstrings are stored on symbols (like Emacs Lisp), not on bindings, so they are global per symbol name
-- The symbol does not need to be bound
+- Docstrings are stored per binding (not globally on the symbol), so two
+  packages may document the same name differently
+- Macro-hygiene aliases are followed
 
 #### Errors
 
-Returns error if:
+Signals an error if:
 
 - First argument is not a symbol
 - Second argument is not a string
+- The symbol is unbound (`unbound-variable`)
+- The resolved binding belongs to a sealed package (`package-error`)
 
 #### See Also
 
@@ -5636,11 +5646,26 @@ Report the compiled TLS backend.
 
 ## Packages
 
-Package (namespace) and library management.
+Package namespaces and library management.
+
+A package owns its bindings. Unqualified names resolve in this order: local
+variables, the package where the code was written (stored on each closure and
+macro), packages used with `use-package`, then `core`. Names are private
+unless exported: `pkg:name` reaches exported bindings and `pkg::name` reaches
+any binding in `pkg`. The `core` package and host modules are sealed — scripts
+cannot `define` or `set!` in them, even after `in-package`.
+
+`use-package` records a package in the current package's use list (it does not
+copy bindings) and signals `package-error` if an exported name conflicts with
+an own binding or another used package. Host modules are granted by the host;
+`require` succeeds for them only when granted and does not import them
+automatically.
 
 ### `in-package`
 
-Set the current package.
+Create or switch the current package. Definitions made at top level belong to
+this package. Switching to a sealed package (`core` or a host module) is
+allowed, but `define` and `set!` in it signal `package-error`.
 
 #### Parameters
 
@@ -5669,7 +5694,7 @@ Return the current package name as a symbol.
 
 ### `package-symbols`
 
-Return an alist of bindings in the named package.
+Return an alist of the named package's own bindings (private and exported).
 
 #### Parameters
 
@@ -5697,7 +5722,7 @@ Return a list of distinct package names as symbols.
 
 ### `package-save`
 
-Save package bindings to a file as valid Lisp source.
+Save a package's own bindings to a file as valid Lisp source.
 
 #### Parameters
 
@@ -5759,8 +5784,13 @@ The feature symbol.
 Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
-Otherwise, searches load paths for the library file, loads it (which should
-call `provide`), and verifies the feature was provided.
+Host modules granted by the host (for example `dns`, `net`, `http`) succeed
+here only when granted, without loading a file. Otherwise, searches load paths
+for the library file, loads it (which should call `provide`), and verifies the
+feature was provided.
+
+Granted modules are not imported automatically: call their exports with a
+qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 #### Load Path Search Order
 
@@ -5837,11 +5867,12 @@ Check if a feature has been provided (is in `*features*`).
 
 Mark symbols as exported from the current package.
 
-Exported symbols are the public API of a package. Non-exported symbols are
-internal and only accessible via `pkg:symbol` qualified access.
+Exported symbols are the public API of a package; reachable from other
+packages as `pkg:name` and imported by `use-package`. Non-exported names are
+private: they require `pkg::name` qualified access and are not imported.
 
-If `export` is never called for a package, `use-package` imports all bindings
-(default = all exported).
+Names are private unless exported. `export` signals `package-error` in a
+sealed package.
 
 #### Parameters
 
@@ -5888,13 +5919,12 @@ Returns `nil` when no `export` has been called for the package. In this case,
 
 ### `use-package`
 
-Import exported symbols from a package into the current package.
+Add a package to the current package's use list.
 
-After `use-package`, exported symbols from the source package are accessible
-unqualified in the current package. Non-exported symbols remain accessible
-only via `pkg:symbol` qualified syntax.
-
-If the source package has no explicit `export` list, all bindings are imported.
+After `use-package`, the source package's exported symbols resolve unqualified
+in the current package (after its own bindings and before `core`). Bindings
+are resolved live, not copied. Non-exported names remain accessible only via
+`pkg::name`.
 
 #### Parameters
 
@@ -5902,11 +5932,14 @@ If the source package has no explicit `export` list, all bindings are imported.
 
 #### Returns
 
-`#t` on success.
+`#t` on success. Using the same package twice is idempotent.
 
 #### Errors
 
-- If the named package does not exist (has no bindings).
+- `package-error` if the named package does not exist.
+- `package-error` if an exported name conflicts with an own binding or an
+  already-used package's export.
+- `package-error` in a sealed current package.
 
 #### Examples
 
@@ -5914,6 +5947,7 @@ If the source package has no explicit `export` list, all bindings are imported.
 (require 'mylib)
 (use-package 'mylib)
 (greet "World") ; now accessible unqualified
+(mylib::internal-helper) ; private names still need pkg::name
 ```
 
 ### `*features*`
@@ -8045,8 +8079,8 @@ so it can be loaded with `require`:
 - `terminal-env-capabilities`, `terminal-capabilities-from-replies`,
   `terminal-capabilities`, `terminal-query`
 
-Internal helpers are not exported and can only be accessed via the `terminal:`
-package prefix (for example, `terminal:terminal-last`).
+Internal helpers are not exported and can only be accessed via the private
+`terminal::` package syntax (for example, `terminal::terminal-last`).
 
 #### Event shapes
 

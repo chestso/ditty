@@ -46,6 +46,7 @@
     (define helper-path (concat script-dir "/app-helper.lisp"))
     (define f (open helper-path "w"))
     (write-line f "(in-package 'app-helper)")
+    (write-line f "(export 'app-helper-version 'app-helper-add)")
     (write-line f "(define app-helper-version \"1.0\")")
     (write-line f "(define app-helper-add (lambda (a b) (+ a b)))")
     (write-line f "(provide 'app-helper)")

@@ -91,7 +91,16 @@ FlareTokenType ditty_classify_atom(const char *text, size_t len, Lisp *L)
     LispObject *sym;
     if (colon && colon != buf && colon[1] != '\0') {
         *colon = '\0';
-        sym = lisp_intern_qualified(L, buf, colon + 1);
+        int is_private = 0;
+        char *name = colon + 1;
+        if (*name == ':') {
+            is_private = 1;
+            name++;
+        }
+        if (*name != '\0')
+            sym = lisp_intern_qualified_ex(L, buf, name, is_private);
+        else
+            sym = lisp_intern(L, buf);
     } else {
         sym = lisp_intern(L, buf);
     }
@@ -101,15 +110,10 @@ FlareTokenType ditty_classify_atom(const char *text, size_t len, Lisp *L)
     if (kind >= 0)
         return sf_kind_to_type(kind);
 
-    /* Environment lookup: builtin, function, macro, or variable. */
-    Symbol *symval = LISP_SYM_VAL(sym);
+    /* Environment lookup: builtin, function, macro, or variable, following
+     * the same package resolution as the evaluator. */
     Environment *env = lisp_env(L);
-    LispObject *val = env_lookup(env, symval);
-    if (val == NULL && symval->namespace != NULL) {
-        val = env_lookup_in_package(env,
-                                    LISP_SYM_VAL(lisp_intern(L, symval->name)),
-                                    LISP_SYM_VAL(lisp_intern(L, symval->namespace)));
-    }
+    LispObject *val = lisp_resolve_value(L, env, LISP_SYM_VAL(sym));
     if (val) {
         LispType t = LISP_TYPE(val);
         if (t == LISP_BUILTIN)

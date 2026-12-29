@@ -1,10 +1,25 @@
 # Packages
 
-Package (namespace) and library management.
+Package namespaces and library management.
+
+A package owns its bindings. Unqualified names resolve in this order: local
+variables, the package where the code was written (stored on each closure and
+macro), packages used with `use-package`, then `core`. Names are private
+unless exported: `pkg:name` reaches exported bindings and `pkg::name` reaches
+any binding in `pkg`. The `core` package and host modules are sealed — scripts
+cannot `define` or `set!` in them, even after `in-package`.
+
+`use-package` records a package in the current package's use list (it does not
+copy bindings) and signals `package-error` if an exported name conflicts with
+an own binding or another used package. Host modules are granted by the host;
+`require` succeeds for them only when granted and does not import them
+automatically.
 
 ## `in-package`
 
-Set the current package.
+Create or switch the current package. Definitions made at top level belong to
+this package. Switching to a sealed package (`core` or a host module) is
+allowed, but `define` and `set!` in it signal `package-error`.
 
 ### Parameters
 
@@ -33,7 +48,7 @@ Return the current package name as a symbol.
 
 ## `package-symbols`
 
-Return an alist of bindings in the named package.
+Return an alist of the named package's own bindings (private and exported).
 
 ### Parameters
 
@@ -61,7 +76,7 @@ Return a list of distinct package names as symbols.
 
 ## `package-save`
 
-Save package bindings to a file as valid Lisp source.
+Save a package's own bindings to a file as valid Lisp source.
 
 ### Parameters
 
@@ -123,8 +138,13 @@ The feature symbol.
 Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
-Otherwise, searches load paths for the library file, loads it (which should
-call `provide`), and verifies the feature was provided.
+Host modules granted by the host (for example `dns`, `net`, `http`) succeed
+here only when granted, without loading a file. Otherwise, searches load paths
+for the library file, loads it (which should call `provide`), and verifies the
+feature was provided.
+
+Granted modules are not imported automatically: call their exports with a
+qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 ### Load Path Search Order
 
@@ -201,11 +221,12 @@ Check if a feature has been provided (is in `*features*`).
 
 Mark symbols as exported from the current package.
 
-Exported symbols are the public API of a package. Non-exported symbols are
-internal and only accessible via `pkg:symbol` qualified access.
+Exported symbols are the public API of a package; reachable from other
+packages as `pkg:name` and imported by `use-package`. Non-exported names are
+private: they require `pkg::name` qualified access and are not imported.
 
-If `export` is never called for a package, `use-package` imports all bindings
-(default = all exported).
+Names are private unless exported. `export` signals `package-error` in a
+sealed package.
 
 ### Parameters
 
@@ -252,13 +273,12 @@ Returns `nil` when no `export` has been called for the package. In this case,
 
 ## `use-package`
 
-Import exported symbols from a package into the current package.
+Add a package to the current package's use list.
 
-After `use-package`, exported symbols from the source package are accessible
-unqualified in the current package. Non-exported symbols remain accessible
-only via `pkg:symbol` qualified syntax.
-
-If the source package has no explicit `export` list, all bindings are imported.
+After `use-package`, the source package's exported symbols resolve unqualified
+in the current package (after its own bindings and before `core`). Bindings
+are resolved live, not copied. Non-exported names remain accessible only via
+`pkg::name`.
 
 ### Parameters
 
@@ -266,11 +286,14 @@ If the source package has no explicit `export` list, all bindings are imported.
 
 ### Returns
 
-`#t` on success.
+`#t` on success. Using the same package twice is idempotent.
 
 ### Errors
 
-- If the named package does not exist (has no bindings).
+- `package-error` if the named package does not exist.
+- `package-error` if an exported name conflicts with an own binding or an
+  already-used package's export.
+- `package-error` in a sealed current package.
 
 ### Examples
 
@@ -278,6 +301,7 @@ If the source package has no explicit `export` list, all bindings are imported.
 (require 'mylib)
 (use-package 'mylib)
 (greet "World") ; now accessible unqualified
+(mylib::internal-helper) ; private names still need pkg::name
 ```
 
 ## `*features*`

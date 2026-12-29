@@ -22,7 +22,11 @@
 ;; ===========================================
 (in-package 'math)
 
+(use-package 'user)
+
 (assert-equal 'math (current-package) "in-package changes package to math")
+
+(export 'math-add 'math-pi)
 
 ;; Define bindings in math package
 (define math-add (lambda (a b) (+ a b)))
@@ -67,10 +71,14 @@
   (assert-true (memq 'math pkgs) "list-packages includes math"))
 
 ;; ===========================================
-;; Unqualified names resolve across packages
+;; Unqualified names are private unless used
 ;; ===========================================
 (assert-equal 'user (current-package) "still in user package")
-(assert-equal 30 (math-add 10 20) "unqualified names resolve across packages")
+(assert-nil (bound? 'math-add)
+ "an unexported/unused package name is not visible unqualified")
+(use-package 'math)
+(assert-equal 30 (math-add 10 20)
+ "use-package makes exported names visible unqualified")
 
 ;; ===========================================
 ;; in-package accepts string argument
@@ -83,6 +91,8 @@
 ;; package- prefixed aliases
 ;; ===========================================
 (package-set 'alias-test)
+
+(use-package 'user)
 
 (assert-equal 'alias-test (package-current)
  "package-set / package-current work")
@@ -130,6 +140,10 @@
 
 (define rt-alias +)
 
+(define rt-doc-var 5)
+
+(set-documentation! 'rt-doc-var "A variable with a docstring.")
+
 (unwind-protect
   (progn (package-save save-file)
     (define content-str (read-file-string save-file))
@@ -146,7 +160,9 @@
     (assert-true (regex-match? "\\(define rt-alias" content-str)
      "package-save has rt-alias")
     (assert-true (regex-match? "\\(define rt-ht" content-str)
-     "package-save has rt-ht"))
+     "package-save has rt-ht")
+    (assert-true (regex-match? "\\(set-documentation! 'rt-doc-var" content-str)
+     "package-save preserves a variable's binding docstring"))
   (delete-file save-file))
 
 ;; ===========================================
@@ -187,19 +203,20 @@
   (delete-file docstring-test-file))
 
 ;; ===========================================
-;; User redefining a builtin
+;; User shadowing a builtin in its own package
 ;; ===========================================
-;; Redefining a builtin updates the value in place (core package).
-;; package-save only saves user-package bindings, so the redefined
-;; builtin won't appear in the saved file.
+;; Defining a core name in the user package creates a user-package binding
+;; that shadows core; core itself is sealed and unchanged. package-save
+;; saves the user-package binding.
 (define test-shadow-file "tests/basic/_test_shadow.lisp")
 
 (unwind-protect
   (progn (define my-plus +) (define + 42)
-    (assert-equal 42 + "redefining builtin updates value")
+    (assert-equal 42 + "shadowing a builtin in user package works")
+    (assert-equal 3 (core:+ 1 2) "core's definition is unchanged")
     (package-save test-shadow-file)
     (let ((content (read-file-string test-shadow-file)))
       (assert-true (regex-match? "\\(define \\+ 42\\)" content)
-       "package-save includes redefined builtin (now user package)"))
+       "package-save includes the user-package shadowing binding"))
     (define + my-plus))
   (delete-file test-shadow-file))

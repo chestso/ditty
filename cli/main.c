@@ -506,10 +506,15 @@ static void print_raw_output(const char *color, const char *text, const char *re
 
 static void print_doc(const char *name)
 {
-    LispObject *sym = lisp_intern(g_L, name);
+    /* Resolve the typed name through the reader so pkg:name / pkg::name
+     * syntax works, then look up the binding documentation. */
+    const char *input = name;
+    LispObject *sym = lisp_read(g_L, &input);
+    const char *md = NULL;
+    if (sym != NULL && LISP_TYPE(sym) == LISP_SYMBOL)
+        md = lisp_resolve_documentation(g_L, g_env, LISP_SYM_VAL(sym));
 
-    if (LISP_SYM_VAL(sym)->docstring != NULL) {
-        const char *md = LISP_SYM_VAL(sym)->docstring;
+    if (md != NULL) {
         size_t md_len = strlen(md);
 
         FlareSource *source = flare_source_string(md, md_len, 0);
@@ -950,7 +955,7 @@ int main(int argc, char **argv)
     g_env = env;
 #endif
 
-    env_define(env, LISP_SYM_VAL(lisp_intern(g_L, "*command-line-args*")), NIL, pkg_user);
+    env_define(env, LISP_SYM_VAL(lisp_intern(g_L, "*command-line-args*")), NIL, NULL);
 
     /* Populate *load-path* from DITTY_LISP_PATH + data directories.
      *

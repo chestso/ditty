@@ -170,7 +170,7 @@
 
 (define osc-seq
   (terminal-read-escape-sequence
-   (lambda () (terminal:terminal-decoder-next osc-dec osc-reader))))
+   (lambda () (terminal::terminal-decoder-next osc-dec osc-reader))))
 
 (assert-equal '(93 53 50 59 99 59 229 7) osc-seq
  "an OSC payload decodes its UTF-8 bytes")

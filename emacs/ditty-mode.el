@@ -209,7 +209,12 @@
     "export" "use-package" "package-exports"
     ;; --- Aliases created via defalias in src/lisp.c ---
     "doc" "doc-set!" "string-append" "string-split" "string-join"
-    "string-length" "package-set" "package-current" "package-list")
+    "string-length" "package-set" "package-current" "package-list"
+    ;; --- Host modules (qualified exports) ---
+    "dns:resolve" "dns:flush" "dns:public?"
+    "net:connect" "net:write" "net:read" "net:read-line" "net:wait"
+    "net:start-tls" "net:close" "net:connection?" "net:tls-backend"
+    "http:request" "http:open" "http:response" "http:read" "http:close")
   "Ditty built-in function names.
 
 These are registered via REGISTER in src/builtins_*.c, plus Lisp-level
@@ -248,8 +253,9 @@ Does not include `:' so that package prefixes can be separated.")
     ;; `:keyword' self-evaluating literal (word-starting colon).
     (,(concat "\\_<:" ditty--symbol-char "+\\_>")
      (0 'ditty-keyword-literal-face))
-    ;; `pkg:symbol' package-qualified reference: paint the `pkg' prefix.
-    (,(concat "\\_<\\(" ditty--symbol-char "+\\):"
+    ;; `pkg:symbol' and `pkg::symbol' package-qualified reference: paint the
+    ;; `pkg' prefix.
+    (,(concat "\\_<\\(" ditty--symbol-char "+\\)::?"
               ditty--symbol-char "+\\_>")
      (1 'ditty-package-face))
     ;; Special forms.

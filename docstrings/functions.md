@@ -59,7 +59,9 @@ The name as a string, or nil if anonymous.
 
 ## `documentation`
 
-Get the documentation string stored on a symbol.
+Get the documentation string of a binding. The symbol is resolved with the same
+lookup as evaluation: local scope, the code's package, used packages, then
+`core`; `pkg:name`, `pkg::name`, and macro-hygiene aliases are followed.
 
 ### Parameters
 
@@ -67,7 +69,7 @@ Get the documentation string stored on a symbol.
 
 ### Returns
 
-String containing the documentation, or `nil` if the symbol has no docstring.
+String containing the documentation, or `nil` if the binding has no docstring.
 
 ### Examples
 
@@ -81,9 +83,9 @@ String containing the documentation, or `nil` if the symbol has no docstring.
 (documentation 'calculate-area)
 ; => "Calculate the area of a rectangle."
 
-; Unbound symbol with a docstring
-(set-documentation! 'future-var "Will be defined later.")
-(documentation 'future-var)  ; => "Will be defined later."
+; Qualified and private package bindings
+(documentation 'net:read)   ; => docs for the net module's read
+(documentation 'net::read)  ; => same binding via private qualified syntax
 
 ; Unbound symbol without a docstring
 (documentation 'nonexistent)  ; => nil
@@ -96,8 +98,9 @@ String containing the documentation, or `nil` if the symbol has no docstring.
 ### Notes
 
 - Similar to Emacs Lisp's `documentation` function
-- Docstrings are stored on interned symbols, not on bindings
-- Works with lambdas, macros, and built-in functions only when their docstring is set on the symbol
+- Docstrings are stored per binding, so packages can define the same name with
+  different documentation (`net:read` and `http:read` are distinct)
+- Special forms keep their documentation on the syntax name
 - Docstrings use CommonMark (Markdown) format
 
 ### Errors
@@ -114,7 +117,7 @@ Returns error if:
 
 ## `bound?`
 
-Check if a symbol is bound in the environment.
+Check if a symbol resolves to a binding.
 
 ### Parameters
 
@@ -127,16 +130,20 @@ Check if a symbol is bound in the environment.
 ### Examples
 
 ```lisp
-(bound? 'car)              ; => #t (built-in)
+(bound? 'car)              ; => #t (core fallback)
 (bound? 'nonexistent)      ; => #f
 (define my-var 42)
 (bound? 'my-var)           ; => #t
+(bound? 'net:read)         ; => #t when the net module is granted
+(bound? 'net::private)     ; => #t only for private qualified names
 ```
 
 ### Notes
 
 - Used by `defvar` macro to conditionally define variables
-- Checks current and parent environments
+- Follows the same package lookup as evaluation (`pkg:name` requires export,
+  `pkg::name` reaches private bindings) and macro-hygiene aliases
+- Checks local/parent scopes, the code's package, used packages and `core`
 
 ### See Also
 
@@ -145,7 +152,8 @@ Check if a symbol is bound in the environment.
 
 ## `set-documentation!`
 
-Set documentation string directly on a symbol. Since symbols are interned (globally shared), this sets the docstring globally. The symbol does not need to be bound.
+Set the documentation string of a binding. The symbol is resolved with the same
+lookup as evaluation; the binding must exist.
 
 ### Parameters
 
@@ -164,24 +172,26 @@ Set documentation string directly on a symbol. Since symbols are interned (globa
 (set-documentation! 'my-var "The answer to everything.")
 (documentation 'my-var)  ; => "The answer to everything."
 
-; Can also set docstring on unbound symbols
-(set-documentation! 'future-var "Will be defined later.")
-(documentation 'future-var)  ; => "Will be defined later."
+; Set a package binding's docstring
+(set-documentation! 'mylib:helper "Internal helper.")
 ```
 
 ### Notes
 
 - Used by `defvar` and `defconst` macros
 - Docstrings use CommonMark (Markdown) format
-- Docstrings are stored on symbols (like Emacs Lisp), not on bindings, so they are global per symbol name
-- The symbol does not need to be bound
+- Docstrings are stored per binding (not globally on the symbol), so two
+  packages may document the same name differently
+- Macro-hygiene aliases are followed
 
 ### Errors
 
-Returns error if:
+Signals an error if:
 
 - First argument is not a symbol
 - Second argument is not a string
+- The symbol is unbound (`unbound-variable`)
+- The resolved binding belongs to a sealed package (`package-error`)
 
 ### See Also
 

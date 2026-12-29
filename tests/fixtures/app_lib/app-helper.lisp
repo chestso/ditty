@@ -4,6 +4,8 @@
 ;; on *load-path*.
 (in-package 'app-helper)
 
+(export 'app-helper-version 'app-helper-add)
+
 (define app-helper-version "1.0")
 
 (define (app-helper-add a b) (+ a b))

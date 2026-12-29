@@ -641,15 +641,15 @@ Documentation strings (docstrings) follow Emacs Lisp conventions. Functions and 
 
 **Introspection Functions:**
 
-- `(documentation symbol)` - Get docstring for a symbol. First checks the symbol's own docstring (set via `set-documentation!` or copied from lambda/macro on define), then falls back to the value's docstring if bound to a lambda/macro/builtin.
+- `(documentation symbol)` - Get docstring for a binding, resolved with the same lookup as evaluation (local scope, code package, used packages, `core`; `pkg:name`, `pkg::name` and macro-hygiene aliases are followed).
 - `(doc symbol)` - Shorthand for `documentation`
-- `(bound? symbol)` - Check if symbol is bound in the environment
-- `(set-documentation! symbol docstring)` - Set docstring directly on the interned symbol. Since symbols are interned (globally shared), this sets the docstring globally.
+- `(bound? symbol)` - Check if a symbol resolves to a binding
+- `(set-documentation! symbol docstring)` - Set the resolved binding's docstring; signals if unbound or in a sealed package.
 - `(doc-set! symbol docstring)` - Shorthand for `set-documentation!`
 
 Returns `nil` if no docstring exists.
 
-**Note:** Docstrings are stored on symbols (like Emacs Lisp), not on bindings. This means docstrings are global per symbol name.
+**Note:** Docstrings are stored per binding, not on symbols, so two packages may define the same symbol name with different documentation (for example `net:read` and `http:read`).
 
 #### Variable Definition Macros
 
@@ -707,14 +707,14 @@ pi  ; => 3.14 (updated)
 (bound? 'car)                    ; => #t
 (bound? 'nonexistent-symbol)     ; => #f
 
-; Set documentation on a symbol (works whether bound or not)
+; Set documentation on a binding
 (define my-var 42)
 (set-documentation! 'my-var "The answer to everything.")
 (documentation 'my-var)  ; => "The answer to everything."
 
-; Can also set docstring on unbound symbols
-(set-documentation! 'future-var "Will be defined later.")
-(documentation 'future-var)  ; => "Will be defined later."
+; Package-qualified and private bindings
+(set-documentation! 'mylib::helper "Internal helper.")
+(documentation 'mylib::helper)  ; => "Internal helper."
 ```
 
 #### Function Docstrings
@@ -1103,7 +1103,7 @@ Clauses are tried in order; the first match wins.
 | `stream-error`     | `error`            | Operation on a closed stream                       |
 | `reader-error`     | `error`            | Reader/parse syntax failure                        |
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
-| `package-error`    | `error`            | Unknown package                                    |
+| `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
 
 `error` is the hierarchy root and the catch-all handler name: a handler for
 `arithmetic-error` catches `division-by-zero`, and `error` catches
@@ -1136,13 +1136,13 @@ tools like source formatters can round-trip Windows files without any manual
 
 ## Package System
 
-Ditty Lisp has a package system for organizing bindings into namespaces. Each binding is tagged with an owning package. The default packages are `core` (builtins and stdlib) and `user` (user-defined bindings).
+Ditty Lisp has package namespaces. Each binding belongs to a package; unqualified names resolve in this order: local variables, the package where the code was written (stored on each closure and macro), packages used with `use-package`, then `core`. The default packages are `core` (builtins and stdlib) and `user` (default current package). Names are private unless exported: `pkg:name` reaches exported bindings and `pkg::name` reaches any binding. `core` and host modules are sealed — scripts cannot `define` or `set!` in them, even after `in-package`.
 
 See [Package System](#package-system) for the full function reference. All package functions have `package-` prefixed aliases (e.g., `package-set` for `in-package`).
 
 ### Current Package
 
-The `*package*` variable controls where `define` creates new bindings. It defaults to `user`. Packages are referenced by symbol.
+The `*package*` variable controls where top-level `define` creates new bindings. It defaults to `user`. Functions and macros capture the package where they were written, so changing `*package*` later does not change how their bodies resolve names. Packages are referenced by symbol.
 
 - `current-package` (alias: `package-current`) - Return the current package name as a symbol
 - `in-package` (alias: `package-set`) - Set the current package (symbol; strings also accepted for convenience)
@@ -1156,27 +1156,33 @@ The `*package*` variable controls where `define` creates new bindings. It defaul
 
 ### Qualified Symbol Access
 
-Use `pkg:symbol` syntax to access a binding in a specific package:
+Use `pkg:symbol` for exported bindings and `pkg::symbol` for any (including
+private) binding:
 
 ```lisp
 (in-package 'math)
 (define pi 3.14159)
-(define add (lambda (a b) (+ a b)))
+(define (add a b) (+ a b))
+(define internal 7)
+(export 'pi 'add)
 
 (in-package 'user)
-math:pi                 ; => 3.14159
+math:pi                 ; => 3.14159 (exported)
 (math:add 2 3)          ; => 5
+math::internal          ; => 7 (private access)
+math:internal           ; error: not exported
 (core:+ 10 20)          ; => 30 (access builtins explicitly)
 ```
 
-The reader produces a single `LISP_SYMBOL` with a `namespace` field for `pkg:sym`
-syntax. The evaluator resolves qualified symbols at eval time via
-`env_lookup_in_package`, so the package need not exist at read time (only at eval
-time). This lets forward references work, e.g. `(progn (require 'lib) lib:val)`.
+The reader produces a single `LISP_SYMBOL` with `namespace` and
+`namespace_private` fields for `pkg:sym` / `pkg::sym` syntax. The evaluator
+resolves qualified symbols at eval time, so the package need not exist at read
+time (only at eval time). This lets forward references work, e.g.
+`(progn (require 'lib) lib:val)`.
 
 ### Package Introspection
 
-- `package-symbols` - Return an alist of `(symbol . value)` pairs for a named package (symbol)
+- `package-symbols` - Return an alist of `(symbol . value)` pairs for a named package's own bindings (symbol)
 - `list-packages` (alias: `package-list`) - Return a list of all package names as symbols
 
 ```lisp
@@ -1254,7 +1260,11 @@ without the CLI), `require` falls back to the environment-derived list above.
 
 ### Export and use-package
 
-`export` marks which symbols in a package are public. Non-exported symbols remain accessible only via `pkg:symbol` qualified syntax. If `export` is never called for a package, `use-package` imports all bindings (default = all exported, Emacs Lisp convention).
+Names are private unless exported. `export` marks a package's public API;
+exported names are reachable as `pkg:name` and imported by `use-package`.
+Private names need `pkg::name`. `use-package` records the package in the
+current package's use list (bindings resolve live) and signals `package-error`
+on a conflict with an own binding or another used package's export.
 
 ```lisp
 (in-package 'mylib)
@@ -1263,10 +1273,16 @@ without the CLI), `require` falls back to the environment-derived list above.
 (defun internal-helper () ...)  ; not exported
 
 (in-package 'user)
-(use-package 'mylib)            ; imports greet, farewell (not internal-helper)
-(greet "World")                 ; accessible unqualified
-mylib:internal-helper            ; still accessible via qualified access
+(require 'mylib)
+(use-package 'mylib)            ; makes greet/farewell resolve unqualified
+(greet "World")
+mylib::internal-helper          ; private access uses ::
+mylib:internal-helper           ; error: not exported
 ```
+
+Host modules (`dns`, `net`, `http`) are granted by the host and sealed. They
+are not imported automatically: write `net:connect` or `(use-package 'net)`.
+`(require 'net)` succeeds only when the host granted the module.
 
 ### Introspection
 

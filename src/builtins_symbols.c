@@ -12,11 +12,14 @@ static LispObject *builtin_symbol_to_string(Lisp *L, LispObject *args, Environme
     if (sym->namespace != NULL) {
         size_t ns_len = strlen(sym->namespace);
         size_t name_len = strlen(sym->name);
-        char *full = GC_malloc(ns_len + 1 + name_len + 1);
+        size_t sep_len = sym->namespace_private ? 2 : 1;
+        char *full = GC_malloc(ns_len + sep_len + name_len + 1);
         memcpy(full, sym->namespace, ns_len);
         full[ns_len] = ':';
-        memcpy(full + ns_len + 1, sym->name, name_len);
-        full[ns_len + 1 + name_len] = '\0';
+        if (sym->namespace_private)
+            full[ns_len + 1] = ':';
+        memcpy(full + ns_len + sep_len, sym->name, name_len);
+        full[ns_len + sep_len + name_len] = '\0';
         return lisp_make_string(full);
     }
     return lisp_make_string(sym->name);

@@ -32,7 +32,11 @@
 ;; Package-qualified access resolves cross-package bindings at eval time.
 (in-package 'math)
 
+(use-package 'user)
+
 (define math-add (lambda (a b) (+ a b)))
+
+(export 'math-add)
 
 (in-package 'user)
 
@@ -45,6 +49,8 @@
 (in-package 'math)
 
 (define math-pi 3)
+
+(export 'math-pi)
 
 (in-package 'user)
 
@@ -73,7 +79,7 @@
     (write-line lib-file "(provide 'test-req-lib-colon)")
     (close lib-file)
     (require 'test-req-lib-colon)
-    (assert-equal 42 test-req-lib-colon:req-lib-val
+    (assert-equal 42 test-req-lib-colon::req-lib-val
      "forward reference to require'd package works"))
   (progn (delete-file "test-req-lib-colon.lisp")))
 

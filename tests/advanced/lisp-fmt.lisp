@@ -2,6 +2,7 @@
 ;;; Tests for telnet-lisp/lisp/lisp-fmt.lisp
 (load "tests/test-helpers.lisp")
 (load "lisp/lisp-fmt.lisp")
+(use-package 'lisp-fmt)
 
 ;; ============================================================
 ;; Basic Atom Formatting
@@ -10,6 +11,10 @@
 (assert-equal "3.14" (sexp-to-string 3.14) "float formatting")
 (assert-equal "\"hello\"" (sexp-to-string "hello") "string formatting")
 (assert-equal "foo" (sexp-to-string 'foo) "symbol formatting")
+(assert-equal "pkg::name" (sexp-to-string 'pkg::name)
+ "private package-qualified symbol formatting")
+(assert-equal "(pkg:name pkg::name)\n" (format-source-string "(pkg:name pkg::name)\n")
+ "formatter preserves qualified symbol syntax")
 (assert-equal "#t" (sexp-to-string #t) "true formatting")
 ;; Note: In this Lisp, #f and nil are the same value
 (assert-equal "nil" (sexp-to-string nil) "nil/false formatting")

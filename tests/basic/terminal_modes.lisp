@@ -48,7 +48,7 @@
 ;; A session returns the thunk's value.
 (assert-equal 42 (terminal-call-with-raw (lambda () 42))
  "terminal-call-with-raw returns the thunk value")
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero before any nested session")
 
 ;; A session is re-entrant: the inner call must not end the outer one.
@@ -56,11 +56,11 @@
   (terminal-call-with-raw
    (lambda ()
      (let ((inner (terminal-call-with-raw (lambda () 7))))
-       (list inner terminal:*terminal-raw-depth*)))))
+       (list inner terminal::*terminal-raw-depth*)))))
 
 (assert-equal '(7 1) nested
  "nested sessions return the inner value and keep the outer depth")
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero after nested sessions")
 
 ;; An error inside the thunk propagates, but cleanup still runs.
@@ -73,7 +73,7 @@
 
 (assert-true (error? failure) "an error inside the thunk is propagated")
 
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is restored after an error")
 
 ;; ... and a following session still works.
@@ -87,7 +87,7 @@
     (terminal-call-with-raw (lambda () 5) '((:paste . #t) (:focus . #t))))
   '((:hide-cursor . #t)))
  "sessions with mode options return the thunk value")
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero after sessions with mode options")
 
 ;; :no-wrap is a session mode like the others: the thunk's value comes back,
@@ -96,7 +96,7 @@
 ;; regression/terminal_output_pipe.sh.
 (assert-equal 9 (terminal-call-with-raw (lambda () 9) '((:no-wrap . #t)))
  "a :no-wrap session returns the thunk value")
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero after a :no-wrap session")
 
 (define no-wrap-failure
@@ -107,5 +107,5 @@
 (assert-true (error? no-wrap-failure)
  "an error inside a :no-wrap session is propagated")
 
-(assert-equal 0 terminal:*terminal-raw-depth*
+(assert-equal 0 terminal::*terminal-raw-depth*
  "depth is restored after an error in a :no-wrap session")

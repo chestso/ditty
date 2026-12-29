@@ -123,6 +123,24 @@ static void test_classify_user_function(void)
     teardown();
 }
 
+/* Package-qualified and private qualified names follow the same lookup. */
+static void test_classify_package_qualified(void)
+{
+    setup();
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(g_L, "(in-package 'pkgtest)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(g_L, "(define (f x) x)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(g_L, "(export 'f)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(g_L, "(define (secret x) x)", &out), LISP_OK);
+
+    ASSERT_EQ(ditty_classify_atom("pkgtest:f", 9, g_L), HL_NAME_FUNCTION);
+    ASSERT_EQ(ditty_classify_atom("pkgtest::f", 10, g_L), HL_NAME_FUNCTION);
+    ASSERT_EQ(ditty_classify_atom("pkgtest:secret", 14, g_L), HL_NAME_VARIABLE);
+    ASSERT_EQ(ditty_classify_atom("pkgtest::secret", 15, g_L), HL_NAME_FUNCTION);
+    ASSERT_EQ(ditty_classify_atom("+", 1, g_L), HL_NAME_BUILTIN);
+    teardown();
+}
+
 int main(void)
 {
     RUN_TEST(test_classify_nil);
@@ -137,6 +155,7 @@ int main(void)
     RUN_TEST(test_classify_builtin);
     RUN_TEST(test_classify_variable);
     RUN_TEST(test_classify_user_function);
+    RUN_TEST(test_classify_package_qualified);
 
     TEST_SUMMARY();
     return 0;

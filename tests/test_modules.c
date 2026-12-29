@@ -45,17 +45,30 @@ static void test_define_module_binds_qualified_only(void)
               LISP_OK);
     ASSERT_STR_EQ(LISP_STR_VAL(out), "mud:send");
 
-    /* Pre-namespaces, use-package does not import a module's names. */
+    /* The module is not imported until use-package; then its exports are
+     * accessible unqualified (and require succeeds only on a granted host). */
+    ASSERT_EQ(lisp_try_eval_string(a, "(bound? 'send)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(a, "(require 'mud)", &out), LISP_OK);
+    ASSERT_EQ(out, lisp_intern(a, "mud"));
+    ASSERT_EQ(lisp_try_eval_string(a, "(provided? 'mud)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
     ASSERT_EQ(lisp_try_eval_string(a,
-                                   "(progn (use-package 'mud) (bound? 'send))",
+                                   "(progn (use-package 'mud) (send))",
                                    &out),
               LISP_OK);
-    ASSERT_EQ(out, NIL);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "sent");
+    ASSERT_EQ(lisp_try_eval_string(a, "(documentation 'send)", &out),
+              LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "Send a line to the server.");
 
     /* Another interpreter did not grant the module. */
     ASSERT_EQ(lisp_try_eval_string(b, "(bound? 'mud:send)", &out), LISP_OK);
     ASSERT_EQ(out, NIL);
     ASSERT_EQ(lisp_try_eval_string(b, "(mud:send)", &out), LISP_SIGNALED);
+    ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
+    /* Ungranted host modules cannot be required. */
+    ASSERT_EQ(lisp_try_eval_string(b, "(require 'mud)", &out), LISP_SIGNALED);
     ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
 
     lisp_free(a);
@@ -78,6 +91,17 @@ static void test_dns_grant_and_network_error(void)
     ASSERT_EQ(out, LISP_TRUE);
     ASSERT_EQ(lisp_try_eval_string(L, "(bound? 'resolve)", &out), LISP_OK);
     ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'dns)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(progn (use-package 'dns) (bound? 'resolve))", &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(condition-case e (use-package 'http) "
+                     "(package-error (error-type e)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, sym_package_error);
 
     ASSERT_EQ(lisp_try_eval_string(L, "(dns:public? \"8.8.8.8\")", &out),
               LISP_OK);
@@ -115,10 +139,13 @@ static void test_dns_grant_and_network_error(void)
     ASSERT_EQ(LISP_CAR(out), sym_network_error);
     ASSERT_EQ(LISP_CAR(LISP_CDR(out)), lisp_make_keyword(L, ":dns"));
 
-    /* A core-only interpreter has no dns names. */
+    /* A core-only interpreter has no dns names and cannot require it. */
     ASSERT_EQ(lisp_try_eval_string(plain, "(bound? 'dns:resolve)", &out),
               LISP_OK);
     ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(plain, "(require 'dns)", &out),
+              LISP_SIGNALED);
+    ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
 
     lisp_free(L);
     lisp_free(plain);
@@ -158,11 +185,77 @@ static void test_addr_format_parse_and_dns_resolve(void)
     ditty_dns_free(NULL);
 }
 
+static int has_completion(char **items, const char *name)
+{
+    if (!items)
+        return 0;
+    for (int i = 0; items[i]; i++) {
+        if (strcmp(items[i], name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void test_package_completion_and_per_binding_docs(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_define_module(L, "mud", mud_exports);
+    LispObject *out = NULL;
+
+    ASSERT_EQ(lisp_try_eval_string(L, "(in-package 'app)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define public-var 1)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define private-var 2)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define (hidden-fn) 3)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(export 'public-var)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(in-package 'user)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(use-package 'app)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(use-package 'mud)", &out), LISP_OK);
+
+    char **all = lisp_get_completions(lisp_env(L), "", LISP_COMPLETE_ALL);
+    ASSERT_TRUE(has_completion(all, "public-var"));
+    ASSERT_TRUE(!has_completion(all, "private-var"));
+    ASSERT_TRUE(has_completion(all, "send"));
+    ASSERT_TRUE(has_completion(all, "car"));
+    lisp_free_completions(all);
+
+    char **callable = lisp_get_completions(lisp_env(L), "", LISP_COMPLETE_CALLABLE);
+    ASSERT_TRUE(has_completion(callable, "send"));
+    ASSERT_TRUE(!has_completion(callable, "public-var"));
+    lisp_free_completions(callable);
+
+    /* Per-binding docs: two packages with the same symbol name. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(in-package 'doc-a)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define value 1)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(export 'value)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(in-package 'doc-b)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(define value 2)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(export 'value)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(set-documentation! 'doc-a:value \"A\")", &out),
+              LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(set-documentation! 'doc-b:value \"B\")", &out),
+              LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(equal? (documentation 'doc-a:value) \"A\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(L, "(equal? (documentation 'doc-b:value) \"B\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+
+    /* Sealed packages refuse mutation through the evaluator too. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(in-package 'user)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(set! car 1)", &out), LISP_SIGNALED);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_package_error);
+
+    lisp_free(L);
+}
+
 int main(void)
 {
     printf("test_modules:\n");
     RUN_TEST(test_define_module_binds_qualified_only);
     RUN_TEST(test_dns_grant_and_network_error);
     RUN_TEST(test_addr_format_parse_and_dns_resolve);
+    RUN_TEST(test_package_completion_and_per_binding_docs);
     TEST_SUMMARY();
 }

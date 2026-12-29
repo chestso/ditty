@@ -11,7 +11,7 @@ static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_lambda(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level,
-                                   Environment *rename_scope, int in_quote);
+                                   Environment *rename_scope, Package *rename_pkg, int in_quote);
 static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, Environment *env);
 
 /* One macro expansion's backquote rename table. Aliases created while this
@@ -23,6 +23,7 @@ typedef struct RenameEntry
 {
     LispObject *written; /* symbol written in the template (may be an alias) */
     Environment *scope;  /* template environment it was written in */
+    Package *package;    /* package where the template was written */
     LispObject *alias;   /* the alias symbol returned for it */
     struct RenameEntry *next;
 } RenameEntry;
@@ -137,11 +138,11 @@ static LispObject *strip_aliases_from_datum(LispObject *obj)
                 copy = lisp_make_vector(n);
                 for (size_t j = 0; j < i; j++)
                     LISP_VECTOR_ITEMS(copy)
-                    [j] = LISP_VECTOR_ITEMS(obj)[j];
+                [j] = LISP_VECTOR_ITEMS(obj)[j];
             }
             if (copy != NULL)
                 LISP_VECTOR_ITEMS(copy)
-                [i] = clean;
+            [i] = clean;
         }
         if (copy == NULL)
             return obj;
@@ -185,18 +186,30 @@ static Environment *current_template_scope(Lisp *L)
     return L->env;
 }
 
-/* Intern this expansion's alias for SYM written in SCOPE. */
-static LispObject *make_template_alias(Lisp *L, LispObject *sym, Environment *scope)
+static Package *current_template_package(Lisp *L)
+{
+    for (CallStackFrame *f = L->call_stack; f != NULL; f = f->parent) {
+        if (f->package != NULL)
+            return f->package;
+    }
+    return lisp_code_package(L, L->env);
+}
+
+/* Intern this expansion's alias for SYM written in SCOPE/PACKAGE. */
+static LispObject *make_template_alias(Lisp *L, LispObject *sym, Environment *scope,
+                                       Package *package)
 {
     MacroExpansion *ctx = (MacroExpansion *)L->macro_expansion;
     for (RenameEntry *e = ctx->renames; e != NULL; e = e->next) {
-        if (e->written == sym && e->scope == scope)
+        if (e->written == sym && e->scope == scope && e->package == package)
             return e->alias;
     }
     RenameEntry *e = GC_malloc(sizeof(RenameEntry));
     e->written = sym;
     e->scope = scope;
+    e->package = package;
     e->alias = lisp_make_alias_symbol(L, sym, scope);
+    LISP_SYM_VAL(e->alias)->package = package;
     e->next = ctx->renames;
     ctx->renames = e;
     return e->alias;
@@ -244,31 +257,12 @@ static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *en
     case LISP_SYMBOL:
     {
         Symbol *sym = LISP_SYM_VAL(expr);
-        LispObject *value;
-        if (sym->namespace != NULL) {
-            /* Package-qualified symbol. Two cases:
-             * 1. A binding was stored directly under this qualified Symbol
-             *    (e.g., (define a:b 1) in the current package). Try env_lookup
-             *    first so local/current-package definitions shadow.
-             * 2. A binding exists for the unqualified name in the named package
-             *    (e.g., (in-package 'math) (define foo ...) then math:foo).
-             *    Fall back to env_lookup_in_package for cross-package access. */
-            value = env_lookup(env, sym);
-            if (value == NULL) {
-                value = env_lookup_in_package(env,
-                                              LISP_SYM_VAL(lisp_intern(L, sym->name)),
-                                              LISP_SYM_VAL(lisp_intern(L, sym->namespace)));
-            }
-        } else {
-            /* Follows macro-hygiene aliases: expansion-made binding first,
-             * otherwise the original symbol in the template's scope. */
-            value = env_lookup_symbol(env, sym);
-        }
+        LispObject *value = lisp_resolve_value(L, env, sym);
         if (value == NULL) {
             char error[256];
             if (sym->namespace != NULL)
-                snprintf(error, sizeof(error), "Undefined symbol: %s:%s",
-                         sym->namespace, sym->name);
+                snprintf(error, sizeof(error), "Undefined symbol: %s%s%s",
+                         sym->namespace, sym->namespace_private ? "::" : ":", sym->name);
             else
                 snprintf(error, sizeof(error), "Undefined symbol: %s", sym->name);
             return lisp_raise_typed_data(L, sym_unbound_variable, error, expr);
@@ -314,7 +308,8 @@ static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in
                 return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
             }
             Environment *scope = (L->macro_expansion != NULL) ? current_template_scope(L) : NULL;
-            return eval_quasiquote(L, lisp_car(rest), env, 1, scope, 0);
+            Package *pkg = (L->macro_expansion != NULL) ? current_template_package(L) : NULL;
+            return eval_quasiquote(L, lisp_car(rest), env, 1, scope, pkg, 0);
         }
 
         if (first == sym_if) {
@@ -455,8 +450,8 @@ static LispObject *eval_define(Lisp *L, LispObject *args, Environment *env)
     if (LISP_TYPE(name) == LISP_CONS) {
         /* Function shorthand: (define (fn-name params...) body...)
          * Rewrite to (define fn-name (lambda params body...)) and
-         * fall through to the normal define path so package tagging,
-         * lambda naming, and docstring copy all behave identically. */
+         * fall through to the normal define path so package binding,
+         * lambda naming, and docstring handling all behave identically. */
         LispObject *fn_name = lisp_car(name);
         if (LISP_TYPE(fn_name) != LISP_SYMBOL) {
             return lisp_raise_typed(L, sym_type_error, "define: function name must be a symbol");
@@ -486,14 +481,22 @@ static LispObject *eval_define(Lisp *L, LispObject *args, Environment *env)
         LISP_LAMBDA_NAME(value) = GC_strdup(LISP_SYM_VAL(name)->name);
     }
 
-    Symbol *pkg = env_current_package(env);
-    env_define(env, LISP_SYM_VAL(name), value, pkg);
+    const char *doc = NULL;
+    if (LISP_TYPE(value) == LISP_LAMBDA && LISP_LAMBDA_DOCSTRING(value) != NULL)
+        doc = LISP_LAMBDA_DOCSTRING(value);
+    else if (LISP_TYPE(value) == LISP_MACRO && LISP_MACRO_DOCSTRING(value) != NULL)
+        doc = LISP_MACRO_DOCSTRING(value);
 
-    /* Copy lambda/macro docstrings to symbol for uniform access via documentation */
-    if (LISP_TYPE(value) == LISP_LAMBDA && LISP_LAMBDA_DOCSTRING(value) != NULL) {
-        LISP_SYM_VAL(name)->docstring = GC_strdup(LISP_LAMBDA_DOCSTRING(value));
-    } else if (LISP_TYPE(value) == LISP_MACRO && LISP_MACRO_DOCSTRING(value) != NULL) {
-        LISP_SYM_VAL(name)->docstring = GC_strdup(LISP_MACRO_DOCSTRING(value));
+    if (env == L->env) {
+        Package *pkg = lisp_code_package(L, env);
+        if (pkg != NULL && pkg->sealed) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "define: package '%s' is sealed", pkg->name->name);
+            return lisp_raise_typed(L, sym_package_error, msg);
+        }
+        lisp_package_define(pkg, LISP_SYM_VAL(name), value, doc);
+    } else {
+        env_define_local(env, LISP_SYM_VAL(name), value, doc);
     }
 
     return value;
@@ -518,36 +521,26 @@ static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env)
     LispObject *value_expr = lisp_car(rest);
     LispObject *value = lisp_eval_internal(L, value_expr, env, 0);
 
-    /* Try to update existing binding. For package-qualified symbols
-     * (sym->namespace != NULL), first try a direct match on the qualified
-     * Symbol itself (e.g., (define a:b 1) then (set! a:b 2)), then fall
-     * back to a package-tagged match on the unqualified name (e.g.,
-     * (in-package 'math) (define pi 3) then (set! math:pi 314)). */
     Symbol *sym = LISP_SYM_VAL(name);
-    int updated;
-    if (sym->namespace != NULL) {
-        updated = env_set(env, sym, value);
-        if (!updated) {
-            updated = env_set_in_package(env,
-                                         LISP_SYM_VAL(lisp_intern(L, sym->name)),
-                                         LISP_SYM_VAL(lisp_intern(L, sym->namespace)),
-                                         value);
-        }
-    } else {
-        updated = env_set_symbol(env, sym, value);
-    }
-
-    if (!updated) {
+    Binding *binding = lisp_resolve_binding(L, env, sym);
+    if (binding == NULL) {
         char error[256];
         if (sym->namespace != NULL)
             snprintf(error, sizeof(error),
-                     "set!: cannot set undefined variable: %s:%s",
-                     sym->namespace, sym->name);
+                     "set!: cannot set undefined variable: %s%s%s",
+                     sym->namespace, sym->namespace_private ? "::" : ":", sym->name);
         else
             snprintf(error, sizeof(error),
                      "set!: cannot set undefined variable: %s", sym->name);
         return lisp_raise_typed_data(L, sym_unbound_variable, error, name);
     }
+    if (binding->owner != NULL && binding->owner->sealed) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "set!: package '%s' is sealed",
+                 binding->owner->name->name);
+        return lisp_raise_typed(L, sym_package_error, msg);
+    }
+    binding->value = value;
 
     return value;
 }
@@ -779,6 +772,7 @@ static LispObject *eval_lambda(Lisp *L, LispObject *args, Environment *env)
     if (docstring != NULL) {
         LISP_LAMBDA_DOCSTRING(lambda) = docstring;
     }
+    LISP_LAMBDA_PACKAGE(lambda) = lisp_code_package(L, env);
 
     return lambda;
 }
@@ -837,14 +831,20 @@ static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env)
     if (docstring != NULL) {
         LISP_MACRO_DOCSTRING(macro) = docstring;
     }
+    LISP_MACRO_PACKAGE(macro) = lisp_code_package(L, env);
 
-    /* Define it in the environment */
-    Symbol *pkg = env_current_package(env);
-    env_define(env, LISP_SYM_VAL(name), macro, pkg);
-
-    /* Copy macro docstring to symbol for uniform access via documentation */
-    if (LISP_MACRO_DOCSTRING(macro) != NULL) {
-        LISP_SYM_VAL(name)->docstring = GC_strdup(LISP_MACRO_DOCSTRING(macro));
+    /* Define it in the environment: top-level macros live in the current
+     * package; local ones bind in their lexical frame. */
+    if (env == L->env) {
+        Package *pkg = lisp_code_package(L, env);
+        if (pkg != NULL && pkg->sealed) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "defmacro: package '%s' is sealed", pkg->name->name);
+            return lisp_raise_typed(L, sym_package_error, msg);
+        }
+        lisp_package_define(pkg, LISP_SYM_VAL(name), macro, docstring);
+    } else {
+        env_define_local(env, LISP_SYM_VAL(name), macro, docstring);
     }
 
     return macro;
@@ -859,14 +859,14 @@ static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env)
  * RENAME_SCOPE. Unquoted values are inserted untouched. Inside (quote ...)
  * literal symbols are not renamed (IN_QUOTE). */
 static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level,
-                                   Environment *rename_scope, int in_quote)
+                                   Environment *rename_scope, Package *rename_pkg, int in_quote)
 {
     int renaming = (L->macro_expansion != NULL && rename_scope != NULL);
 
     /* Base cases: atoms are returned as-is (template symbols become aliases) */
     if (expr == NIL || LISP_TYPE(expr) != LISP_CONS) {
         if (renaming && !in_quote && should_rename_symbol(expr))
-            return make_template_alias(L, expr, rename_scope);
+            return make_template_alias(L, expr, rename_scope, rename_pkg);
         return expr;
     }
 
@@ -885,7 +885,7 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
         /* Still inside an inner quasiquote: keep the unquote form, with its
          * argument processed one level down. */
         LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1,
-                                            rename_scope, in_quote);
+                                            rename_scope, rename_pkg, in_quote);
         return lisp_make_cons(sym_unquote, lisp_make_cons(inner, NIL));
     }
 
@@ -896,7 +896,7 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
             return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
         }
         LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level + 1,
-                                            rename_scope, in_quote);
+                                            rename_scope, rename_pkg, in_quote);
         return lisp_make_cons(sym_quasiquote, lisp_make_cons(inner, NIL));
     }
 
@@ -911,7 +911,7 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
                                     "unquote-splicing requires an argument");
         }
         LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1,
-                                            rename_scope, in_quote);
+                                            rename_scope, rename_pkg, in_quote);
         return lisp_make_cons(sym_unquote_splicing, lisp_make_cons(inner, NIL));
     }
 
@@ -927,7 +927,7 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
             LispObject *splice_value = lisp_eval_internal(L, lisp_car(splice_rest), env, 0);
             /* Append the rest of the quasiquoted list */
             LispObject *rest_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
-                                                      rename_scope, in_quote);
+                                                      rename_scope, rename_pkg, in_quote);
             /* Copy the spliced elements into fresh cells ahead of the rest.
              * Building forward from a reversed element list lets every new
              * cons compute its HAS_ALIAS flag from its children. */
@@ -950,16 +950,16 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
      * unquotes are still processed normally. */
     if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_quote) {
         LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
-                                                 rename_scope, 1);
+                                                 rename_scope, rename_pkg, 1);
         return lisp_make_cons(first, cdr_result);
     }
 
     /* Recursively process the car and cdr */
     LispObject *car_result = eval_quasiquote(L, first, env, level,
-                                             rename_scope, in_quote);
+                                             rename_scope, rename_pkg, in_quote);
 
     LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
-                                             rename_scope, in_quote);
+                                             rename_scope, rename_pkg, in_quote);
 
     /* Rebuild the cons cell */
     return lisp_make_cons(car_result, cdr_result);
@@ -970,6 +970,8 @@ static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, En
     (void)env; /* Unused - macros use their own closure environment */
     /* Create new environment with macro's closure as parent */
     Environment *new_env = env_create(LISP_MACRO_CLOSURE(macro));
+    if (LISP_MACRO_PACKAGE(macro) != NULL)
+        new_env->package = LISP_MACRO_PACKAGE(macro);
 
     /* Bind parameters to UNEVALUATED arguments */
     LispObject *params = LISP_MACRO_PARAMS(macro);
@@ -1019,7 +1021,7 @@ static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, En
     L->macro_expansion = &ctx;
 
     const char *macro_name = LISP_MACRO_NAME(macro) ? LISP_MACRO_NAME(macro) : "macro";
-    push_call_frame_closure(L, macro_name, LISP_MACRO_CLOSURE(macro));
+    push_call_frame_context(L, macro_name, LISP_MACRO_CLOSURE(macro), LISP_MACRO_PACKAGE(macro));
 
     /* Evaluate body (implicit progn) and return the result */
     /* This is the expansion, not the final result */
@@ -1086,6 +1088,7 @@ static LispObject *eval_named_let(Lisp *L, LispObject *name, LispObject *binding
     /* Create the loop lambda; it will close over the loop name binding */
     LispObject *lambda = lisp_make_lambda_ext(params, params, NIL, NIL, NULL, required_count, 0, body, closure_env,
                                               LISP_SYM_VAL(name)->name);
+    LISP_LAMBDA_PACKAGE(lambda) = lisp_code_package(L, env);
 
     /* Bind the loop name to the lambda in its own closure */
     env_define(closure_env, LISP_SYM_VAL(name), lambda, NULL);
@@ -1556,6 +1559,8 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
         /* Create new environment with closure as parent. Dynamic-extent
          * state (call stack, handlers, cleanups) is not stored here. */
         Environment *new_env = env_create(LISP_LAMBDA_CLOSURE(func));
+        if (LISP_LAMBDA_PACKAGE(func) != NULL)
+            new_env->package = LISP_LAMBDA_PACKAGE(func);
 
         /* Generate lambda name for stack trace */
         char lambda_name[128];
@@ -1578,7 +1583,7 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
         }
 
         /* Push call frame for lambda */
-        push_call_frame_closure(L, frame_name, LISP_LAMBDA_CLOSURE(func));
+        push_call_frame_context(L, frame_name, LISP_LAMBDA_CLOSURE(func), LISP_LAMBDA_PACKAGE(func));
 
         /* Bind parameters (with optional and rest support) */
         int required_count = LISP_LAMBDA_REQUIRED_COUNT(func);
@@ -1662,6 +1667,8 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
 
             /* Create NEW environment for tail-called lambda */
             Environment *tail_env = env_create(LISP_LAMBDA_CLOSURE(tail_func));
+            if (LISP_LAMBDA_PACKAGE(tail_func) != NULL)
+                tail_env->package = LISP_LAMBDA_PACKAGE(tail_func);
 
             /* Generate lambda name for stack trace */
             char tail_lambda_name[128];
@@ -1682,7 +1689,8 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
             }
 
             /* Push call frame for tail-called lambda */
-            push_call_frame_closure(L, tail_frame_name, LISP_LAMBDA_CLOSURE(tail_func));
+            push_call_frame_context(L, tail_frame_name, LISP_LAMBDA_CLOSURE(tail_func),
+                                    LISP_LAMBDA_PACKAGE(tail_func));
 
             /* Bind parameters (with optional and rest support) */
             int tail_required_count = LISP_LAMBDA_REQUIRED_COUNT(tail_func);
