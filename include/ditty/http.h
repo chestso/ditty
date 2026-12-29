@@ -24,6 +24,8 @@
 #ifndef DITTY_HTTP_H
 #define DITTY_HTTP_H
 
+#include <ditty/net.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -58,8 +60,8 @@ typedef enum
 #define HTTP_ERR_DETAIL_MAX 320
 
 /* Event-loop interest bits for an HttpSource. */
-#define HTTP_IO_READ  (1u << 0) /* readable / EOF */
-#define HTTP_IO_WRITE (1u << 1) /* connect completion, send room */
+#define HTTP_IO_READ  DITTY_IO_READ
+#define HTTP_IO_WRITE DITTY_IO_WRITE
 
 /* What an HttpSource's handle names: a POSIX fd or a Windows SOCKET.
  * (The HTTP transport only ever waits on sockets; the kind keeps the
@@ -78,7 +80,7 @@ typedef struct HttpSource
 /* Per-address connect budget default (ms). A hostname resolved to
  * several addresses is walked one at a time; an address that goes
  * silent for this long is abandoned for the next one. */
-#define HTTP_CONNECT_ATTEMPT_MS 750
+#define HTTP_CONNECT_ATTEMPT_MS DITTY_NET_CONNECT_ATTEMPT_MS
 
 /* TLS handshake budget default (ms). Bounds the whole handshake, not
  * one read; the handshake is part of the non-blocking state machine.

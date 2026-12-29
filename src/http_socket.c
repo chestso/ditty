@@ -1,10 +1,8 @@
 /* transport_socket.c - Winsock/BSD socket layer + HTTP/1.1 framing
  *
- * Portable across Linux/macOS/Windows: the only platform seams are
- * http_socket_connect_async (WSAStartup on Windows, getaddrinfo everywhere)
- * and http_socket_shutdown (closesocket vs close). HTTP/1.1 + chunked
- * decoding is written by hand — no regex, character-level parsing
- * (mudlark principle).
+ * Portable across Linux/macOS/Windows; socket setup and connect live in
+ * net.c. HTTP/1.1 + chunked decoding is written by hand — no regex,
+ * character-level parsing.
  *
  * Memory model (memory-reuse principle): every buffer lives in the
  * HttpConnection for the connection's lifetime. The head-scan scratch
@@ -30,9 +28,6 @@
 #include "http_internal.h"
 
 #include "http_inflate.h" /* the decoder the head's verdict arms */
-
-#include "http_addr_cache.h"  /* the name service's answers, remembered */
-#include "http_addr_policy.h" /* the connect policy's address predicate */
 
 /* The transport-side ceiling on TOTAL decoded output of one exchange: the
  * decompression-bomb backstop for a gzip body. Production callers keep
@@ -89,13 +84,6 @@ const char *http_sock_errstr(void)
 #define HTTP_TRANSPORT_LAYOUT_HERE
 #include "http_connection.h"
 
-/* The remembered address list is capped ABOVE the walk's cap on purpose
- * (a list pre-truncated to the walk's cap would take choices away from
- * the family ordering — see addr_cache.h), but the walk must still be
- * able to take its full list out of it. */
-typedef char http_addr_cache_covers_the_walk
-    [(HTTP_ADDR_CACHE_MAX_ADDRS >= HTTP_CONNECT_MAX_ADDRS) ? 1 : -1];
-
 /* Record a failure reason on the connection (always-set contract).
  * printf-shaped, capped at HTTP_ERR_DETAIL_MAX; the tail truncates
  * silently — it's a diagnostic, not data. */
@@ -107,70 +95,6 @@ static void conn_set_err_detail(HttpConnection *conn, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(conn->err_detail, sizeof(conn->err_detail), fmt, ap);
     va_end(ap);
-}
-
-/* ---------------------------------------------------------------- */
-/* Socket lifecycle                                                  */
-/* ---------------------------------------------------------------- */
-
-#ifdef _WIN32
-static int wsa_started = 0;
-
-static int socket_init(void)
-{
-    if (!wsa_started) {
-        WSADATA d;
-        if (WSAStartup(MAKEWORD(2, 2), &d) != 0)
-            return -1;
-        wsa_started = 1;
-    }
-    return 0;
-}
-#else
-static int socket_init(void)
-{
-    return 0;
-}
-#endif
-
-/* The ONE place a TCP socket is opened: the per-fd platform options
- * ride here, so no later call site (the walk's
- * per-attempt arm, the async connect) can forget them. On BSD/macOS
- * that option is what keeps a write into a closed peer from raising
- * SIGPIPE inside a TLS backend's own write() — see sigpipe.h. The
- * other is close-on-exec: a socket that outlives one exchange (the
- * keep-alive pool) sits idle exactly while tools run, and children
- * inherit every descriptor today; a child holding the fd past our
- * close() never lets the peer see the FIN. Returns -1 with errno/WSA
- * error set, exactly like socket(). */
-static int http_socket_open(int fam)
-{
-#ifdef _WIN32
-    /* Plain socket() creates an INHERITABLE handle by default; the
-     * WSASocket flag is the one place inheritance is refused. */
-    int fd = (int)WSASocketW(fam, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
-                             WSA_FLAG_OVERLAPPED |
-                                 WSA_FLAG_NO_HANDLE_INHERIT);
-#else
-#ifdef SOCK_CLOEXEC
-    int fd = socket(fam, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
-#else
-    int fd = socket(fam, SOCK_STREAM, IPPROTO_TCP);
-#endif
-    /* Belt and braces: where SOCK_CLOEXEC does not exist, and as
-     * insurance where it does, FD_CLOEXEC lands either way. */
-    int fl = fcntl(fd, F_GETFD);
-    if (fl >= 0)
-        (void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
-#endif
-    if (fd < 0)
-        return -1;
-    /* Best effort: where the option does not exist this is a no-op, and
-     * where it does, a refusal (EBADF, ENOPROTOOPT) means the platform
-     * is not what the header describes — the transport's own writes are
-     * guarded independently, so the fd is still usable. */
-    (void)http_socket_quiet_sigpipe(fd);
-    return fd;
 }
 
 /* The Host header value for `host` at `port` over plain or TLS: the bare
@@ -209,282 +133,10 @@ int http_host_header_value(const char *host, int port, int tls, char *out,
     return 0;
 }
 
-/* The Host header value and the connection's host are set at alloc time
- * (transport.c); socket.c only fills the fd and framing state. */
-/* Flip a socket non-blocking (portable). */
-static int socket_set_nonblocking(int fd)
-{
-#ifdef _WIN32
-    u_long mode = 1;
-    return ioctlsocket(fd, FIONBIO, &mode) == 0 ? 0 : -1;
-#else
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0)
-        return -1;
-    return fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 ? -1 : 0;
-#endif
-}
-
-/* ---------------------------------------------------------------- */
-/* The bounded connect walk                                          */
-/* ---------------------------------------------------------------- */
-
-/* Address-family text for the walk's diagnostics — the shared
- * vocabulary (http_family_name), mapped from a sockaddr's family. */
-static const char *addr_family_name(const struct sockaddr_storage *a)
-{
-    if (a->ss_family == AF_INET6)
-        return http_family_name(HTTP_FAMILY_V6);
-    if (a->ss_family == AF_INET)
-        return http_family_name(HTTP_FAMILY_V4);
-    return "address";
-}
-
-/* Resolve host:port into conn->conn_addrs (the first
- * HTTP_CONNECT_MAX_ADDRS of the resolver's order). The list comes from
- * the small address cache when it has it and from getaddrinfo
- * otherwise; the connect policy filters it per connection. Returns 0 on
- * success, -1 on failure (err_detail stamped). */
-int http_socket_resolve_addrs(HttpConnection *conn, const char *host, int port)
-{
-    struct sockaddr_storage list[HTTP_ADDR_CACHE_MAX_ADDRS];
-    unsigned list_lens[HTTP_ADDR_CACHE_MAX_ADDRS];
-
-    memset(conn->conn_attempt_reason, 0, sizeof(conn->conn_attempt_reason));
-
-    int n_list =
-        http_addr_cache_get(host, port, list, list_lens, HTTP_ADDR_CACHE_MAX_ADDRS);
-    if (n_list == 0) {
-        char portstr[8];
-        snprintf(portstr, sizeof(portstr), "%d", port);
-        struct addrinfo hints, *res = NULL, *ai;
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        hints.ai_protocol = IPPROTO_TCP;
-        int grc = getaddrinfo(host, portstr, &hints, &res);
-        if (grc != 0 || !res) {
-            conn_set_err_detail(conn, "DNS: %s: %s", host,
-                                grc != 0 ? gai_strerror(grc) : "no addresses");
-            return -1;
-        }
-        for (ai = res; ai && n_list < HTTP_ADDR_CACHE_MAX_ADDRS; ai = ai->ai_next) {
-            if ((size_t)ai->ai_addrlen > sizeof(struct sockaddr_storage))
-                continue;
-            memcpy(&list[n_list], ai->ai_addr, ai->ai_addrlen);
-            list_lens[n_list] = (unsigned)ai->ai_addrlen;
-            n_list++;
-        }
-        freeaddrinfo(res);
-        if (n_list == 0) {
-            conn_set_err_detail(conn, "DNS: %s: no usable addresses", host);
-            return -1;
-        }
-        http_addr_cache_put(host, port, list, list_lens, n_list);
-    }
-
-    if (conn->connect_policy & HTTP_CONNECT_POLICY_PUBLIC_ONLY) {
-        int kept = 0;
-        for (int i = 0; i < n_list; i++) {
-            const struct sockaddr_storage *a = &list[i];
-            int public = 0;
-            if (a->ss_family == AF_INET) {
-                const struct sockaddr_in *sin =
-                    (const struct sockaddr_in *)a;
-                unsigned char b[4];
-                memcpy(b, &sin->sin_addr.s_addr, sizeof(b));
-                public = http_addr_is_public(4, b);
-            } else if (a->ss_family == AF_INET6) {
-                const struct sockaddr_in6 *sin6 =
-                    (const struct sockaddr_in6 *)a;
-                public = http_addr_is_public(6, sin6->sin6_addr.s6_addr);
-            }
-            if (!public)
-                continue;
-            if (kept != i) {
-                list[kept] = list[i];
-                list_lens[kept] = list_lens[i];
-            }
-            kept++;
-        }
-        if (kept == 0) {
-            conn_set_err_detail(conn, "non-public address refused for %s",
-                                host);
-            return -1;
-        }
-        n_list = kept;
-    }
-
-    int n = n_list < HTTP_CONNECT_MAX_ADDRS ? n_list : HTTP_CONNECT_MAX_ADDRS;
-    if (n == 0) {
-        conn_set_err_detail(conn, "DNS: %s: no usable addresses", host);
-        return -1;
-    }
-    for (int i = 0; i < n; i++) {
-        memcpy(&conn->conn_addrs[i], &list[i], list_lens[i]);
-        conn->conn_addr_lens[i] = list_lens[i];
-    }
-    conn->conn_n_addrs = n;
-    conn->conn_addr_idx = 0;
-    return 0;
-}
-
-/* Start attempt `idx`: close the socket the previous attempt left,
- * open a fresh one, put connect() in flight non-blocking, and stamp
- * the monotonic attempt start. Returns 0 when the attempt is in
- * flight (or already connected synchronously), -1 when even the
- * socket could not be created. */
-void http_socket_arm_attempt(HttpConnection *conn, int idx)
-{
-    if (conn->fd >= 0)
-        http_socket_shutdown(conn->fd);
-    conn->fd = -1;
-    conn->conn_addr_idx = idx;
-    conn->conn_attempt_t0 = ditty_monotonic_seconds();
-    if (idx < 0 || idx >= conn->conn_n_addrs)
-        return;
-    int fam = conn->conn_addrs[idx].ss_family;
-    int fd = http_socket_open(fam);
-    if (fd < 0)
-        return;
-    if (socket_set_nonblocking(fd) != 0) {
-        http_socket_shutdown(fd);
-        return;
-    }
-    conn->fd = fd;
-    conn->addr_len = conn->conn_addr_lens[idx];
-    connect(fd, (struct sockaddr *)&conn->conn_addrs[idx], conn->addr_len);
-    /* Whether EINPROGRESS or an immediate verdict, the probe below
-     * classifies it — the two-stage probe tolerates both. */
-}
-
-/* Human text of the current attempt's target, for err_detail. */
-static void target_text(const HttpConnection *conn, char *out, size_t cap)
-{
-    const char *host = conn->tls_host[0] ? conn->tls_host : "?";
-    if (conn->conn_n_addrs > 0 && conn->conn_addr_idx >= 0 &&
-        conn->conn_addr_idx < conn->conn_n_addrs) {
-        snprintf(out, cap, "%s (%s)", host,
-                 addr_family_name(&conn->conn_addrs[conn->conn_addr_idx]));
-    } else {
-        snprintf(out, cap, "%s", host);
-    }
-}
-
-/* Numeric text of attempt `idx`: "104.18.2.3 (IPv4)". The exhaustion
- * summary needs this — two A records of one family are distinguished by
- * their address, which target_text's "<host> (IPv4)" cannot do. */
-static void attempt_text(const HttpConnection *conn, int idx, char *out,
-                         size_t cap)
-{
-    if (idx < 0 || idx >= conn->conn_n_addrs) {
-        snprintf(out, cap, "%.90s",
-                 conn->tls_host[0] ? conn->tls_host : "?");
-        return;
-    }
-    char addr[64];
-    addr[0] = '\0';
-    const struct sockaddr_storage *a = &conn->conn_addrs[idx];
-    if (getnameinfo((const struct sockaddr *)a, (socklen_t)conn->conn_addr_lens[idx],
-                    addr, (socklen_t)sizeof(addr), NULL, 0,
-                    NI_NUMERICHOST) != 0)
-        addr[0] = '\0';
-    if (addr[0])
-        snprintf(out, cap, "%s (%s)", addr, addr_family_name(a));
-    else
-        snprintf(out, cap, "%.80s (%s)",
-                 conn->tls_host[0] ? conn->tls_host : "?",
-                 addr_family_name(a));
-}
-
-/* Remember why attempt `idx` was abandoned, for walk_fail's summary.
- * `reason` is the bare cause (errno text, the budget verdict), never the
- * "connect host: " prefix. */
-static void record_attempt_reason(HttpConnection *conn, int idx,
-                                  const char *reason)
-{
-    if (!conn || idx < 0 || idx >= HTTP_CONNECT_MAX_ADDRS)
-        return;
-    char at[96];
-    attempt_text(conn, idx, at, sizeof(at));
-    snprintf(conn->conn_attempt_reason[idx],
-             sizeof(conn->conn_attempt_reason[idx]), "%.50s: %.40s", at,
-             reason && *reason ? reason : "failed");
-}
-
-/* A dead peer reached AFTER the connect probe said "connected" (macOS
- * 26's re-connect hint can answer 0/EISCONN before SO_ERROR carries the
- * RST) fails in SEND or READ, not in the walk. Such a failure is still
- * a failure of the DIAL, so it names the target the same way the walk's
- * "connect <target>: ..." details do: the always-set contract's reason
- * must never be a bare "read: Connection reset by peer". Capture the
- * errno-derived reason BEFORE calling this — target_text's snprintf
- * may touch errno. */
 static void conn_target_detail(HttpConnection *conn, const char *stage,
                                const char *reason)
 {
-    char target[300];
-    target_text(conn, target, sizeof(target));
-    conn_set_err_detail(conn, "%s %s: %s", stage, target, reason);
-}
-
-/* Exhaustion report: every address in the walk failed or went silent.
- * The detail names the host, the number of attempts and EACH attempt's
- * address, family and cause (record_attempt_reason), so the error text
- * carries the whole walk on its own. */
-static void walk_fail(HttpConnection *conn)
-{
-    char target[300];
-    target_text(conn, target, sizeof(target));
-    /* Join the recorded reasons in address order (the walk visits them
-     * so). A list that will not fit ends with a marker instead of a
-     * silently cut reason. */
-    char list[200];
-    size_t used = 0;
-    list[0] = '\0';
-    int cut = 0;
-    for (int i = 0; i < conn->conn_n_addrs && i < HTTP_CONNECT_MAX_ADDRS; i++) {
-        const char *r = conn->conn_attempt_reason[i];
-        if (!r[0])
-            continue;
-        const char *sep = used ? "; " : "";
-        size_t sl = strlen(sep);
-        size_t rl = strlen(r);
-        if (used + sl + rl + 5 > sizeof(list)) { /* "; ..." + NUL */
-            cut = 1;
-            break;
-        }
-        memcpy(list + used, sep, sl);
-        used += sl;
-        memcpy(list + used, r, rl);
-        used += rl;
-        list[used] = '\0';
-    }
-    if (cut) {
-        memcpy(list + used, "; ...", 5);
-        used += 5;
-        list[used] = '\0';
-    }
-    /* Compose through the capped helper: a long host or reason is
-     * expected to overrun HTTP_ERR_DETAIL_MAX, and conn_set_err_detail's
-     * vsnprintf truncates the tail by contract (a diagnostic, not data). */
-    if (list[0])
-        conn_set_err_detail(conn, "connect %s: all %d attempt%s failed — %s",
-                            target, conn->conn_n_addrs,
-                            conn->conn_n_addrs == 1 ? "" : "s", list);
-    else
-        conn_set_err_detail(conn, "connect %s: all %d attempt%s failed",
-                            target, conn->conn_n_addrs,
-                            conn->conn_n_addrs == 1 ? "" : "s");
-    conn->addr_len = 0;
-}
-
-/* Is the per-address budget spent? (The black-hole detector — every
- * attempt that is still EALREADY/EWOULDBLOCK past this is moved on.) */
-static int attempt_budget_spent(const HttpConnection *conn)
-{
-    return (ditty_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0 >=
-           (double)conn->connect_timeout_ms;
+    conn_set_err_detail(conn, "%s %s: %s", stage, conn->tls_host, reason);
 }
 
 /* See http_connection_wait_ms (transport.h). Two phases have an
@@ -509,126 +161,36 @@ int http_socket_wait_ms(const HttpConnection *conn)
                                        conn->handshake_timeout_ms);
         return left < 0 ? 0 : (left == 0 ? -1 : left);
     }
-    if (conn->phase != HTTP_CONN_CONNECTING)
-        return -1;
-    int budget = conn->connect_timeout_ms;
-    double left =
-        (double)budget - (ditty_monotonic_seconds() - conn->conn_attempt_t0) * 1000.0;
-    if (left <= 0)
-        return 0; /* spent: the next step advances the walk */
-    if (left > (double)budget)
-        return budget; /* clock skew / not armed: never overshoot */
-    /* A sub-millisecond remainder must NOT truncate to 0: 0 means
-     * "due now" to the caller (the tick steps on it), but a step with
-     * 0.9 ms of budget still unspent finds the attempt in flight and
-     * does nothing — and a tick-driven loop waits 0 ms before asking
-     * again, so the budget is never crossed and the walk spins
-     * forever. agent.c's inactivity deadline carries the same guard;
-     * report 1 ms and wake again instead. */
-    int ms = (int)left;
-    if (ms == 0)
-        ms = 1;
-    return ms;
+    if (conn->phase == HTTP_CONN_CONNECTING)
+        return ditty_dial_wait_ms(&conn->dial);
+    return -1;
 }
 
-/* Advance from the attempt at conn_addr_idx to the next address.
- * Returns 0 if a new attempt is in flight, -1 when the walk is
- * exhausted. */
-static int walk_next(HttpConnection *conn)
-{
-    conn->conn_addr_idx++;
-    if (conn->conn_addr_idx >= conn->conn_n_addrs)
-        return -1;
-    http_socket_arm_attempt(conn, conn->conn_addr_idx);
-    return conn->fd >= 0 ? 0 : walk_next(conn);
-}
-
-/* One step of the CONNECTING phase machine: 1 = connected, 0 = still
- * in flight (or re-armed on the next address), -1 = all failed.
- *
- * The loop is what makes the walk transparent to the caller: an
- * address that fails instantly (refused) or that burned its budget is
- * replaced within the same step, so the phase machine only ever sees
- * "in flight" or "connected" — except for the final verdict, which
- * carries the summary. */
-int http_socket_connect_walk(HttpConnection *conn)
-{
-    for (;;) {
-        if (conn->fd < 0)
-            http_socket_arm_attempt(conn, conn->conn_addr_idx);
-        if (conn->fd < 0) {
-            /* Capture the error text before target_text(): its
-             * snprintf may touch errno. */
-            const char *reason = http_sock_errstr();
-            char target[300];
-            target_text(conn, target, sizeof(target));
-            conn_set_err_detail(conn, "socket for %s: %s", target, reason);
-            record_attempt_reason(conn, conn->conn_addr_idx, reason);
-            if (walk_next(conn) == 0)
-                continue;
-            walk_fail(conn);
-            return -1;
-        }
-        int probe = http_socket_connect_probe(conn);
-        if (probe == 1) {
-            conn->addr_len = 0;
-            return 1;
-        }
-        if (probe < 0) {
-            /* An INSTANT failure (refused, unreachable) is not
-             * evidence about the family: a refusal means the family
-             * does reach the peer. Only silence — the budget — is. */
-            /* Capture the probe's verdict before target_text():
-             * its snprintf may touch errno. */
-            const char *reason = http_sock_errstr();
-            char target[300];
-            target_text(conn, target, sizeof(target));
-            conn_set_err_detail(conn, "connect %s: %s", target, reason);
-            record_attempt_reason(conn, conn->conn_addr_idx, reason);
-            if (walk_next(conn) == 0)
-                continue;
-            walk_fail(conn);
-            return -1;
-        }
-        /* In flight. A black-holed address (no RST, no SYN-ACK) never
-         * fails — the budget is what moves the walk on. */
-        if (attempt_budget_spent(conn)) {
-            char target[300];
-            target_text(conn, target, sizeof(target));
-            /* Name the knob: the budget is per address and configurable,
-             * and a tool worker sees only this line — "timed out after
-             * 750 ms" alone reads like the request's own deadline. */
-            char why[80];
-            snprintf(why, sizeof(why), "timed out after %d ms (connect_timeout)",
-                     conn->connect_timeout_ms);
-            conn_set_err_detail(conn, "connect %s: %s", target, why);
-            record_attempt_reason(conn, conn->conn_addr_idx, why);
-            if (walk_next(conn) == 0)
-                continue;
-            walk_fail(conn);
-            return -1;
-        }
-        return 0;
-    }
-}
-
-/* The dial on an EXISTING connection: resolve (the addr_cache makes a
- * repeat free), arm attempt 0, phase CONNECTING. The async connect
- * calls it on a fresh connection today; the stale-reuse redial calls
- * it later on a connection whose exchange died before a response
- * byte — by then its fd and TLS context are closed and the retained
- * req_buf drains after the (new) handshake. The walk state is the
- * caller's to have reset; only what THIS dial owns is set here.
- * Returns 0 or -1 (err_detail stamped, never tapped — a caller that
- * closes on it taps "connect"). */
+/* The dial on an EXISTING connection: resolve, start the walk, phase
+ * CONNECTING. Returns 0 or -1 (err_detail stamped). */
 static int begin_dial(HttpConnection *conn)
 {
-    conn->addr_len = 0; /* the walk's "attempt in flight" flag */
-    if (http_socket_resolve_addrs(conn, conn->tls_host, conn->port) != 0)
+    DittyAddr addrs[16];
+    char err[HTTP_ERR_DETAIL_MAX] = "";
+    int n = ditty_net_resolve(NULL, conn->tls_host, conn->port, addrs, 16, err,
+                              sizeof(err));
+    if (n <= 0) {
+        conn_set_err_detail(conn, "%s", err);
         return -1;
-    http_socket_arm_attempt(conn, 0);
-    if (conn->fd < 0) {
-        conn_set_err_detail(conn, "socket (attempt 1): %s", http_sock_errstr());
+    }
+    if (conn->connect_policy & HTTP_CONNECT_POLICY_PUBLIC_ONLY) {
+        n = ditty_net_keep_public(addrs, n);
+        if (n == 0) {
+            conn_set_err_detail(conn, "non-public address refused for %s",
+                                conn->tls_host);
+            return -1;
+        }
+    }
+    ditty_dial_start(&conn->dial, addrs, n, conn->connect_timeout_ms);
+    /* Open the first socket now, so a source exists right after start(). */
+    if (ditty_dial_step(&conn->dial) < 0) {
+        conn_set_err_detail(conn, "connect %s: %s", conn->tls_host,
+                            conn->dial.error);
         return -1;
     }
     conn->phase = HTTP_CONN_CONNECTING;
@@ -637,8 +199,7 @@ static int begin_dial(HttpConnection *conn)
 
 /* Async connect: non-blocking socket, connect() in flight, the rest
  * of the address list kept on the connection so the CONNECTING phase
- * can move on when one address is black-holed (the bounded walk —
- * see http_connect_async's contract in transport.h). */
+ * can move on when one address is black-holed. */
 HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
                                           int port, unsigned policy,
                                           HttpConnectInfo *info)
@@ -646,14 +207,6 @@ HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
     if (info) {
         info->status = HTTP_OK;
         info->detail[0] = '\0';
-    }
-    if (socket_init() != 0) {
-        if (info) {
-            info->status = HTTP_ERR_SOCKET;
-            snprintf(info->detail, sizeof(info->detail),
-                     "WSAStartup failed");
-        }
-        return NULL;
     }
 
     HttpConnection *conn = http_connection_alloc(pool, host, port, policy);
@@ -674,108 +227,6 @@ HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
         return NULL;
     }
     return conn;
-}
-
-/* Completion probe for the CONNECTING phase. Platform-divergent,
- * because the platforms disagree on how an async connect reports
- * completion AND failure:
- *
- *  - POSIX: SO_ERROR is the truth about a FINISHED attempt — the
- *    socket carries the refusal (ECONNREFUSED and friends) the
- *    moment the RST lands, and it is the only channel that says so
- *    on every kernel. The re-connect is only a hint about the
- *    state, and it is not a reliable one: macOS 26 answers a
- *    re-connect on a REFUSED socket with 0 (or EISCONN) — "connected"
- *    — where the older kernels answered the refusal itself. A probe
- *    that trusts the re-connect turns a refusal into a live
- *    connection, and the first write into a dead peer (SIGPIPE on
- *    macOS). So the socket's own error is asked FIRST, and the
- *    re-connect only separates "connected" from "still in flight".
- *  - Winsock/MSYS2: a FAILED non-blocking connect keeps answering
- *    WSAEWOULDBLOCK on re-connect forever, and on MSYS2 SO_ERROR
- *    can stay 0 past the RST — neither channel carries the
- *    refusal. Winsock's one deterministic channel is select():
- *    a failed connect reports in the EXCEPTION set (exceptfds),
- *    and SO_ERROR IS set once select has flagged it. So the probe
- *    is select(w, e) on a 0-timeout: exception = failed (read
- *    SO_ERROR for the reason), write = completed (verify SO_ERROR
- *    in case completion carried an error), neither = in flight.
- *
- * Returns: 1 = connected, 0 = still in flight, -1 = failed. */
-int http_socket_connect_probe(HttpConnection *conn)
-{
-    if (!conn || conn->fd < 0 || conn->addr_len == 0)
-        return -1;
-#ifdef _WIN32
-    fd_set w, e;
-    struct timeval tv = { 0, 0 };
-    FD_ZERO(&w);
-    FD_ZERO(&e);
-    FD_SET(conn->fd, &w);
-    FD_SET(conn->fd, &e);
-    if (select(0, NULL, &w, &e, &tv) == SOCKET_ERROR)
-        return -1;
-    if (FD_ISSET(conn->fd, &e)) {
-        /* Failed: SO_ERROR carries the reason once select flagged. */
-        int soerr = 0;
-        socklen_t sl = sizeof(soerr);
-        getsockopt(conn->fd, SOL_SOCKET, SO_ERROR, (char *)&soerr, &sl);
-        (void)soerr; /* the reason is diagnostic; the verdict is fail */
-        return -1;
-    }
-    if (FD_ISSET(conn->fd, &w)) {
-        /* Writable: completed — but completion can carry an error. */
-        int soerr = 0;
-        socklen_t sl = sizeof(soerr);
-        getsockopt(conn->fd, SOL_SOCKET, SO_ERROR, (char *)&soerr, &sl);
-        if (soerr != 0)
-            return -1;
-        return 1;
-    }
-    return 0; /* neither set: still genuinely in flight */
-#else
-    if (conn->conn_addr_idx < 0 || conn->conn_addr_idx >= conn->conn_n_addrs)
-        return -1;
-    /* The socket's own error first: a refusal is recorded there the
-     * moment the RST lands, and it is the one channel that says so on
-     * every kernel. errno carries the reason out to the detail. */
-    int soerr = 0;
-    socklen_t sl = sizeof(soerr);
-    getsockopt(conn->fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
-    if (soerr != 0) {
-        errno = soerr;
-        return -1; /* the attempt failed; SO_ERROR has the reason */
-    }
-    /* The hint: the re-connect separates "connected" from "in flight".
-     * Its positive answer is not trusted on its own: macOS 26 answers a
-     * re-connect on a socket whose refusal landed AFTER the SO_ERROR
-     * read above with 0 (or EISCONN) — "connected" — instead of the
-     * refusal, so a probe that only asks connect() hands a dead dial to
-     * SEND (the walk's notice never fires and the exchange fails). The
-     * PEER is the ground truth: a socket with no peer is not connected,
-     * whatever connect() answered, and the attempt fails here so the
-     * walk moves on to the next address. */
-    int rc = connect(conn->fd,
-                     (struct sockaddr *)&conn->conn_addrs[conn->conn_addr_idx],
-                     conn->addr_len);
-    if (rc == 0 || errno == EISCONN) {
-        struct sockaddr_storage peer;
-        socklen_t plen = sizeof(peer);
-        if (getpeername(conn->fd, (struct sockaddr *)&peer, &plen) == 0)
-            return 1;
-        /* No peer: the refusal raced the probe. Report its own reason
-         * (SO_ERROR may still carry it) rather than getpeername's
-         * ENOTCONN, so the failure detail names the refusal. */
-        int after = 0;
-        socklen_t al = sizeof(after);
-        getsockopt(conn->fd, SOL_SOCKET, SO_ERROR, &after, &al);
-        errno = after ? after : ECONNREFUSED;
-        return -1;
-    }
-    if (errno != EALREADY)
-        return -1; /* POSIX: the re-connect carries the failure */
-    return 0;      /* genuinely still in flight */
-#endif
 }
 
 /* ---------------------------------------------------------------- */
@@ -927,7 +378,7 @@ static int conn_redial(HttpConnection *conn)
         http_sigpipe_guard_leave(&sp, 1);
     }
     conn->tls_ctx = NULL;
-    http_socket_shutdown(conn->fd);
+    ditty_net_close(conn->fd);
     conn->fd = -1;
     reset_response_state(conn);
     conn->req_off = 0; /* the retained req_buf drains after the dial */
@@ -954,7 +405,9 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
                                      size_t n_headers, const char *body,
                                      size_t body_len)
 {
-    if (!conn || conn->fd < 0 || !method || !path)
+    if (!conn || !method || !path)
+        return HTTP_ERR_PROTOCOL;
+    if (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING)
         return HTTP_ERR_PROTOCOL;
 
     /* Serialize into the owned buffer: request line + headers +
@@ -1831,17 +1284,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
     }
 }
 
-void http_socket_shutdown(int fd)
-{
-    if (fd < 0)
-        return;
-#ifdef _WIN32
-    closesocket(fd);
-#else
-    close(fd);
-#endif
-}
-
 long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
 {
     HttpSigpipeGuard sp;
@@ -1868,7 +1310,7 @@ long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
 #ifdef MSG_NOSIGNAL
     const int flags = MSG_NOSIGNAL; /* Linux and friends: same effect, per call */
 #else
-    const int flags = 0; /* BSD/macOS: http_socket_open set SO_NOSIGPIPE */
+    const int flags = 0; /* BSD/macOS: ditty/net sets SO_NOSIGPIPE */
 #endif
     http_sigpipe_guard_enter(&sp);
     do {

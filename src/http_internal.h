@@ -61,10 +61,6 @@ typedef struct HttpConnectInfo
 #define HTTP_READ_WOULD_BLOCK  (-2)
 #define HTTP_WRITE_WOULD_BLOCK (-3)
 
-/* Internal source kind for a Waitable HANDLE (never produced by the
- * HTTP transport, kept so the shared wait helper compiles). */
-#define HTTP_SRC_HANDLE 2
-
 /* Response head facts on the connection. content_type is fixed-size
  * (memory-reuse: no per-response malloc). */
 typedef struct HttpResponse
@@ -173,30 +169,8 @@ HttpConnection *http_connect_async_policy(const char *host, int port,
                                           HttpTransportMode mode,
                                           unsigned policy, HttpConnectInfo *info,
                                           HttpPool *pool);
-const char *http_family_name(int family);
-#define HTTP_FAMILY_V4 1 /* AF_INET */
-#define HTTP_FAMILY_V6 2 /* AF_INET6 */
 
-/* Readiness wait over a set of HttpSources: 0 = ready, 1 = timeout,
- * -1 = error / nothing to wait on. */
-int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms);
 HttpSource http_source_none(void);
-
-/* Blocking pump over the step/fill/wait contract (request_run uses it). */
-#define HTTP_DRIVE_POLL_MS      10
-#define HTTP_DRIVE_IDLE_CAP_MS  1000
-#define HTTP_DRIVE_WAIT_SOURCES 32
-
-typedef struct HttpDrive
-{
-    void *ctx;
-    int (*step)(void *ctx);
-    size_t (*fill)(const void *ctx, HttpSource *out, size_t cap);
-    int (*wait_ms)(const void *ctx);
-    void (*after_wait)(void *ctx);
-} HttpDrive;
-
-void http_drive_run(const HttpDrive *d);
 
 /* ---------------------------------------------------------------- */
 /* Socket/framing surface (http_socket.c)                           */
@@ -206,7 +180,6 @@ void http_drive_run(const HttpDrive *d);
  * omitted, IPv6 bracketed). 0 on success, -1 on failure. */
 int http_host_header_value(const char *host, int port, int tls, char *out,
                            size_t cap);
-int http_socket_connect_probe(HttpConnection *conn);
 HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
                                      const char *path,
                                      const HttpRequestHeader *headers,
@@ -217,12 +190,8 @@ int http_socket_wait_ms(const HttpConnection *conn);
 long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len);
 HttpStatus http_socket_head_step(HttpConnection *conn);
 int http_socket_body_framing_end(const HttpConnection *conn);
-void http_socket_shutdown(int fd);
 int http_handshake_left(double t0, int budget_ms);
 const char *http_handshake_timeout_reason(int budget_ms);
-int http_socket_resolve_addrs(HttpConnection *conn, const char *host, int port);
-void http_socket_arm_attempt(HttpConnection *conn, int idx);
-int http_socket_connect_walk(HttpConnection *conn);
 long http_conn_write(HttpConnection *conn, const char *buf, size_t len);
 long http_conn_read(HttpConnection *conn, char *buf, size_t len);
 const char *http_sock_errstr(void);

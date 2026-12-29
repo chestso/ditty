@@ -751,45 +751,25 @@ int http_request_wait_ms(const HttpRequest *req)
     return ms;
 }
 
-typedef struct RunCtx
-{
-    HttpRequest *req;
-    HttpStatus status;
-} RunCtx;
-
-static int run_step(void *vp)
-{
-    RunCtx *c = vp;
-    c->status = http_request_step(c->req);
-    return c->status == HTTP_PENDING;
-}
-
-static size_t run_fill(const void *vp, HttpSource *out, size_t cap)
-{
-    const RunCtx *c = vp;
-    if (!cap)
-        return 0;
-    HttpSource src;
-    if (!http_request_source(c->req, &src))
-        return 0;
-    out[0] = src;
-    return 1;
-}
-
-static int run_wait_ms(const void *vp)
-{
-    const RunCtx *c = vp;
-    return http_request_wait_ms(c->req);
-}
-
 HttpStatus http_request_run(HttpRequest *req)
 {
     if (!req)
         return HTTP_ERR_PROTOCOL;
-    RunCtx c = { req, HTTP_PENDING };
-    HttpDrive d = { &c, run_step, run_fill, run_wait_ms, NULL };
-    http_drive_run(&d);
-    return c.status;
+    HttpStatus st;
+    /* on_done may free req: only touch it while PENDING. */
+    while ((st = http_request_step(req)) == HTTP_PENDING) {
+        int ms = http_request_wait_ms(req);
+        if (ms == 0)
+            continue;
+        if (ms < 0 || ms > 1000)
+            ms = 1000;
+        HttpSource src;
+        if (http_request_source(req, &src))
+            ditty_net_wait(src.handle, src.flags, ms);
+        else
+            ditty_net_wait(-1, 0, ms < 10 ? ms : 10);
+    }
+    return st;
 }
 
 /* ---------------------------------------------------------------- */

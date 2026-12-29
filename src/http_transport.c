@@ -103,19 +103,6 @@ const char *http_handshake_timeout_reason(int budget_ms)
     return buf;
 }
 
-/* Address-family vocabulary shared by the walk's diagnostics. */
-const char *http_family_name(int family)
-{
-    if ((family & (HTTP_FAMILY_V4 | HTTP_FAMILY_V6)) ==
-        (HTTP_FAMILY_V4 | HTTP_FAMILY_V6))
-        return "IPv4+IPv6";
-    if (family & HTTP_FAMILY_V6)
-        return "IPv6";
-    if (family & HTTP_FAMILY_V4)
-        return "IPv4";
-    return "none";
-}
-
 /* Record a failure and stamp the in-memory detail. */
 static void conn_fail(HttpConnection *conn, HttpStatus status, const char *fmt,
                       ...)
@@ -254,79 +241,54 @@ HttpConnPhase http_connection_phase(const HttpConnection *conn)
 
 HttpSource http_connection_source(HttpConnection *conn)
 {
-    /* A connection's handle is always a socket: a descriptor on
-     * POSIX, a Windows SOCKET (which WSAEventSelect binds). */
+    HttpSource s = http_source_none();
 #ifdef _WIN32
-    HttpSource i = { -1, 0, HTTP_SRC_SOCKET };
-#else
-    HttpSource i = { -1, 0, HTTP_SRC_FD };
+    s.kind = HTTP_SRC_SOCKET;
 #endif
-    if (!conn || conn->fd < 0)
-        return i;
-    i.handle = (intptr_t)conn->fd;
+    if (!conn)
+        return s;
     switch (conn->phase) {
     case HTTP_CONN_CONNECTING:
-        i.flags = HTTP_IO_WRITE; /* writability = completion */
+        s.handle = conn->dial.n ? conn->dial.sock : -1;
+        s.flags = HTTP_IO_WRITE;
         break;
     case HTTP_CONN_HANDSHAKE:
-        /* The backend's declared direction, and nothing else. A
-         * connected socket is writable almost always, so a standing
-         * WRITE here would busy-loop the runtime; READ is the safe
-         * default a backend that reported nothing gets. */
-        i.flags = conn->hs_want_write ? HTTP_IO_WRITE : HTTP_IO_READ;
+        s.handle = conn->fd;
+        s.flags = conn->hs_want_write ? HTTP_IO_WRITE : HTTP_IO_READ;
         break;
     case HTTP_CONN_SENDING:
-        i.flags = conn->want;
-        break;
     case HTTP_CONN_READING:
-    case HTTP_CONN_IDLE:
+        s.handle = conn->fd;
+        s.flags = conn->want;
+        break;
     default:
-        /* READING with a request on the wire: wait for the response.
-         * IDLE after the connect completed with no request queued:
-         * nothing to wait for — READ would busy-loop on EOF. */
-        i.flags = conn->phase == HTTP_CONN_READING ? conn->want : 0;
-        if (i.flags == 0)
-            i.handle = -1;
         break;
     }
-    return i;
+    if (s.handle < 0 || !s.flags) {
+        s.handle = -1;
+        s.flags = 0;
+    }
+    return s;
 }
 
 HttpStatus http_connection_step(HttpConnection *conn)
 {
-    if (!conn || conn->fd < 0)
+    if (!conn || (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING))
         return HTTP_ERR_SOCKET;
 
     switch (conn->phase) {
     case HTTP_CONN_CONNECTING:
     {
-        /* Bounded address walk: the attempt at conn_addr_idx is
-         * probed (1 = connected, 0 = in flight, -1 = failed). An
-         * in-flight attempt that has burned the per-address budget
-         * (a black-holed address: no RST, no SYN-ACK — an IPv6
-         * address on an IPv4-only network) is abandoned for the next
-         * one; the walk reports that with a tap notice, so the UI can
-         * say something instead of going silent for a minute. */
-        int w = http_socket_connect_walk(conn);
+        int w = ditty_dial_step(&conn->dial);
         if (w == 0)
             return HTTP_PENDING;
         if (w < 0) {
-            char detail[HTTP_ERR_DETAIL_MAX];
-            snprintf(detail, sizeof(detail), "%s",
-                     conn->err_detail[0] ? conn->err_detail : "connect failed");
-            /* The walk is over: leave CONNECTING, or the deadline seam
-             * (http_connection_wait_ms) keeps reporting "budget spent" and
-             * a caller that keeps stepping would never see the end. */
             conn->phase = HTTP_CONN_IDLE;
-            conn_fail(conn, HTTP_ERR_SOCKET, "%s", detail);
+            conn_fail(conn, HTTP_ERR_SOCKET, "connect %s: %s", conn->tls_host,
+                      conn->dial.error);
             return HTTP_ERR_SOCKET;
         }
-        /* Connect complete: the address walk's part is over (no probe
-         * target), and the next phase takes over — the TLS handshake's
-         * first attempt here, or the queued request's first drain. The
-         * bare hostname (no port) is what the handshake uses: SNI/cert
-         * verification. */
-        conn->addr_len = 0;
+        conn->fd = (int)ditty_dial_take(&conn->dial);
         if (conn->tls) {
             conn->phase = HTTP_CONN_HANDSHAKE;
             conn->hs_t0 = ditty_monotonic_seconds();
@@ -389,8 +351,8 @@ void http_connection_close_channel(HttpConnection *conn)
     }
     conn->tls_ctx = NULL;
     conn->tls = NULL;
-    if (conn->fd >= 0)
-        http_socket_shutdown(conn->fd);
+    ditty_dial_close(&conn->dial);
+    ditty_net_close(conn->fd);
     conn->fd = -1;
 }
 
@@ -835,214 +797,10 @@ int http_connection_wait_ms(const HttpConnection *conn)
     return http_socket_wait_ms(conn);
 }
 
-#ifdef _WIN32
-/* The mixed-set poll slice: a Windows wait set holding both sockets and
- * waitable handles cannot be waited on in one call, so the sockets get
- * the select and the handles are polled between slices (≤ 20 wakeups/s,
- * only while a background job is live). */
-#define HTTP_SRC_MIXED_SLICE_MS 50
-
-/* The set-size bound: the source pool is 32 (nacre's TUI_IO_SOURCE_MAX),
- * and WaitForMultipleObjects refuses more than 64. */
-#define HTTP_SRC_WAIT_MAX 64
-
-/* select() over the socket sources of `set`: 0 = ready, 1 = timed out
- * (or interrupted, which the caller re-loops), -1 = error / nothing to
- * wait on. */
-static int wait_sockets_w32(const HttpSource *const *set, size_t n,
-                            int timeout_ms)
-{
-    fd_set r, w, e;
-    FD_ZERO(&r);
-    FD_ZERO(&w);
-    FD_ZERO(&e);
-    int has_r = 0, has_w = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (set[i]->handle < 0 || set[i]->flags == 0)
-            continue;
-        if (set[i]->flags & HTTP_IO_READ) {
-            FD_SET((SOCKET)set[i]->handle, &r);
-            has_r = 1;
-        }
-        if (set[i]->flags & HTTP_IO_WRITE) {
-            FD_SET((SOCKET)set[i]->handle, &w);
-            /* A failed non-blocking connect is signalled in
-             * EXCEPT_FD on Winsock, not in the write set: a refused /
-             * black-holed connect would otherwise wait for the budget
-             * instead of waking the step that names the failure. */
-            FD_SET((SOCKET)set[i]->handle, &e);
-            has_w = 1;
-        }
-    }
-    if (!has_r && !has_w)
-        return -1;
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    int rc = select(0, has_r ? &r : NULL, has_w ? &w : NULL,
-                    has_w ? &e : NULL, &tv);
-    if (rc > 0)
-        return 0;
-    if (rc == 0)
-        return 1;
-    /* A WSAEINTR (a console event, a signal) is a spurious wake: report
-     * it as a timeout and let the caller's loop come back. */
-    return WSAGetLastError() == WSAEINTR ? 1 : -1;
-}
-#endif
-
-/* Blocking wait for the first ready source in `set`, up to `timeout_ms`:
- * 0 = a source is ready, 1 = timeout, -1 = error / nothing to wait on.
- * Every kind is handled — a POSIX fd, a Windows SOCKET, a Windows
- * HANDLE (a job's auto-reset event).  This is the ONE readiness wait for
- * the BLOCKING drives (ask mode's turn pump, a tool's direct-call pump,
- * a one-shot fetch); the event-driven path never reaches it (nacre owns
- * that wait).  A timeout is a normal answer, not a failure: the caller
- * loops and re-checks its deadline, which is what keeps a silent peer
- * (and a silent child) bounded. */
-int http_source_wait_any(const HttpSource *set, size_t n, int timeout_ms)
-{
-    if (!set || n == 0 || timeout_ms < 0)
-        return -1;
-
-#ifdef _WIN32
-    /* A Windows set can hold SOCKETs and waitable HANDLEs at once, and
-     * NO single call waits on both (select takes no events,
-     * WaitForMultipleObjects takes no sockets).  All-sockets and
-     * all-handles get one call each; a MIXED set gives the sockets a
-     * slice of select and polls the handles between slices — the
-     * streaming path keeps its immediate wakeups, and a job's event
-     * (which only needs "the child must not block") is serviced at
-     * ≤ HTTP_SRC_MIXED_SLICE_MS. */
-    if (n > HTTP_SRC_WAIT_MAX)
-        return -1;
-    HANDLE hs[HTTP_SRC_WAIT_MAX];
-    const HttpSource *socks[HTTP_SRC_WAIT_MAX];
-    size_t nh = 0, ns = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (set[i].handle < 0 || set[i].flags == 0)
-            continue;
-        if (set[i].kind == HTTP_SRC_HANDLE)
-            hs[nh++] = (HANDLE)set[i].handle;
-        else
-            socks[ns++] = &set[i];
-    }
-    if (nh == 0 && ns == 0)
-        return -1;
-    if (nh == 0)
-        return wait_sockets_w32(socks, ns, timeout_ms);
-    if (ns == 0) {
-        DWORD w = WaitForMultipleObjects((DWORD)nh, hs, FALSE,
-                                         (DWORD)timeout_ms);
-        if (w == WAIT_TIMEOUT)
-            return 1;
-        return w == WAIT_FAILED ? -1 : 0;
-    }
-    int left = timeout_ms;
-    for (;;) {
-        int slice = left < HTTP_SRC_MIXED_SLICE_MS ? left : HTTP_SRC_MIXED_SLICE_MS;
-        int rc = wait_sockets_w32(socks, ns, slice);
-        if (rc == 0)
-            return 0;
-        if (rc < 0)
-            return -1;
-        DWORD w = WaitForMultipleObjects((DWORD)nh, hs, FALSE, 0);
-        if (w != WAIT_TIMEOUT)
-            return w == WAIT_FAILED ? -1 : 0;
-        if (left <= slice)
-            return 1; /* the budget is spent */
-        left -= slice;
-    }
-#else
-    /* POSIX: every kind is a pollable descriptor, so the set is native
-     * and the wait is exact (the pool is 32 sources, far under
-     * FD_SETSIZE). The sets and the timeout are rebuilt on every EINTR
-     * retry: select(2) leaves both in an unspecified state when a
-     * signal interrupts it, so reusing them could drop a descriptor or
-     * shorten the budget. */
-    double end = ditty_monotonic_seconds() + (double)timeout_ms / 1000.0;
-    for (;;) {
-        fd_set r, w;
-        FD_ZERO(&r);
-        FD_ZERO(&w);
-        int maxfd = -1;
-        int any = 0;
-        for (size_t i = 0; i < n; i++) {
-            if (set[i].handle < 0 || set[i].flags == 0)
-                continue;
-            int fd = (int)set[i].handle;
-            if (set[i].flags & HTTP_IO_READ)
-                FD_SET(fd, &r);
-            if (set[i].flags & HTTP_IO_WRITE)
-                FD_SET(fd, &w);
-            if (fd > maxfd)
-                maxfd = fd;
-            any = 1;
-        }
-        if (!any)
-            return -1;
-        int left = ditty_until_ms(end);
-        struct timeval tv;
-        tv.tv_sec = left / 1000;
-        tv.tv_usec = (left % 1000) * 1000;
-        int rc = select(maxfd + 1, &r, &w, NULL, &tv);
-        if (rc > 0)
-            return 0;
-        if (rc == 0)
-            return 1;
-        if (errno != EINTR)
-            return -1;
-        if (ditty_until_ms(end) == 0)
-            return 1; /* the budget ran out while the signal landed */
-    }
-#endif
-}
-
 /* Nothing to wait on: handle -1, no interest. The kind is irrelevant
- * with no handle (nacre and http_source_wait_any both skip the entry). */
+ * with no handle. */
 HttpSource http_source_none(void)
 {
     HttpSource s = { -1, 0, HTTP_SRC_FD };
     return s;
-}
-
-static void drive_sleep_ms(int ms)
-{
-    if (ms <= 0)
-        return;
-#ifdef _WIN32
-    Sleep((DWORD)ms);
-#else
-    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
-#endif
-}
-
-void http_drive_run(const HttpDrive *d)
-{
-    if (!d || !d->step)
-        return;
-    for (;;) {
-        if (!d->step(d->ctx))
-            return;
-        int wait = d->wait_ms ? d->wait_ms(d->ctx) : -1;
-        if (wait == 0)
-            continue; /* due now: step again */
-        HttpSource set[HTTP_DRIVE_WAIT_SOURCES];
-        size_t n = 0;
-        if (d->fill)
-            n = d->fill(d->ctx, set, HTTP_DRIVE_WAIT_SOURCES);
-        if (n > 0) {
-            int to = wait > 0 ? wait : HTTP_DRIVE_IDLE_CAP_MS;
-            if (to > HTTP_DRIVE_IDLE_CAP_MS)
-                to = HTTP_DRIVE_IDLE_CAP_MS;
-            http_source_wait_any(set, n, to);
-        } else {
-            int ms = wait > 0 && wait < HTTP_DRIVE_POLL_MS ? wait
-                                                           : HTTP_DRIVE_POLL_MS;
-            drive_sleep_ms(ms);
-        }
-        if (d->after_wait)
-            d->after_wait(d->ctx);
-    }
 }
