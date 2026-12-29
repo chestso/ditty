@@ -311,10 +311,10 @@ void http_connection_destroy_buffers(HttpConnection *conn)
     http_inflate_free(conn->gz);
     conn->gz = NULL;
     http_buf_free(&conn->req);
+    http_buf_free(&conn->head);
+    http_buf_free(&conn->hdrs);
+    http_buf_free(&conn->trailer);
     conn->req_off = 0;
-    free(conn->head);
-    conn->head = NULL;
-    conn->head_len = conn->head_cap = 0;
 }
 
 /* Recycle a finished connection: close the channel, drop per-exchange
@@ -330,14 +330,19 @@ void http_connection_recycle(HttpPool *pool, HttpConnection *conn)
     conn->gz = NULL;
 
     HttpBuf req = conn->req;
-    char *head = conn->head;
-    size_t head_cap = conn->head_cap;
+    HttpBuf head = conn->head;
+    HttpBuf hdrs = conn->hdrs;
+    HttpBuf trailer = conn->trailer;
     memset(conn, 0, sizeof(*conn));
     conn->fd = -1;
     conn->req = req;
     http_buf_reset(&conn->req);
     conn->head = head;
-    conn->head_cap = head_cap;
+    http_buf_reset(&conn->head);
+    conn->hdrs = hdrs;
+    http_buf_reset(&conn->hdrs);
+    conn->trailer = trailer;
+    http_buf_reset(&conn->trailer);
     conn->resp.content_len = -1;
     conn->phase = HTTP_CONN_IDLE;
     if (pool) {
@@ -372,12 +377,15 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
     conn->resp.content_len = -1;
     conn->resp.status = 0;
     conn->resp.chunked = 0;
-    conn->resp.content_type[0] = '\0';
     conn->err = HTTP_OK;
     conn->err_detail[0] = '\0';
     http_buf_reset(&conn->req);
+    http_buf_reset(&conn->head);
+    http_buf_reset(&conn->hdrs);
+    http_buf_reset(&conn->trailer);
+    conn->n_hdrs = 0;
     conn->req_off = 0;
-    conn->head_len = conn->scratch_len = conn->pending_len = 0;
+    conn->scratch_len = conn->pending_len = 0;
     snprintf(conn->tls_host, sizeof(conn->tls_host), "%s", host ? host : "");
     return conn;
 }
@@ -530,16 +538,6 @@ void http_pool_destroy(HttpPool *pool)
     pool->free_conns = NULL;
 }
 
-size_t http_response_headers_copy(const HttpConnection *conn,
-                                  HttpResponseHeader *out, size_t cap)
-{
-    if (!conn || !out || cap == 0)
-        return 0;
-    size_t n = conn->resp_hdr_n < cap ? conn->resp_hdr_n : cap;
-    memcpy(out, conn->resp_hdrs, n * sizeof(HttpResponseHeader));
-    return n;
-}
-
 HttpStatus http_request_queue(HttpConnection *conn, const char *method,
                               const char *path, const HttpBuf *headers,
                               int strip_secret, const char *body,
@@ -618,14 +616,31 @@ int http_name_eq(const char *a, const char *b)
     return *a == *b;
 }
 
+const char *http_header_find(const HttpBuf *h, const char *name)
+{
+    const char *p = h->p;
+    const char *end = p ? p + h->len : NULL;
+    while (p && p < end) {
+        const char *value = p + strlen(p) + 1;
+        if (http_name_eq(p, name))
+            return value;
+        p = value + strlen(value) + 1;
+    }
+    return NULL;
+}
+
 const char *http_response_header(const HttpConnection *conn, const char *name)
 {
     if (!conn || !name)
         return NULL;
-    for (size_t i = 0; i < conn->resp_hdr_n; i++)
-        if (http_name_eq(conn->resp_hdrs[i].name, name))
-            return conn->resp_hdrs[i].value;
-    return NULL;
+    return http_header_find(&conn->hdrs, name);
+}
+
+const HttpBuf *http_response_headers(const HttpConnection *conn, size_t *n)
+{
+    if (n)
+        *n = conn ? conn->n_hdrs : 0;
+    return conn ? &conn->hdrs : NULL;
 }
 
 /* ---------------------------------------------------------------- */

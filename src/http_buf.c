@@ -53,6 +53,7 @@ int http_buf_grow(HttpBuf *b, size_t extra)
     }
     b->p = np;
     b->cap = ncap;
+    np[b->len] = '\0';
     return 0;
 }
 
