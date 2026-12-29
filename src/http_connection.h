@@ -1,21 +1,17 @@
-/* http_connection.h - HttpConnection struct, shared between http_transport.c
- * and http_socket.c
+/* http_connection.h - HttpConnection struct, shared between
+ * http_transport.c and http_socket.c
  *
  * http_transport.c owns the connection lifecycle and the keep-alive pool;
  * http_socket.c owns sockets and framing and needs field access. Keep this
- * in sync if fields change — it is included by both files (each defines
- * HTTP_TRANSPORT_LAYOUT_HERE before the include).
+ * in sync if fields change.
  *
  * Memory model (memory-reuse principle): every buffer here is
  * allocated once per connection (or is a fixed field) and reused
- * across reads. Nothing is allocated per read, per chunk, or per
- * SSE event.
+ * across reads.
  */
 
 #ifndef HTTP_CONNECTION_LAYOUT_H
 #define HTTP_CONNECTION_LAYOUT_H
-
-#ifdef HTTP_TRANSPORT_LAYOUT_HERE
 
 #include "http_internal.h" /* HTTP_ERR_DETAIL_MAX */
 #include "ditty/net.h"
@@ -35,15 +31,13 @@ struct HttpInflate;
 struct HttpConnection
 {
     int fd;
-    int use_tls; /* 1 = https */
+    int use_tls;   /* 1 = https */
     DittyTls *tls; /* non-NULL once a TLS session exists */
     DittyTlsConfig *tls_config;
     HttpResponse resp;
-    int http_minor; /* the response head's real minor: "1.1" was
-                       hard-coded into the wire tap before the head
-                       parser learned to keep it; the reuse verdict
-                       needs it too (an HTTP/1.0 answer needs an
-                       explicit keep-alive) */
+    int http_minor; /* the response head's real minor: the reuse verdict
+                       needs it (an HTTP/1.0 answer needs an explicit
+                       keep-alive) */
 
     /* The response's Content-Encoding, captured inline in parse_head
      * (raw value trimmed, "" = absent). Same reason the reuse verdict
@@ -141,8 +135,8 @@ struct HttpConnection
      * bytes that arrived with it are moved here. head_pump reads at most
      * sizeof(scratch) bytes per round, so those pending bytes always fit
      * scratch. */
-    HttpBuf head;    /* response head being accumulated */
-    HttpBuf hdrs;    /* "name\0value\0..." head headers, then trailers */
+    HttpBuf head; /* response head being accumulated */
+    HttpBuf hdrs; /* "name\0value\0..." head headers, then trailers */
     size_t n_hdrs;
     HttpBuf trailer; /* trailer line being assembled */
     size_t framing_bytes;
@@ -166,8 +160,8 @@ struct HttpConnection
      * clears the old failure). */
     char err_detail[HTTP_ERR_DETAIL_MAX];
 
-    /* chunked-transfer dechunk state machine (byte-at-a-time so the
-     * phase-4 event loop can feed it the same way tests do) */
+    /* chunked-transfer dechunk state machine (byte-at-a-time so a caller
+     * can feed it the same way tests do) */
     long long chunk_remaining; /* bytes left in the current chunk */
     int chunk_state;
     /* Trailer scan state: whether the current trailer line has been
@@ -176,5 +170,4 @@ struct HttpConnection
     int trailer_line_empty;
 };
 
-#endif /* HTTP_TRANSPORT_LAYOUT_HERE */
 #endif /* HTTP_CONNECTION_LAYOUT_H */

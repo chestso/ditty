@@ -1,9 +1,8 @@
-/* transport.c - transport public API over sockets/TLS
+/* http_transport.c - connection lifecycle, keep-alive pool, step machine
  *
- * Hand-rolled HTTP/1.1 to keep dependencies minimal. Plain HTTP talks
- * straight over BSD sockets / Winsock; TLS is delegated to the backend
- * chosen at configure time (see transport.h). Chunked transfer decoding
- * lives in transport_socket.c alongside the response reader.
+ * Hand-rolled HTTP/1.1 over BSD sockets / Winsock; TLS goes through
+ * libditty's TLS client. Request serialization and HTTP/1.1 + chunked
+ * response framing live in http_socket.c.
  */
 
 #include <stdarg.h>
@@ -37,9 +36,7 @@
  * come first. */
 #include "ditty_clock.h"
 
-/* Full definition lives in transport.c — this file needs field access,
- * so pull it in via the shared connection layout. */
-#define HTTP_TRANSPORT_LAYOUT_HERE
+/* Shared connection layout; this file needs field access. */
 #include "http_connection.h"
 
 /* ---------------------------------------------------------------- */

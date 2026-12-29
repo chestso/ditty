@@ -287,20 +287,41 @@ redirect hops), `on_body` per decoded body chunk, and `on_done` exactly
 once at the terminal state. This is the seam a future ditty asyncio can
 own; the stack itself invents no event loop or scheduler.
 
+**Response headers.** Read the final response's headers and chunked trailers
+with `http_request_header(req, name)`, `http_request_header_count(req)` and
+`http_request_header_at(req, i, &name, &value)`; `head->content_type` is a
+borrowed pointer when present.
+
 **Memory reuse.** Each `HttpClient` owns a fixed-size idle-connection
 pool and a free list of request objects. Connection request/response-head
-buffers grow geometrically and keep their capacity across exchanges;
-response headers, scratch windows and content-type storage are fixed
-fields; request header sets are copied into a reusable arena. Nothing is
-allocated per read, per chunk or per header. The structs that hold
-callback userdata are `GC_malloc`-allocated, so Boehm GC sees
-`LispObject *` userdata held across an asynchronous request.
+buffers, retained response headers and per-request buffers grow
+geometrically and keep their capacity across exchanges and resets;
+scratch windows are fixed fields. `HttpClient` and `HttpRequest` are
+allocated with `GC_malloc_uncollectable`, so Boehm GC sees `LispObject *`
+userdata held across an asynchronous request and never collects the
+handle; connections are plain `calloc` structs owned by the pool.
 
-**TLS.** mbedTLS is the single TLS backend on Linux, macOS and Windows
-(system trust anchors from the usual PEM bundles on Unix and the Windows
-ROOT certificate store). Set `DITTY_TLS_CA_FILE` to add a private CA or
-self-signed test certificate. Configure with `--with-tls=none` to build
-plain HTTP only; `http_tls_backend_name()` reports the compiled backend.
+**TLS.** mbedTLS (2.28 through 4.x) is the single TLS backend on Linux,
+macOS and Windows (system trust anchors from the usual PEM bundles on
+Unix and the Windows ROOT certificate store). Pass a `DittyTlsConfig *`
+in `HttpClientConfig.tls` — create one with
+`ditty_tls_config_new(ca_file, err, errcap)` to add a private CA — or set
+`DITTY_TLS_CA_FILE`. Configure with `--with-tls=none` to build plain HTTP
+only; `ditty_tls_backend()` reports `"mbedtls"` or `NULL`. The TLS client
+is also usable on its own through `<ditty/tls.h>`; a standalone
+handshake loop over a connected socket looks like:
+
+```c
+DittyTlsConfig *cfg = ditty_tls_config_new("/path/to/ca.pem", err, sizeof(err));
+DittyTls *tls = ditty_tls_new(cfg, sock, "example.com", err, sizeof(err));
+for (;;) {
+    DittyTlsStatus st = ditty_tls_handshake(tls);
+    if (st != DITTY_TLS_WANT_READ && st != DITTY_TLS_WANT_WRITE)
+        break;
+    ditty_net_wait(sock, st == DITTY_TLS_WANT_WRITE ? DITTY_IO_WRITE : DITTY_IO_READ, -1);
+}
+/* st == DITTY_TLS_OK: ditty_tls_write/read; otherwise ditty_tls_error(tls). */
+```
 
 ## Flare syntax highlighting
 

@@ -14,7 +14,7 @@ static void test_url_absolute_and_fragment(void)
 {
     HttpBuf o = { 0 };
     ASSERT_EQ(http_url_resolve(NULL, "HTTPS://Example.com:8080/a?b=1#frag",
-                             &o),
+                               &o),
               0);
     ASSERT_STR_EQ(o.p, "https://Example.com:8080/a?b=1");
     ASSERT_EQ(http_url_resolve(NULL, "http://host", &o), 0);
@@ -127,7 +127,7 @@ static void test_url_split_accepts_bracketed_ipv6(void)
     HttpTransportMode mode = HTTP_PLAIN;
 
     ASSERT_EQ(http_url_split("http://[2001:db8:dead::1]:9/v1", host,
-                           sizeof(host), &port, &mode, &path),
+                             sizeof(host), &port, &mode, &path),
               0);
     ASSERT_STR_EQ(host, "2001:db8:dead::1");
     ASSERT_EQ(port, 9);
@@ -136,7 +136,7 @@ static void test_url_split_accepts_bracketed_ipv6(void)
 
     /* TLS + the scheme's default port, bracketed literal. */
     ASSERT_EQ(http_url_split("https://[::1]/v1", host, sizeof(host), &port,
-                           &mode, &path),
+                             &mode, &path),
               0);
     ASSERT_STR_EQ(host, "::1");
     ASSERT_EQ(port, 443);
@@ -145,7 +145,7 @@ static void test_url_split_accepts_bracketed_ipv6(void)
 
     /* Plain host:port still splits on the colon. */
     ASSERT_EQ(http_url_split("http://127.0.0.1:8123/v1", host, sizeof(host),
-                           &port, &mode, &path),
+                             &port, &mode, &path),
               0);
     ASSERT_STR_EQ(host, "127.0.0.1");
     ASSERT_EQ(port, 8123);
@@ -153,7 +153,7 @@ static void test_url_split_accepts_bracketed_ipv6(void)
 
     /* No path: the borrowed pointer names the terminating empty string. */
     ASSERT_EQ(http_url_split("http://example.org", host, sizeof(host), &port,
-                           &mode, &path),
+                             &mode, &path),
               0);
     ASSERT_STR_EQ(host, "example.org");
     ASSERT_EQ(port, 80);
@@ -161,19 +161,19 @@ static void test_url_split_accepts_bracketed_ipv6(void)
 
     /* Malformed brackets are refused, not silently half-parsed. */
     ASSERT_TRUE(http_url_split("http://[::1/v1", host, sizeof(host), &port,
-                             &mode, NULL) != 0);
+                               &mode, NULL) != 0);
     ASSERT_TRUE(http_url_split("http://[]:80/v1", host, sizeof(host), &port,
-                             &mode, NULL) != 0);
+                               &mode, NULL) != 0);
 
     /* Strict port: non-digits, overflow and trailing junk are refused. */
     ASSERT_TRUE(http_url_split("http://h:abc/v1", host, sizeof(host), &port,
-                             &mode, NULL) != 0);
+                               &mode, NULL) != 0);
     ASSERT_TRUE(http_url_split("http://h:65536/v1", host, sizeof(host), &port,
-                             &mode, NULL) != 0);
+                               &mode, NULL) != 0);
     ASSERT_TRUE(http_url_split("http://h:80x/v1", host, sizeof(host), &port,
-                             &mode, NULL) != 0);
+                               &mode, NULL) != 0);
     ASSERT_TRUE(http_url_split("ftp://h/v1", host, sizeof(host), &port, &mode,
-                             NULL) != 0);
+                               NULL) != 0);
     ASSERT_TRUE(http_url_split(NULL, host, sizeof(host), &port, &mode, NULL) !=
                 0);
 }
@@ -188,25 +188,25 @@ static void test_url_split_punycodes_host(void)
     HttpTransportMode mode = HTTP_PLAIN;
 
     ASSERT_EQ(http_url_split("https://bücher.de/v1", host, sizeof(host), &port,
-                           &mode, NULL),
+                             &mode, NULL),
               0);
     ASSERT_STR_EQ(host, "xn--bcher-kva.de");
     ASSERT_EQ(port, 443);
     ASSERT_EQ(mode, HTTP_TLS);
 
     ASSERT_EQ(http_url_split("http://münchen.de:8080/v1", host, sizeof(host),
-                           &port, &mode, NULL),
+                             &port, &mode, NULL),
               0);
     ASSERT_STR_EQ(host, "xn--mnchen-3ya.de");
     ASSERT_EQ(port, 8080);
 
     /* A host that is not representable is refused, not passed through. */
     ASSERT_TRUE(http_url_split("http://bücher..de/v1", host, sizeof(host),
-                             &port, &mode, NULL) != 0);
+                               &port, &mode, NULL) != 0);
     /* A buffer too small for the encoded host is refused. */
     char tiny[8];
     ASSERT_TRUE(http_url_split("https://bücher.de/v1", tiny, sizeof(tiny),
-                             &port, &mode, NULL) != 0);
+                               &port, &mode, NULL) != 0);
 }
 
 int main(void)

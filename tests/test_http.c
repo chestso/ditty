@@ -644,7 +644,7 @@ static void https_get(const char *resp, int notify, int trust, HttpStatus want,
     g_tls_notify = 1;
 }
 
-#define SIZED                                                        \
+#define SIZED                                                           \
     "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n" \
     "secure"
 #define UNSIZED "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nsecure"
