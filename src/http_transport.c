@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h> /* snprintf — connect/step diagnostics */
-#include <gc.h>    /* GC_malloc: request/connection structs hold callback userdata */
 
 #include "http_internal.h"
 
@@ -325,6 +324,11 @@ void http_connection_recycle(HttpPool *pool, HttpConnection *conn)
 {
     if (!conn)
         return;
+    if (!pool) {
+        http_connection_destroy_buffers(conn);
+        free(conn);
+        return;
+    }
     http_connection_close_channel(conn);
     http_inflate_free(conn->gz);
     conn->gz = NULL;
@@ -360,7 +364,7 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
         pool->free_conns = conn->free_next;
         conn->free_next = NULL;
     } else {
-        conn = GC_malloc(sizeof(*conn));
+        conn = calloc(1, sizeof(*conn));
         if (!conn)
             return NULL;
     }
@@ -533,6 +537,7 @@ void http_pool_destroy(HttpPool *pool)
         HttpConnection *next = c->free_next;
         http_connection_destroy_buffers(c);
         c->free_next = NULL;
+        free(c);
         c = next;
     }
     pool->free_conns = NULL;
@@ -588,6 +593,7 @@ void http_connection_close(HttpConnection *conn)
     if (!conn)
         return;
     http_connection_destroy_buffers(conn);
+    free(conn);
 }
 
 uint64_t http_connection_progress(const HttpConnection *conn)

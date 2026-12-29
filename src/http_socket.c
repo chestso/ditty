@@ -314,7 +314,7 @@ static void reset_response_state(HttpConnection *conn)
  * exchange: the flag clears here, so a second failure is final. */
 static int conn_redial(HttpConnection *conn)
 {
-    if (!conn->redial_ok)
+    if (!conn->redial_ok || !conn->idempotent)
         return 0;
     if (conn->body_started || conn->head.len > 0 || conn->scratch_len > 0)
         return 0;
@@ -411,6 +411,12 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
     if (!http_buf_ok(out))
         return HTTP_ERR_NOMEM;
     conn->is_head = strcmp(method, "HEAD") == 0;
+    conn->idempotent = strcmp(method, "GET") == 0 ||
+                       strcmp(method, "HEAD") == 0 ||
+                       strcmp(method, "OPTIONS") == 0 ||
+                       strcmp(method, "TRACE") == 0 ||
+                       strcmp(method, "PUT") == 0 ||
+                       strcmp(method, "DELETE") == 0;
     reset_response_state(conn);
 
     /* Phase: a connected socket goes straight to draining; an

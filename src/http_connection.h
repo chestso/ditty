@@ -86,6 +86,7 @@ struct HttpConnection
      * second failure is final) and by the first response byte
      * landing. */
     int redial_ok;
+    int idempotent;
     int port;                  /* connect port (the failure detail's target) */
     unsigned connect_policy;   /* HTTP_CONNECT_POLICY_* bits: resolved addresses
                                 * are filtered per connection before the
