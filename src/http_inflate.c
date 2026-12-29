@@ -334,6 +334,24 @@ static int in_reserve(HttpInflate *s, size_t want)
     return 0;
 }
 
+/* RFC 1951 distances reach back at most this far. */
+#define INF_WINDOW 32768u
+
+/* Drop history that is both drained and beyond any back-reference. */
+static void hist_compact(HttpInflate *s)
+{
+    if (s->hist_len <= INF_WINDOW)
+        return;
+    size_t drop = s->hist_len - INF_WINDOW;
+    if (drop > s->drain_off)
+        drop = s->drain_off;
+    if (drop < INF_WINDOW)
+        return; /* amortise the memmove */
+    memmove(s->hist, s->hist + drop, s->hist_len - drop);
+    s->hist_len -= drop;
+    s->drain_off -= drop;
+}
+
 /* Append one decoded byte: cap-checked, history-fed, CRC-fed. 0 ok, -1
  * sticky error (the cap or memory). */
 static int emit_byte(HttpInflate *s, uint8_t b)
@@ -489,6 +507,11 @@ void http_inflate_free(HttpInflate *s)
     free(s->in);
     free(s->hist);
     free(s);
+}
+
+size_t http_inflate_history_cap(const HttpInflate *s)
+{
+    return s ? s->hist_cap : 0;
 }
 
 int http_inflate_done(const HttpInflate *s) { return s ? s->done : 0; }
@@ -795,7 +818,7 @@ static int do_copy(HttpInflate *s)
         set_err(s, E_WINDOW);
         return -1;
     }
-    size_t start = s->out_total;
+    size_t start = s->hist_len;
     for (size_t i = 0; i < s->pend_len; i++) {
         uint8_t b = s->hist[start - s->pend_dist + i];
         if (emit_byte(s, b))
@@ -1140,7 +1163,8 @@ int http_inflate_feed(HttpInflate *s, const uint8_t *in, size_t len,
         return 0;
     }
     s->fed_total += len;
-    if (s->fed_total > s->max_out + INF_IN_SLACK) {
+    if (s->fed_total > INF_IN_SLACK &&
+        s->fed_total - INF_IN_SLACK > s->max_out) {
         set_err(s, E_INPUT);
         if (err)
             *err = s->err;
@@ -1156,6 +1180,7 @@ int http_inflate_feed(HttpInflate *s, const uint8_t *in, size_t len,
         memcpy(s->in + s->in_len, in, len);
         s->in_len += len;
     }
+    hist_compact(s);
     process(s); /* drives to a stall or an error; positions kept */
     /* Compact the backlog: ip only ever moves forward within one feed(). */
     if (s->ip) {

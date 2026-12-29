@@ -887,6 +887,9 @@ static void gz_stamp_error(HttpConnection *conn, const char *why)
     http_wire_tap_error(conn, "body", conn->err_detail);
 }
 
+/* Compressed bytes handed to the inflater per feed. */
+#define HTTP_INFLATE_SLICE 64u
+
 /* One read step of an ARMED (gzip- or deflate-encoded) exchange. The untouched inner reader
  * keeps every framing verdict correct — Content-Length counts COMPRESSED octets,
  * chunked de-chunks — and here its returned bytes are wire bytes: they are fed
@@ -916,6 +919,21 @@ static long gz_exchange(HttpConnection *conn, char *buf, size_t buf_len)
         /* Nothing held over: either verified-complete or input-needed. */
         if (conn->gz_end_checked)
             return (long)prod;
+        if (conn->gz_stage_off < conn->gz_stage_len) {
+            /* A small slice bounds what one feed can decode to about
+             * 66 KB (DEFLATE expands at most 1032:1). */
+            size_t slice = conn->gz_stage_len - conn->gz_stage_off;
+            if (slice > HTTP_INFLATE_SLICE)
+                slice = HTTP_INFLATE_SLICE;
+            if (http_inflate_feed(conn->gz,
+                                  conn->gz_stage + conn->gz_stage_off, slice,
+                                  &ier)) {
+                gz_stamp_error(conn, ier);
+                return -1;
+            }
+            conn->gz_stage_off += slice;
+            continue;
+        }
         long n = http_socket_read_body(conn, (char *)conn->gz_stage,
                                        sizeof(conn->gz_stage));
         if (n == HTTP_READ_WOULD_BLOCK)
@@ -933,11 +951,9 @@ static long gz_exchange(HttpConnection *conn, char *buf, size_t buf_len)
             conn->gz_end_checked = 1;
             continue;
         }
-        if (http_inflate_feed(conn->gz, conn->gz_stage, (size_t)n, &ier)) {
-            gz_stamp_error(conn, ier);
-            return -1;
-        }
-        /* loop: drain what the feed decoded */
+        conn->gz_stage_len = (size_t)n;
+        conn->gz_stage_off = 0;
+        /* loop: feed the staged bytes slice by slice */
     }
 }
 

@@ -83,6 +83,7 @@ struct HttpConnection
      * at the framing end. Reset per exchange; freed at close. */
     struct HttpInflate *gz;
     unsigned char gz_stage[4096];
+    size_t gz_stage_len, gz_stage_off; /* wire bytes not yet fed */
     int gz_end_checked;
     /* The reuse verdict, computed INLINE in parse_head's header loop
      * next to Transfer-Encoding / Content-Length — never read back

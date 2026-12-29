@@ -87,6 +87,9 @@ long http_inflate_drain(HttpInflate *, uint8_t *out, size_t cap,
  * the framing end. */
 int http_inflate_finish(HttpInflate *, const char **err);
 
+/* Bytes currently allocated for decode history (tests assert the bound). */
+size_t http_inflate_history_cap(const HttpInflate *);
+
 /* 1 once finish() has verified the stream. */
 int http_inflate_done(const HttpInflate *);
 

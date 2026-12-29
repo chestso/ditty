@@ -293,6 +293,57 @@ static void test_inflate(void)
     http_inflate_free(inf);
 }
 
+/* The decoder must not retain its output: build ~1 MiB of 'a' as one raw
+ * fixed-Huffman block, feed it in small slices, drain, check the bound. */
+static void put_bits(unsigned char *buf, size_t *bit, unsigned v, int n,
+                     int msb_first)
+{
+    for (int i = 0; i < n; i++, (*bit)++) {
+        int b = (v >> (msb_first ? n - 1 - i : i)) & 1;
+        buf[*bit / 8] |= (unsigned char)(b << (*bit % 8));
+    }
+}
+
+static void test_inflate_bounded_history(void)
+{
+    enum
+    {
+        MATCHES = 4000
+    };
+    static unsigned char in[8192];
+    size_t bit = 0;
+    put_bits(in, &bit, 1, 1, 0);    /* BFINAL */
+    put_bits(in, &bit, 1, 2, 0);    /* BTYPE = fixed */
+    put_bits(in, &bit, 0x91, 8, 1); /* literal 'a' */
+    for (int i = 0; i < MATCHES; i++) {
+        put_bits(in, &bit, 0xC5, 8, 1); /* length 258 */
+        put_bits(in, &bit, 0, 5, 1);    /* distance 1 */
+    }
+    put_bits(in, &bit, 0, 7, 1); /* end of block */
+    size_t len = (bit + 7) / 8;
+
+    HttpInflate *inf = http_inflate_new_deflate((size_t)-1);
+    ASSERT_NOT_NULL(inf);
+    const char *err = NULL;
+    size_t total = 0;
+    for (size_t off = 0; off < len; off += 64) {
+        size_t n = len - off < 64 ? len - off : 64;
+        ASSERT_EQ(http_inflate_feed(inf, in + off, n, &err), 0);
+        uint8_t out[4096];
+        long d;
+        while ((d = http_inflate_drain(inf, out, sizeof(out), &err)) > 0) {
+            for (long i = 0; i < d; i++)
+                ASSERT_EQ(out[i], 'a');
+            total += (size_t)d;
+        }
+        ASSERT_TRUE(d == 0);
+    }
+    ASSERT_EQ(http_inflate_finish(inf, &err), 0);
+    ASSERT_TRUE(total == 1u + 258u * MATCHES);
+    ASSERT_TRUE(http_inflate_history_cap(inf) <= 128u * 1024u);
+    http_inflate_free(inf);
+}
+
 /* ---------------------------------------------------------------- */
 /* Canned loopback server (POSIX tests only)                        */
 /* ---------------------------------------------------------------- */
@@ -998,6 +1049,7 @@ int main(void)
     RUN_TEST(test_url);
     RUN_TEST(test_sse);
     RUN_TEST(test_inflate);
+    RUN_TEST(test_inflate_bounded_history);
     RUN_TEST(test_bad_url_and_tls_name);
 #ifndef _WIN32
     RUN_TEST(test_plain_get_and_async_step);
