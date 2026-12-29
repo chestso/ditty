@@ -1,5 +1,9 @@
 # Printing
 
+Output goes to stdout by default; an embedding host can redirect it with
+`lisp_set_output(L, fn, data)`. The sink applies to `princ`, `prin1`,
+`print`, `format` with a `#t` destination, and `terpri`.
+
 Output functions (Common Lisp style).
 
 ## `princ`

@@ -1,5 +1,5 @@
 ;;; Test keyword operations
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test keyword? predicate
 (assert-true (keyword? :foo) "keyword? recognizes :foo")

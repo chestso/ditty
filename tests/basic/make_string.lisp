@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ASCII fill
 (assert-equal (make-string 4 #\A) "AAAA" "make-string ascii")

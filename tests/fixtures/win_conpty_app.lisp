@@ -10,27 +10,27 @@
 
 (use-package 'terminal)
 
-(define out (open (getenv "DITTY_WIN_CONPTY_LOG") "w"))
+(define out (fs:open (os:getenv "DITTY_WIN_CONPTY_LOG") "w"))
 
 (define (say s) (write-string out s) (write-string out "\n"))
 
-(say (format #f "SIZE ~a" (terminal-size)))
-(say (format #f "TTYP ~a" (terminal-tty-p)))
+(say (format #f "SIZE ~a" (tty:size)))
+(say (format #f "TTYP ~a" (tty:tty?)))
 
-(terminal-event-loop
+(event-loop
  (lambda (ev)
    (cond
-     ((terminal-key-event? ev)
-      (say (format #f "EVENT key ~a" (terminal-key-name ev))))
-     ((terminal-mouse-event? ev) (say "EVENT mouse"))
-     ((terminal-focus-event? ev) (say "EVENT focus"))
+     ((key-event? ev)
+      (say (format #f "EVENT key ~a" (key-name ev))))
+     ((mouse-event? ev) (say "EVENT mouse"))
+     ((focus-event? ev) (say "EVENT focus"))
      ((eq? (cdr (assoc 'type ev)) 'resize)
       (say
        (format #f "EVENT resize ~a ~a"
         (cdr (assoc 'rows ev)) (cdr (assoc 'cols ev)))))
      ((eq? (cdr (assoc 'type ev)) 'capabilities) (say "EVENT caps"))
      (t (say "EVENT other")))
-   (if (and (terminal-key-event? ev) (equal? (terminal-key-name ev) "q"))
+   (if (and (key-event? ev) (equal? (key-name ev) "q"))
      'stop
      nil))
  nil)

@@ -1,6 +1,6 @@
 ;; String to Number Conversion Tests
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Basic Positive Integers
 (assert-equal 0 (string->number "0") "parse '0'")

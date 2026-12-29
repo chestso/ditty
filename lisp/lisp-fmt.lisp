@@ -1,8 +1,10 @@
 ;;; lisp-fmt.lisp --- Lisp source code formatter
 ;;;
-;;; Usage:
-;;;   lisp-repl telnet-lisp/lisp/lisp-fmt.lisp file.lisp       # Format to stdout
-;;;   lisp-repl telnet-lisp/lisp/lisp-fmt.lisp -i file.lisp    # In-place edit
+;;; The `lisp-fmt` library: (require 'lisp-fmt), then lisp-fmt:format-file
+;;; or lisp-fmt:format-file-inplace. Needs the `fs` module. The command-line
+;;; entry point lives in lisp/fmt.lisp:
+;;;   ditty lisp/fmt.lisp -- file.lisp      # Format to stdout
+;;;   ditty lisp/fmt.lisp -- -i file.lisp   # In-place edit
 ;;;
 ;;; Formatting rules:
 ;;;   - Line width: 79 characters
@@ -13,6 +15,11 @@
 ;;; Package
 ;;; ============================================================================
 (in-package "lisp-fmt")
+
+;; The formatter reads and writes files through the fs module; fail early
+;; and clearly when the host did not grant it.
+(unless (bound? 'fs:open)
+  (error "lisp-fmt requires the fs module (host grant)"))
 
 (export 'format-file 'format-file-inplace 'format-source-string 'format-sexp
  'sexp-to-string 'read-file-to-string)
@@ -43,7 +50,7 @@
   "Read entire file contents into a string. Lines are joined with \\n
    regardless of source EOL style — the C read-line transparently
    strips CRLF, so the returned string is always LF-normalised."
-  (let ((file (open filename "r"))
+  (let ((file (fs:open filename "r"))
         (lines '())
         (line nil))
     (unwind-protect
@@ -58,7 +65,7 @@
    capture the file's EOL style from the stream's auto-detected state.
    Returns (cons source eol). Used by format-file-inplace so a single
    open-read-close cycle produces both values."
-  (let ((file (open filename "r"))
+  (let ((file (fs:open filename "r"))
         (lines '())
         (line nil)
         (eol "\n"))
@@ -1587,9 +1594,9 @@
           (if (string=? eol "\r\n")
             (join (string-split formatted "\n") "\r\n")
             formatted)))
-    (if (string=? (read-file-raw filename) would-write)
+    (if (equal? (fs:read-file filename) (string->utf8 would-write))
       (progn (princ filename) (princ " (unchanged)") (terpri))
-      (let ((out (open filename "w" eol)))
+      (let ((out (fs:open filename "w" eol)))
         ;; write-string translates every \\n in `formatted` to `eol`,
         ;; so a single trailing \\n becomes a single trailing EOL and
         ;; no \"double newline at EOF\" bug can reappear.
@@ -1599,41 +1606,4 @@
         (princ filename)
         (terpri)))))
 
-;;; ============================================================================
-;;; Main entry point
-;;; ============================================================================
-(defun print-usage ()
-  "Print usage information."
-  (princ "Usage: lisp-repl lisp/lisp-fmt.lisp [-i] file.lisp ...\n")
-  (princ "  -i, --inplace  Edit files in place\n")
-  (princ "  -h, --help     Show this help\n"))
-
-(defun main ()
-  "Main entry point - process command line arguments."
-  (let ((args *command-line-args*)
-        (inplace #f)
-        (files '()))
-    ;; Show usage if no arguments given
-    (if (null? args)
-      (print-usage)
-      (progn
-        ;; Parse arguments
-        (do ((remaining args (cdr remaining))) ((null? remaining))
-          (let ((arg (car remaining)))
-            (cond
-              ((or (string=? arg "-h") (string=? arg "--help")) (print-usage)
-               (exit 0))
-              ((string=? arg "-i") (set! inplace #t))
-              ((string=? arg "--inplace") (set! inplace #t))
-              (#t (set! files (cons arg files))))))
-        ;; Process files (show usage if none given)
-        (set! files (reverse files))
-        (if (null? files)
-          (print-usage)
-          (do ((remaining files (cdr remaining))) ((null? remaining))
-            (let ((file (car remaining)))
-              (if inplace
-                (format-file-inplace file)
-                (princ (format-file file))))))))))
-
-(when (and (bound? '*command-line-args*) *command-line-args*) (main))
+(provide 'lisp-fmt)

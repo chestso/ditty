@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Integer arithmetic stays exact above 2^53
 (assert-equal (logand (+ 9007199254740993 0) 1) 1 "+ keeps integers exact")

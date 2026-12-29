@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; The c*r accessors: each is the composition its name spells, applied
 ;; right to left, and (like car and cdr) gives nil past the end of a list.

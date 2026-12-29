@@ -1,5 +1,5 @@
 ;; Test basic macro functionality
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test 1: Simple macro that returns a quoted expression
 (defmacro simple-test nil '(+ 1 2))

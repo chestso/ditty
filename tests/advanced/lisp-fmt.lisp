@@ -1,7 +1,8 @@
 ;;; Lisp Source Code Formatter Tests
 ;;; Tests for telnet-lisp/lisp/lisp-fmt.lisp
-(load "tests/test-helpers.lisp")
-(load "lisp/lisp-fmt.lisp")
+(fs:load "tests/test-helpers.lisp")
+(fs:load "lisp/lisp-fmt.lisp")
+
 (use-package 'lisp-fmt)
 
 ;; ============================================================
@@ -13,7 +14,8 @@
 (assert-equal "foo" (sexp-to-string 'foo) "symbol formatting")
 (assert-equal "pkg::name" (sexp-to-string 'pkg::name)
  "private package-qualified symbol formatting")
-(assert-equal "(pkg:name pkg::name)\n" (format-source-string "(pkg:name pkg::name)\n")
+(assert-equal "(pkg:name pkg::name)\n"
+ (format-source-string "(pkg:name pkg::name)\n")
  "formatter preserves qualified symbol syntax")
 (assert-equal "#t" (sexp-to-string #t) "true formatting")
 ;; Note: In this Lisp, #f and nil are the same value
@@ -44,6 +46,7 @@
 (assert-equal "(define bv #u8(1 2 3))\n"
  (format-source-string "(define  bv   #u8(1 2 3))\n")
  "define with bytevector literal formatted with #u8")
+
 (let ((once (format-source-string "#u8(1 2 3)\n#(4 5)\n")))
   (assert-equal once (format-source-string once)
    "bytevector formatting is idempotent"))
@@ -244,106 +247,106 @@
 ;; ============================================================
 ;; These tests exercise the C I/O layer's EOL awareness directly and
 ;; then confirm the round-trip through format-file-inplace.
-(define tmpdir (temporary-file-directory))
+(define tmpdir (fs:temp-directory))
 
 ;; stream-eol auto-detects CRLF on open.
 (let ((tmp (string-append tmpdir "/ditty-fmt-detect-crlf.lisp")))
-  (let ((out (open tmp "w" "\r\n")))
+  (let ((out (fs:open tmp "w" "\r\n")))
     (write-string out "(foo)\n(bar)\n")
     (close out))
-  (let ((in (open tmp "r")))
+  (let ((in (fs:open tmp "r")))
     (assert-equal (stream-eol in) "\r\n" "stream-eol detects CRLF on open")
     (close in))
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; stream-eol reports LF for LF files.
 (let ((tmp (string-append tmpdir "/ditty-fmt-detect-lf.lisp")))
-  (let ((out (open tmp "w")))
+  (let ((out (fs:open tmp "w")))
     (write-string out "(foo)\n(bar)\n")
     (close out))
-  (let ((in (open tmp "r")))
+  (let ((in (fs:open tmp "r")))
     (assert-equal (stream-eol in) "\n" "stream-eol detects LF on open")
     (close in))
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; write-string translates embedded \n to the stream's EOL.
 (let ((tmp (string-append tmpdir "/ditty-fmt-ws-crlf.lisp")))
-  (let ((out (open tmp "w" "\r\n")))
+  (let ((out (fs:open tmp "w" "\r\n")))
     (write-string out "line1\nline2\n")
     (close out))
-  (assert-equal (read-file-raw tmp) "line1\r\nline2\r\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "line1\r\nline2\r\n"
    "write-string translates \\n to \\r\\n on a CRLF stream")
-  (delete-file tmp))
+  (fs:delete tmp))
 (let ((tmp (string-append tmpdir "/ditty-fmt-ws-lf.lisp")))
-  (let ((out (open tmp "w")))
+  (let ((out (fs:open tmp "w")))
     (write-string out "line1\nline2\n")
     (close out))
-  (assert-equal (read-file-raw tmp) "line1\nline2\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "line1\nline2\n"
    "write-string writes verbatim on an LF stream")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; write-string does NOT add a trailing terminator.
 (let ((tmp (string-append tmpdir "/ditty-fmt-ws-noterm.lisp")))
-  (let ((out (open tmp "w")))
+  (let ((out (fs:open tmp "w")))
     (write-string out "abc")
     (close out))
-  (assert-equal (read-file-raw tmp) "abc"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "abc"
    "write-string does not append a trailing newline")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; File-level round-trip (LF): format-file-inplace preserves LF.
 (let ((tmp (string-append tmpdir "/ditty-fmt-eol-lf.lisp")))
-  (let ((file (open tmp "w")))
+  (let ((file (fs:open tmp "w")))
     (write-line file "(define  x  1)")
     (close file))
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\n"
    "LF file round-trip ends with exactly one \\n")
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\n"
    "LF file round-trip is idempotent")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; File-level round-trip (CRLF): format-file-inplace preserves CRLF.
 (let ((tmp (string-append tmpdir "/ditty-fmt-eol-crlf.lisp")))
-  (let ((out (open tmp "w" "\r\n")))
+  (let ((out (fs:open tmp "w" "\r\n")))
     (write-string out "(define  x  1)\n")
     (close out))
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\r\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\r\n"
    "CRLF file round-trip ends with exactly one \\r\\n")
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\r\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\r\n"
    "CRLF file round-trip is idempotent")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; Multi-trailing-newlines collapse to one (LF and CRLF).
 (let ((tmp (string-append tmpdir "/ditty-fmt-multi-lf.lisp")))
-  (let ((out (open tmp "w")))
+  (let ((out (fs:open tmp "w")))
     (write-string out "(define  x  1)\n\n\n")
     (close out))
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\n"
    "LF multiple trailing newlines collapse to one")
-  (delete-file tmp))
+  (fs:delete tmp))
 (let ((tmp (string-append tmpdir "/ditty-fmt-multi-crlf.lisp")))
-  (let ((out (open tmp "w" "\r\n")))
+  (let ((out (fs:open tmp "w" "\r\n")))
     (write-string out "(define  x  1)\n\n\n")
     (close out))
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\r\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\r\n"
    "CRLF multiple trailing newlines collapse to one")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; No trailing newline on source → formatter adds exactly one.
 (let ((tmp (string-append tmpdir "/ditty-fmt-notrail.lisp")))
-  (let ((out (open tmp "w")))
+  (let ((out (fs:open tmp "w")))
     (write-string out "(define  x  1)")
     (close out))
   (format-file-inplace tmp)
-  (assert-equal (read-file-raw tmp) "(define x 1)\n"
+  (assert-equal (utf8->string-lossy (fs:read-file tmp)) "(define x 1)\n"
    "missing trailing newline gets added")
-  (delete-file tmp))
+  (fs:delete tmp))
 
 ;; ============================================================
 ;; Success message

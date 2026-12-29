@@ -3,7 +3,7 @@
 ;; These forms are equivalent to (define name (lambda args... body...))
 ;; and (defmacro name args... body...) respectively, and must work in
 ;; every package, not just user/core.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Basic function shorthand

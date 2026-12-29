@@ -25,6 +25,12 @@ int main(void) {
 }
 ```
 
+A fresh `lisp_new()` is **core only**: it reaches no file, environment
+variable, terminal or network. The host grants what the script may use —
+`lisp_register_fs/os/tty/dns/net/http` — and owns the library load path
+(`lisp_set_load_path`) and the output sink (`lisp_set_output`). The `ditty`
+CLI grants everything.
+
 Each `Lisp *` is an independent interpreter: it owns its root environment,
 symbol and keyword tables, package registry, eval frames, call stack,
 profiling and random state, and open handles. Memory is managed by Boehm GC;
@@ -41,10 +47,12 @@ into `dst`; it returns `NULL` for functions, macros, errors and handles.
 > innermost `condition-case`), not an error return value. Run Lisp from C
 > through the **protected** API — `lisp_try`, `lisp_try_eval`,
 > `lisp_try_apply`, `lisp_try_eval_string`, `lisp_try_load_file` — which
-> returns a `LispStatus` (`LISP_OK` / `LISP_SIGNALED`) plus an out-parameter.
-> On `LISP_OK` the out-parameter holds the value, which may itself be an error
-> object (that is data, not a failure). On `LISP_SIGNALED` it holds the
-> signaled error.
+> returns a `LispStatus` (`LISP_OK` / `LISP_SIGNALED` / `LISP_EXIT`) plus an
+> out-parameter. On `LISP_OK` the out-parameter holds the value, which may
+> itself be an error object (that is data, not a failure). On `LISP_SIGNALED`
+> it holds the signaled error. On `LISP_EXIT` — Lisp called `exit` — it holds
+> the exit code as an integer; `unwind-protect` cleanups ran on the way out
+> and `condition-case` could not catch it.
 >
 > `lisp_eval`, `lisp_apply`, `lisp_call_*` and `lisp_load_file` **raise** and
 > are only valid while an eval frame is active — from inside a builtin or a
@@ -89,26 +97,34 @@ myapp_LDADD = libs/ditty/src/libditty.a
 
 ### Core functions
 
-| Function                                          | Description                                                              |
-| ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `lisp_new()`                                      | Create an independent interpreter, return `Lisp *`                      |
-| `lisp_env(L)`                                     | Return the interpreter's root `Environment *`                            |
-| `lisp_free(L)`                                    | Close its open handles and release the interpreter                       |
-| `lisp_interrupt(L)`                               | Ask a running evaluation to stop at its next eval check                 |
-| `lisp_try_eval_string(L, code, &out)`             | Protected: parse and evaluate first expression in string                |
-| `lisp_try_load_file(L, filename, env, &out)`      | Protected: load and evaluate a file (all expressions)                   |
-| `lisp_try_eval(L, expr, env, &out)`               | Protected: evaluate a parsed expression                                  |
-| `lisp_try_apply(L, func, args, env, &out)`        | Protected: call a function with an evaluated argument list              |
-| `lisp_try(L, thunk, data, &out)`                  | Protected: run an arbitrary C thunk with a frame installed               |
-| `lisp_load_file(L, filename, env)`                | Raising: load and evaluate a file                                        |
-| `lisp_copy(dst, value)`                           | Copy plain data into `dst`; `NULL` for functions, macros and handles     |
-| `lisp_define_module(L, name, exports)`            | Grant a sealed host module package; exports are `name:export`            |
-| `lisp_register_dns(L)`                            | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)        |
-| `lisp_dns(L)`                                     | The interpreter's `DittyDns` cache (created on first use)               |
-| `lisp_register_net(L)`                            | Grant the `net` module (TCP/TLS connections)                            |
-| `lisp_tls_config(L, err, cap)`                    | The interpreter's default TLS trust config (created on first use)       |
-| `lisp_register_http(L)`                           | Grant the `http` module (requests and streaming bodies)                 |
-| `lisp_http_client(L)`                             | The interpreter's `HttpClient` (created on first use)                   |
+| Function                                     | Description                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------- |
+| `lisp_new()`                                 | Create an independent interpreter, return `Lisp *`                   |
+| `lisp_env(L)`                                | Return the interpreter's root `Environment *`                        |
+| `lisp_free(L)`                               | Close its open handles and release the interpreter                   |
+| `lisp_interrupt(L)`                          | Ask a running evaluation to stop at its next eval check              |
+| `lisp_try_eval_string(L, code, &out)`        | Protected: parse and evaluate first expression in string             |
+| `lisp_try_load_file(L, filename, env, &out)` | Protected: load and evaluate a file (all expressions)                |
+| `lisp_try_eval(L, expr, env, &out)`          | Protected: evaluate a parsed expression                              |
+| `lisp_try_apply(L, func, args, env, &out)`   | Protected: call a function with an evaluated argument list           |
+| `lisp_try(L, thunk, data, &out)`             | Protected: run an arbitrary C thunk with a frame installed           |
+| `lisp_load_file(L, filename, env)`           | Raising: load and evaluate a file                                    |
+| `lisp_copy(dst, value)`                      | Copy plain data into `dst`; `NULL` for functions, macros and handles |
+| `lisp_define_module(L, name, exports)`       | Grant a sealed host module package; exports are `name:export`        |
+| `lisp_register_fs(L)`                        | Grant the `fs` module (files, directories, `fs:load`)                |
+| `lisp_register_os(L)`                        | Grant the `os` module (`os:getenv`, `os:sleep`)                      |
+| `lisp_register_tty(L)`                       | Grant the `tty` module (raw mode, terminal I/O, `tty:wait`)          |
+| `lisp_set_output(L, fn, data)`               | Redirect the printing builtins; `NULL` restores stdout               |
+| `lisp_output_write(L, text)`                 | Write through the interpreter's output sink                          |
+| `lisp_set_load_path(L, dirs, n)`             | Set the host-owned library load path (mirrored in `*load-path*`)     |
+| `lisp_add_load_path(L, dir)`                 | Prepend a directory to the load path                                 |
+| `lisp_exit(L, code)`                         | Unwind to the `lisp_try_*` boundary with an exit code                |
+| `lisp_register_dns(L)`                       | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)   |
+| `lisp_dns(L)`                                | The interpreter's `DittyDns` cache (created on first use)            |
+| `lisp_register_net(L)`                       | Grant the `net` module (TCP/TLS connections)                         |
+| `lisp_tls_config(L, err, cap)`               | The interpreter's default TLS trust config (created on first use)    |
+| `lisp_register_http(L)`                      | Grant the `http` module (requests and streaming bodies)              |
+| `lisp_http_client(L)`                        | The interpreter's `HttpClient` (created on first use)                |
 
 ### Parsing and evaluation
 
@@ -117,61 +133,62 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_read(L, input)`     | Parse input into AST (`const char **`, advances pointer) |
 | `lisp_eval(L, expr, env)` | Evaluate an expression                                   |
 | `lisp_print(obj)`         | Convert object to string (GC-managed)                    |
-| `lisp_princ(obj)`         | Print without quotes (human-readable)                    |
+| `lisp_princ(obj)`         | Print without quotes to stdout (human-readable)          |
+| `lisp_princ_string(obj)`  | princ-style rendering as a GC string                     |
 | `lisp_prin1(obj)`         | Print with quotes (machine-readable)                     |
 | `lisp_print_cl(obj)`      | Print Emacs Lisp–style                                   |
 
 ### Function invocation
 
-| Function                                   | Description                             |
-| ------------------------------------------ | --------------------------------------- |
-| `lisp_apply(L, func, args, env)`           | Call a function with evaluated arg list |
-| `lisp_call_0(L, func, env)`                | Call a function with 0 arguments        |
-| `lisp_call_1(L, func, arg1, env)`          | Call a function with 1 argument         |
-| `lisp_call_2(L, func, arg1, arg2, env)`    | Call a function with 2 arguments        |
-| `lisp_call_3(L, func, a1, a2, a3, env)`    | Call a function with 3 arguments        |
+| Function                                | Description                             |
+| --------------------------------------- | --------------------------------------- |
+| `lisp_apply(L, func, args, env)`        | Call a function with evaluated arg list |
+| `lisp_call_0(L, func, env)`             | Call a function with 0 arguments        |
+| `lisp_call_1(L, func, arg1, env)`       | Call a function with 1 argument         |
+| `lisp_call_2(L, func, arg1, arg2, env)` | Call a function with 2 arguments        |
+| `lisp_call_3(L, func, a1, a2, a3, env)` | Call a function with 3 arguments        |
 
 A builtin function has type
 `LispObject *fn(Lisp *L, LispObject *args, Environment *env)`.
 
 ### Object creation
 
-| Function                                        | Description                                  |
-| ----------------------------------------------- | -------------------------------------------- |
-| `lisp_make_number(value)`                       | Create floating-point number                 |
-| `lisp_make_integer(value)`                      | Create integer (tagged fixnum or heap)       |
-| `lisp_make_char(codepoint)`                     | Create character (tagged immediate)          |
-| `lisp_make_string(value)`                       | Create string                                |
-| `lisp_intern(L, name)`                          | Intern a symbol in `L` (reuse existing)      |
-| `lisp_make_symbol(L, name)`                     | Alias for `lisp_intern`                      |
-| `lisp_make_keyword(L, name)`                    | Create keyword (per-interpreter table)       |
-| `lisp_make_boolean(value)`                      | Create boolean                               |
-| `lisp_make_cons(car, cdr)`                      | Create cons cell                             |
-| `lisp_make_lambda(params, body, closure, name)` | Create lambda (simple)                       |
-| `lisp_make_lambda_ext(...)`                     | Create lambda with optional/rest params      |
-| `lisp_make_macro(params, body, closure, name)`  | Create macro                                 |
-| `lisp_make_vector(capacity)`                    | Create vector                                |
-| `lisp_make_bytevector(length)`                  | Create bytevector (`GC_malloc_atomic` data)  |
-| `lisp_make_hash_table()`                        | Create hash table                            |
-| `lisp_make_typed_error(type, msg, data)`        | Pure error constructor (no raise, no trace)  |
-| `lisp_make_builtin(func, name)`                 | Create builtin function                      |
-| `lisp_make_string_port(str)`                    | Create input string port                     |
-| `lisp_make_output_string_port()`                | Create output string port                    |
-| `lisp_make_regex(code)`                         | Wrap compiled PCRE2 pattern (GC finalizer)   |
-| `lisp_make_file_stream(L, file)`                | Wrap `FILE*` as a tracked file stream        |
+| Function                                        | Description                                       |
+| ----------------------------------------------- | ------------------------------------------------- |
+| `lisp_make_number(value)`                       | Create floating-point number                      |
+| `lisp_make_integer(value)`                      | Create integer (tagged fixnum or heap)            |
+| `lisp_make_char(codepoint)`                     | Create character (tagged immediate)               |
+| `lisp_make_string(value)`                       | Create string                                     |
+| `lisp_intern(L, name)`                          | Intern a symbol in `L` (reuse existing)           |
+| `lisp_make_symbol(L, name)`                     | Alias for `lisp_intern`                           |
+| `lisp_make_keyword(L, name)`                    | Create keyword (per-interpreter table)            |
+| `lisp_make_boolean(value)`                      | Create boolean                                    |
+| `lisp_make_cons(car, cdr)`                      | Create cons cell                                  |
+| `lisp_make_lambda(params, body, closure, name)` | Create lambda (simple)                            |
+| `lisp_make_lambda_ext(...)`                     | Create lambda with optional/rest params           |
+| `lisp_make_macro(params, body, closure, name)`  | Create macro                                      |
+| `lisp_make_vector(capacity)`                    | Create vector                                     |
+| `lisp_make_bytevector(length)`                  | Create bytevector (`GC_malloc_atomic` data)       |
+| `lisp_make_hash_table()`                        | Create hash table                                 |
+| `lisp_make_typed_error(type, msg, data)`        | Pure error constructor (no raise, no trace)       |
+| `lisp_make_builtin(func, name)`                 | Create builtin function                           |
+| `lisp_make_string_port(str)`                    | Create input string port                          |
+| `lisp_make_output_string_port()`                | Create output string port                         |
+| `lisp_make_regex(code)`                         | Wrap compiled PCRE2 pattern (GC finalizer)        |
+| `lisp_make_file_stream(L, file)`                | Wrap `FILE*` as a tracked file stream             |
 | `lisp_make_handle(L, type, ptr, close_fn)`      | Create a generic handle (finalizer + `lisp_free`) |
-| `lisp_handle_close(handle)`                     | Close a handle (idempotent); 1 if it was open |
+| `lisp_handle_close(handle)`                     | Close a handle (idempotent); 1 if it was open     |
 
 ### Error handling
 
-| Function                                 | Description                                                            |
-| ---------------------------------------- | ---------------------------------------------------------------------- |
-| `lisp_make_typed_error(type, msg, data)` | Build an error object. Does not signal or capture a trace              |
+| Function                                    | Description                                                            |
+| ------------------------------------------- | ---------------------------------------------------------------------- |
+| `lisp_make_typed_error(type, msg, data)`    | Build an error object. Does not signal or capture a trace              |
 | `lisp_raise(L, error)`                      | Signal an existing error object to the innermost frame (never returns) |
 | `lisp_raise_error(L, msg)`                  | Signal a new `'error` (never returns)                                  |
 | `lisp_raise_typed(L, type_name, msg)`       | Signal a new typed error from a C string (never returns)               |
 | `lisp_raise_typed_data(L, type, msg, data)` | Signal a new typed error with a data payload (never returns)           |
-| `lisp_error_report(error)`               | Multi-line diagnostic for a signaled error (`ERROR: [...] ...`)        |
+| `lisp_error_report(error)`                  | Multi-line diagnostic for a signaled error (`ERROR: [...] ...`)        |
 
 The stack trace is captured by `lisp_raise` at the signal point, so every
 error that is signaled carries the stack where it was raised. A returned
@@ -214,27 +231,27 @@ without hardcoded keyword lists; embedders can use it the same way.
 
 Defined in `<ditty/lisp_value.h>`. Required for correctness — see [Object representation & GC](#object-representation--gc).
 
-| Macro                              | What it returns                                        |
-| ---------------------------------- | ------------------------------------------------------ |
-| `LISP_TYPE(v)`                     | The `LispType` of `v` (decodes tag bits transparently) |
-| `LISP_INT_VAL(v)`                  | `long long` value of a fixnum (tagged or heap)         |
-| `LISP_NUM_VAL(v)`                  | `double` value of a heap-allocated number              |
-| `LISP_CHAR_VAL(v)`                 | `uint32_t` Unicode codepoint                           |
-| `LISP_BOOL_VAL(v)`                 | `int` — `1` if `v == LISP_TRUE`, else `0`              |
-| `LISP_STR_VAL(v)`                  | `char *` for `LISP_STRING`                             |
-| `LISP_SYM_VAL(v)`                  | `Symbol *` for `LISP_SYMBOL`/`LISP_KEYWORD`            |
-| `LISP_CAR(v)`, `LISP_CDR(v)`       | Cons fields (lvalues — assignable)                     |
-| `LISP_LAMBDA_NAME(v)`, etc.        | Lambda fields (follows the boxed-out `LambdaInfo *`)   |
-| `LISP_ERROR_MESSAGE(v)`, etc.      | Error fields (follows the boxed-out `ErrorInfo *`)     |
-| `LISP_HANDLE_TYPE(v)`, `LISP_HANDLE_PTR(v)` | Generic handle fields (follows `HandleInfo *`) |
-| `LISP_HANDLE_CLOSED(v)`            | `1` after the handle's resource has been closed       |
-| `LISP_HANDLE_POLL(v)`              | `const LispHandlePoll *` wait interface, or `NULL`    |
-| `LISP_VECTOR_ITEMS(v)`, etc.       | Vector fields                                          |
-| `LISP_BYTEVECTOR_DATA(v)`          | `unsigned char *` bytevector payload                  |
-| `LISP_BYTEVECTOR_LEN(v)`           | `size_t` bytevector length                             |
-| `LISP_HT_BUCKETS(v)`, etc.         | Hash-table fields                                      |
-| `LISP_REGEX_CODE(v)`               | `pcre2_code *` for `LISP_REGEX`                        |
-| `LISP_STRING_PORT_BUFFER(v)`, etc. | String port fields                                     |
+| Macro                                       | What it returns                                        |
+| ------------------------------------------- | ------------------------------------------------------ |
+| `LISP_TYPE(v)`                              | The `LispType` of `v` (decodes tag bits transparently) |
+| `LISP_INT_VAL(v)`                           | `long long` value of a fixnum (tagged or heap)         |
+| `LISP_NUM_VAL(v)`                           | `double` value of a heap-allocated number              |
+| `LISP_CHAR_VAL(v)`                          | `uint32_t` Unicode codepoint                           |
+| `LISP_BOOL_VAL(v)`                          | `int` — `1` if `v == LISP_TRUE`, else `0`              |
+| `LISP_STR_VAL(v)`                           | `char *` for `LISP_STRING`                             |
+| `LISP_SYM_VAL(v)`                           | `Symbol *` for `LISP_SYMBOL`/`LISP_KEYWORD`            |
+| `LISP_CAR(v)`, `LISP_CDR(v)`                | Cons fields (lvalues — assignable)                     |
+| `LISP_LAMBDA_NAME(v)`, etc.                 | Lambda fields (follows the boxed-out `LambdaInfo *`)   |
+| `LISP_ERROR_MESSAGE(v)`, etc.               | Error fields (follows the boxed-out `ErrorInfo *`)     |
+| `LISP_HANDLE_TYPE(v)`, `LISP_HANDLE_PTR(v)` | Generic handle fields (follows `HandleInfo *`)         |
+| `LISP_HANDLE_CLOSED(v)`                     | `1` after the handle's resource has been closed        |
+| `LISP_HANDLE_POLL(v)`                       | `const LispHandlePoll *` wait interface, or `NULL`     |
+| `LISP_VECTOR_ITEMS(v)`, etc.                | Vector fields                                          |
+| `LISP_BYTEVECTOR_DATA(v)`                   | `unsigned char *` bytevector payload                   |
+| `LISP_BYTEVECTOR_LEN(v)`                    | `size_t` bytevector length                             |
+| `LISP_HT_BUCKETS(v)`, etc.                  | Hash-table fields                                      |
+| `LISP_REGEX_CODE(v)`                        | `pcre2_code *` for `LISP_REGEX`                        |
+| `LISP_STRING_PORT_BUFFER(v)`, etc.          | String port fields                                     |
 
 There's one of these per (type, field) pair for boxed-out variants and one per scalar/struct member otherwise. Field names match the union member names.
 
@@ -250,21 +267,21 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 
 ### Environment management
 
-| Function                                   | Description                          |
-| ------------------------------------------ | ------------------------------------ |
-| `env_create(parent)`                       | Create child environment frame                    |
-| `env_define(env, sym, value, package)`     | Define a package binding (NULL = local frame)     |
-| `env_define_local(env, sym, value, doc)`   | Define a lexical binding with a docstring         |
-| `env_lookup(env, sym)`                     | Look up a symbol using package resolution         |
-| `env_lookup_local(env, sym)`               | Look up only the lexical chain                    |
-| `env_lookup_in_package(env, sym, package)` | Look up a binding in a specific package           |
-| `env_set(env, sym, value)`                 | Update an existing lexical/special variable       |
-| `env_current_package(env)`                 | Get current package symbol                        |
-| `lisp_package_define(pkg, sym, val, doc)`  | Define a binding with per-binding documentation   |
-| `lisp_resolve_binding(L, env, sym)`        | Resolve local/package/used/core binding           |
-| `lisp_resolve_value(L, env, sym)`          | Same, returning the value                         |
-| `lisp_resolve_documentation(L, env, sym)`  | Same, returning binding documentation             |
-| `lisp_package_find(L, name)`               | Find a package by name                            |
+| Function                                   | Description                                     |
+| ------------------------------------------ | ----------------------------------------------- |
+| `env_create(parent)`                       | Create child environment frame                  |
+| `env_define(env, sym, value, package)`     | Define a package binding (NULL = local frame)   |
+| `env_define_local(env, sym, value, doc)`   | Define a lexical binding with a docstring       |
+| `env_lookup(env, sym)`                     | Look up a symbol using package resolution       |
+| `env_lookup_local(env, sym)`               | Look up only the lexical chain                  |
+| `env_lookup_in_package(env, sym, package)` | Look up a binding in a specific package         |
+| `env_set(env, sym, value)`                 | Update an existing lexical/special variable     |
+| `env_current_package(env)`                 | Get current package symbol                      |
+| `lisp_package_define(pkg, sym, val, doc)`  | Define a binding with per-binding documentation |
+| `lisp_resolve_binding(L, env, sym)`        | Resolve local/package/used/core binding         |
+| `lisp_resolve_value(L, env, sym)`          | Same, returning the value                       |
+| `lisp_resolve_documentation(L, env, sym)`  | Same, returning binding documentation           |
+| `lisp_package_find(L, name)`               | Find a package by name                          |
 
 ## Host modules and grants
 
@@ -314,10 +331,10 @@ objects created with `lisp_make_handle_poll(L, type, ptr, close_fn, poll)`:
 the close function runs from `lisp_handle_close()`, `lisp_free()` or the GC
 finalizer, and must not allocate GC memory or call Lisp. Use after close
 signals. The optional `LispHandlePoll` table makes a handle waitable by
-`net:wait` and `terminal-wait`: `ready(ptr)` reports data/EOF/buffered TLS
+`net:wait` and `tty:wait`: `ready(ptr)` reports data/EOF/buffered TLS
 plaintext, `source(ptr, &interest)` returns the socket and `DITTY_IO_*`
 interest bits, and `wait_ms(ptr)` reports a step deadline (-1 for none). The
-net and http grants also set `L->wait_handles`; `terminal-wait` calls it
+net and http grants also set `L->wait_handles`; `tty:wait` calls it
 through that pointer so core-only links stay free of socket code on Windows.
 Each interpreter owns its default TLS trust config
 (`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp takes PEM text and uses

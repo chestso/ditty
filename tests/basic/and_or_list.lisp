@@ -1,6 +1,6 @@
 ;;; Test short-circuiting and/or operators and list? predicate
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;;; Basic and tests
 (assert-true (and) "and with no arguments returns true")

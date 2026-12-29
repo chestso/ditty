@@ -3,7 +3,7 @@
 ;; include/lisp.h). condition-case matches a handler against the signal
 ;; type's whole ancestor chain, first matching clause wins, and `error` is
 ;; the root that catches everything.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;;; Generic error keeps the simple-error type; `error` catches it.
 (define e nil)
@@ -122,10 +122,10 @@
  (condition-case e (signal 'network-error "x") (network-error 'caught))
  "network-error handler runs")
 (assert-equal 'file-error
- (condition-case e (open "/nonexistent/ditty-error-types-test")
+ (condition-case e (fs:open "/nonexistent/ditty-error-types-test")
    (error (error-type e)))
  "missing file signals file-error")
 (assert-equal "/nonexistent/ditty-error-types-test"
- (condition-case e (open "/nonexistent/ditty-error-types-test")
+ (condition-case e (fs:open "/nonexistent/ditty-error-types-test")
    (file-error (error-data e)))
  "file-error carries the pathname as data")

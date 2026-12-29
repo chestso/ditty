@@ -84,6 +84,19 @@ _Noreturn LispObject *lisp_raise_typed_data(Lisp *L, LispObject *type, const cha
     lisp_raise(L, lisp_make_typed_error(type, message, data));
 }
 
+/* ---- exit ----
+ *
+ * An exit is a signal that condition-case refuses to handle: the flag on L
+ * makes every condition-case re-raise it, while unwind-protect cleanups run
+ * normally on the way out. The innermost lisp_try_* boundary turns it into
+ * LISP_EXIT plus the code. */
+_Noreturn void lisp_exit(Lisp *L, int code)
+{
+    L->exit_pending = 1;
+    L->exit_code = code;
+    lisp_raise(L, lisp_make_typed_error(sym_simple_error, "exit", NIL));
+}
+
 /* ---- Error-type hierarchy ----
  *
  * A static ancestor bitmask per registered type, built once from the
@@ -196,6 +209,12 @@ LispStatus lisp_try(Lisp *L, LispThunk fn, void *data, LispObject **out)
     }
 
     frame_unwind(L, &frame);
+    if (L->exit_pending) {
+        L->exit_pending = 0;
+        if (out != NULL)
+            *out = lisp_make_integer(L->exit_code);
+        return LISP_EXIT;
+    }
     if (out != NULL)
         *out = frame.error;
     return LISP_SIGNALED;

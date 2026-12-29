@@ -5,13 +5,13 @@
 ;;      so (require 'x) finds a sibling library next to the script regardless
 ;;      of the current working directory (run-test.sh runs us from the
 ;;      project root, NOT from tests/advanced/).
-;;   2. Mutating *load-path* at runtime is honored by require, so an app
-;;      can add plugin / per-user library directories programmatically.
+;;   2. The load path is host-owned: Lisp cannot set! *load-path*, but
+;;      fs:add-load-path extends it and require honors the new entry.
 ;;
 ;; Both tests rely on *load-pathname* / *load-path* to locate the script's
 ;; own directory at runtime, so they are independent of where they are
 ;; invoked from.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; -------------------------------------------
 ;; Sanity: *load-path* is a non-empty list whose first element is the
@@ -44,7 +44,7 @@
     ;; script-dir entry on *load-path* can.
     ;; ===========================================
     (define helper-path (concat script-dir "/app-helper.lisp"))
-    (define f (open helper-path "w"))
+    (define f (fs:open helper-path "w"))
     (write-line f "(in-package 'app-helper)")
     (write-line f "(export 'app-helper-version 'app-helper-add)")
     (write-line f "(define app-helper-version \"1.0\")")
@@ -60,21 +60,28 @@
     (assert-equal 42 (app-helper:app-helper-add 40 2)
      "required sibling lib function works")
     ;; ===========================================
-    ;; Test 2: mutating *load-path* at runtime is honored by require.
-    ;; tests/fixtures/extra_lib/extra-lib.lisp is a committed fixture that
-    ;; is NOT in this script's directory and NOT on the env-var search path,
-    ;; so the only way require can find it is if we prepend its directory
-    ;; to *load-path*.
+    ;; Test 2: the load path is host-owned. set! on *load-path* signals;
+    ;; fs:add-load-path is the Lisp-level extension point and require
+    ;; honors the new entry. tests/fixtures/extra_lib/extra-lib.lisp is a
+    ;; committed fixture that is NOT in this script's directory and NOT on
+    ;; the startup search path.
     ;; ===========================================
+    (assert-error (set! *load-path* (cons "x" *load-path*))
+     "set! on the host-owned *load-path* signals")
     (define extra-dir (concat script-dir "/../fixtures/extra_lib"))
-    (set! *load-path* (cons extra-dir *load-path*))
+    (define new-path (fs:add-load-path extra-dir))
+    (assert-true (eq? new-path *load-path*)
+     "fs:add-load-path returns the new *load-path*")
+    (assert-true (string=? (car *load-path*) extra-dir)
+     "fs:add-load-path prepends the directory")
     (assert-equal 'extra-lib (require 'extra-lib)
-     "require honors a runtime-mutated *load-path* entry")
+     "require honors an fs:add-load-path entry")
     (assert-true (provided? 'extra-lib)
-     "provide was called by the mutated-path lib")
+     "provide was called by the added-path lib")
     (assert-equal 4242 extra-lib:extra-lib-value
-     "mutated-path lib binding is accessible"))
+     "added-path lib binding is accessible"))
   ;; ============================================
   ;; Cleanup: remove the temp helper file written into the script dir.
   ;; ============================================
-  (progn (delete-file (concat script-dir "/app-helper.lisp"))))
+  (let ((helper (concat script-dir "/app-helper.lisp")))
+    (when (fs:exists? helper) (fs:delete helper))))

@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; abs
 (assert-equal (abs -3) 3 "abs negative integer")

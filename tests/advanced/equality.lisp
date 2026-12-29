@@ -1,5 +1,5 @@
 ;;; Equality Predicates Tests
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; eq? - Identity equality with interned symbols
 (assert-true (eq? 'foo 'foo) "eq? with same symbol")

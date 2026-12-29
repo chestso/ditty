@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Summation via named let
 (assert-equal

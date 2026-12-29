@@ -1,6 +1,6 @@
 /* handle_poll.c - validation and readiness helpers for pollable handles
  *
- * Split from handle_wait.c so terminal-wait can validate handle lists on
+ * Split from handle_wait.c so tty:wait can validate handle lists on
  * Windows without referencing the select() wait code (and its winsock
  * dependency) in core-only links.
  */

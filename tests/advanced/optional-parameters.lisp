@@ -1,6 +1,6 @@
 ;; Optional Parameters Test Suite
 ;; Tests &optional and &rest parameter support in lambda expressions
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Basic Optional Parameters

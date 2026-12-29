@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; floor: division rounded toward negative infinity
 (assert-equal (floor 7 3) 2 "floor positive")

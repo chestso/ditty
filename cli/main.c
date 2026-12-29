@@ -663,7 +663,14 @@ static int handle_command(const char *input, Environment *env)
         char *fname = GC_strdup(filename);
         LispObject *result = NULL;
 
-        if (cli_try_load_file(fname, env, &result) == LISP_SIGNALED) {
+        LispStatus status = cli_try_load_file(fname, env, &result);
+        if (status == LISP_EXIT) {
+            int code = (int)LISP_INT_VAL(result);
+            lisp_free(g_L);
+            g_L = NULL;
+            exit(code); /* atexit(cleanup) saves history and frees the runtime */
+        }
+        if (status == LISP_SIGNALED) {
             print_raw_output(color_error, lisp_error_report(result), SGR_RESET);
         } else {
             char *output = lisp_print(result);
@@ -734,8 +741,17 @@ static void handle_line_submit(char *line)
     LispObject *eval_result = NULL;
 
     /* Display result: a signaled error is a diagnostic, a returned error
-     * value is a value like any other. */
-    if (cli_try_eval(expr, g_env, &eval_result) == LISP_SIGNALED) {
+     * value is a value like any other. An exit unwound to here: leave with
+     * its code after the interpreter's cleanups. */
+    LispStatus status = cli_try_eval(expr, g_env, &eval_result);
+    if (status == LISP_EXIT) {
+        int code = (int)LISP_INT_VAL(eval_result);
+        fflush(stdout);
+        lisp_free(g_L);
+        g_L = NULL;
+        exit(code); /* atexit(cleanup) saves history and frees the runtime */
+    }
+    if (status == LISP_SIGNALED) {
         print_raw_output(color_error, lisp_error_report(eval_result), SGR_RESET);
     } else {
         char *output = lisp_print(eval_result);
@@ -945,7 +961,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "ERROR: Failed to initialize Lisp interpreter\n");
         return 1;
     }
-    /* The CLI grants everything: network modules are available to scripts. */
+    /* The CLI grants everything: filesystem, OS, terminal and network
+     * modules are available to scripts. A core-only embedder grants none. */
+    lisp_register_fs(g_L);
+    lisp_register_os(g_L);
+    lisp_register_tty(g_L);
     lisp_register_dns(g_L);
     lisp_register_net(g_L);
     lisp_register_http(g_L);
@@ -967,9 +987,14 @@ int main(int argc, char **argv)
      * finds the shipped libraries with no environment setup.
      */
     {
-        LispObject *load_path = NIL;
-        LispObject **tail = &load_path;
+        const char *dirs[128];
+        int n_dirs = 0;
         char buf[4096];
+#define ADD_DIR(s)                         \
+    do {                                   \
+        if (n_dirs < 128 && (s) && (s)[0]) \
+            dirs[n_dirs++] = GC_strdup(s); \
+    } while (0)
 
         const char *lisp_path = getenv("DITTY_LISP_PATH");
         if (lisp_path && lisp_path[0]) {
@@ -982,8 +1007,7 @@ int main(int argc, char **argv)
 #endif
             for (char *dir = strtok_r(copy, sep, &saveptr); dir;
                  dir = strtok_r(NULL, sep, &saveptr)) {
-                *tail = lisp_make_cons(lisp_make_string(dir), NIL);
-                tail = &LISP_CDR(*tail);
+                ADD_DIR(dir);
             }
             free(copy);
         }
@@ -992,14 +1016,12 @@ int main(int argc, char **argv)
         const char *data_home = getenv("XDG_DATA_HOME");
         if (data_home && data_home[0]) {
             snprintf(buf, sizeof(buf), "%s/ditty/lisp", data_home);
-            *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-            tail = &LISP_CDR(*tail);
+            ADD_DIR(buf);
         } else {
             const char *home = getenv("HOME");
             if (home && home[0]) {
                 snprintf(buf, sizeof(buf), "%s/.local/share/ditty/lisp", home);
-                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-                tail = &LISP_CDR(*tail);
+                ADD_DIR(buf);
             }
         }
         const char *data_dirs = getenv("XDG_DATA_DIRS");
@@ -1011,8 +1033,7 @@ int main(int argc, char **argv)
             for (char *dir = strtok_r(copy, ":", &saveptr); dir;
                  dir = strtok_r(NULL, ":", &saveptr)) {
                 snprintf(buf, sizeof(buf), "%s/ditty/lisp", dir);
-                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-                tail = &LISP_CDR(*tail);
+                ADD_DIR(buf);
             }
             free(copy);
         }
@@ -1020,8 +1041,7 @@ int main(int argc, char **argv)
         const char *appdata = getenv("APPDATA");
         if (appdata && appdata[0]) {
             snprintf(buf, sizeof(buf), "%s\\ditty\\lisp", appdata);
-            *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-            tail = &LISP_CDR(*tail);
+            ADD_DIR(buf);
         }
         wchar_t wpath[MAX_PATH];
         if (GetModuleFileNameW(NULL, wpath, MAX_PATH) > 0) {
@@ -1031,15 +1051,14 @@ int main(int argc, char **argv)
             if (last_sep) {
                 *last_sep = '\0';
                 snprintf(buf, sizeof(buf), "%s\\share\\ditty\\lisp", exe_path);
-                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-                tail = &LISP_CDR(*tail);
+                ADD_DIR(buf);
                 snprintf(buf, sizeof(buf), "%s\\..\\share\\ditty\\lisp", exe_path);
-                *tail = lisp_make_cons(lisp_make_string(buf), NIL);
-                tail = &LISP_CDR(*tail);
+                ADD_DIR(buf);
             }
         }
 #endif
-        env_set(env, LISP_SYM_VAL(sym_star_load_path_star), load_path);
+#undef ADD_DIR
+        lisp_set_load_path(g_L, dirs, n_dirs);
     }
 
     /* Handle -e/--eval/-c flag */
@@ -1071,7 +1090,13 @@ int main(int argc, char **argv)
 
             LispObject *result = NULL;
 
-            if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
+            LispStatus status = cli_try_eval(expr, env, &result);
+            if (status == LISP_EXIT) {
+                int code = (int)LISP_INT_VAL(result);
+                lisp_free(g_L);
+                return code;
+            }
+            if (status == LISP_SIGNALED) {
                 fprintf(stderr, "%s\n", lisp_error_report(result));
                 lisp_free(g_L);
                 return 1;
@@ -1125,15 +1150,9 @@ int main(int argc, char **argv)
                 char dir_buf[4096];
                 file_dirname(abs, dir_buf, sizeof(dir_buf));
                 if (dir_buf[0]) {
-                    lisp_set_main_script_dir(g_L, dir_buf);
-                    /* Also reflect it on the Lisp-level *load-path* so the
-                     * variable stays an accurate description of where
-                     * `require` looks. Prepend so it wins over CWD/env. */
-                    LispObject *cur = env_lookup(env, LISP_SYM_VAL(sym_star_load_path_star));
-                    if (cur == NULL)
-                        cur = NIL;
-                    LispObject *new_path_list = lisp_make_cons(lisp_make_string(dir_buf), cur);
-                    env_set(env, LISP_SYM_VAL(sym_star_load_path_star), new_path_list);
+                    /* Prepend so the script's siblings win over the
+                     * startup path; *load-path* mirrors the change. */
+                    lisp_add_load_path(g_L, dir_buf);
                 }
             }
 
@@ -1174,8 +1193,15 @@ int main(int argc, char **argv)
 
                 LispObject *result = NULL;
 
-                if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
+                LispStatus status = cli_try_eval(expr, env, &result);
+                if (status == LISP_EXIT) {
+                    int code = (int)LISP_INT_VAL(result);
+                    lisp_free(g_L);
+                    return code;
+                }
+                if (status == LISP_SIGNALED) {
                     fprintf(stderr, "%s: %s\n", argv[i], lisp_error_report(result));
+                    lisp_free(g_L);
                     return 1;
                 }
             }
@@ -1206,6 +1232,7 @@ int main(int argc, char **argv)
     char line[8192];
     char expr_buf[8192] = { 0 };
     int expr_len = 0;
+    int exit_code = 0;
 
     while (1) {
         const char *prompt = expr_len > 0 ? "... " : ">>> ";
@@ -1274,7 +1301,12 @@ int main(int argc, char **argv)
         /* Evaluate */
         LispObject *result = NULL;
 
-        if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
+        LispStatus status = cli_try_eval(expr, env, &result);
+        if (status == LISP_EXIT) {
+            exit_code = (int)LISP_INT_VAL(result);
+            break;
+        }
+        if (status == LISP_SIGNALED) {
             printf("%s\n", lisp_error_report(result));
         } else {
             printf("%s\n", lisp_print(result));
@@ -1285,6 +1317,6 @@ int main(int argc, char **argv)
     }
 
     lisp_free(g_L);
-    return 0;
+    return exit_code;
 #endif
 }

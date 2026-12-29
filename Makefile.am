@@ -6,7 +6,7 @@ pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = ditty.pc
 
 dittydatadir = $(datadir)/ditty/lisp
-dittydata_DATA = lisp/lisp-fmt.lisp lisp/terminal.lisp
+dittydata_DATA = lisp/lisp-fmt.lisp lisp/fmt.lisp lisp/terminal.lisp
 
 # App icon and desktop entry
 icondir = $(datadir)/icons/hicolor/scalable/apps
@@ -26,6 +26,7 @@ EXTRA_DIST = \
     COPYING \
     .clang-format \
     lisp/lisp-fmt.lisp \
+    lisp/fmt.lisp \
     lisp/terminal.lisp \
     scripts/gen-docstrings.sh \
     scripts/gen-builtin-ref.sh \
@@ -43,6 +44,9 @@ EXTRA_DIST = \
     docstrings/errors.md \
     docstrings/file-io.md \
     docstrings/filesystem.md \
+    docstrings/fs.md \
+    docstrings/os.md \
+    docstrings/tty.md \
     docstrings/functions.md \
     docstrings/hash-tables.md \
     docstrings/lists.md \
@@ -86,7 +90,8 @@ dist-hook:
 	printf '%s' '$(DITTY_VERSION)' > "$(distdir)/version"
 
 # Format target — clang-format on C, shfmt on shell, dprint on Markdown,
-# and the Lisp formatter (lisp/lisp-fmt.lisp) on .lisp files via ditty.
+# and the Lisp formatter (lisp/fmt.lisp, the lisp-fmt library's CLI)
+# on .lisp files via ditty.
 .PHONY: format
 format:
 	@if command -v clang-format >/dev/null 2>&1; then \
@@ -123,7 +128,7 @@ format:
 	if [ -n "$$ditty_bin" ]; then \
 	    echo "Formatting Lisp via $$ditty_bin ..."; \
 	    find $(top_srcdir)/lisp $(top_srcdir)/tests -name '*.lisp' -print0 \
-	        | xargs -0 -r -n 1 "$$ditty_bin" $(top_srcdir)/lisp/lisp-fmt.lisp -- -i; \
+	        | xargs -0 -r -n 1 "$$ditty_bin" $(top_srcdir)/lisp/fmt.lisp -- -i; \
 	else \
 	    echo "ditty not found - skipping Lisp formatting (build first)." >&2; \
 	fi

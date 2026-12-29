@@ -1,6 +1,6 @@
 ;; Net module offline behavior: bindings, predicates, option validation and
 ;; error kinds. Loopback TCP/TLS behavior lives in tests/test_net.c.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; The CLI grants the net module, and its names stay qualified.
 (assert-true (bound? 'net:connect) "net:connect is bound")

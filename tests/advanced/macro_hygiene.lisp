@@ -1,7 +1,7 @@
 ;; Macro hygiene: backquote renaming and gensym.
 ;; A name written literally in a macro's backquote template resolves where
 ;; the template was written; unquoted values resolve where the macro is used.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; The prototype failures: caller locals do not capture template names

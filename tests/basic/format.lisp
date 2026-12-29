@@ -1,6 +1,6 @@
 ;;; Test format and terpri functions
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test format with nil destination (returns string)
 (assert-equal "Hello, world!" (format nil "Hello, world!")

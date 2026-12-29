@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 (require 'terminal)
 
@@ -7,7 +7,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Decoder test helpers
 ;; ---------------------------------------------------------------------------
-;; terminal-decoder-next is internal, reached through the package prefix like
+;; decoder-next is internal, reached through the package prefix like
 ;; the other terminal internals.  It returns a code point, or nil when no
 ;; byte is available right now (the decoder keeps its state).
 (defun decode-with (dec bytes)
@@ -16,7 +16,7 @@
         (out nil))
     (let loop ()
       (let ((cp
-             (terminal::terminal-decoder-next dec
+             (terminal::decoder-next dec
               (lambda ()
                 (if (null? remaining)
                   nil
@@ -28,7 +28,7 @@
           (progn (set! out (cons cp out)) (loop)))))))
 
 (defun decode-all (bytes)
-  (decode-with (terminal-make-decoder) bytes))
+  (decode-with (make-decoder) bytes))
 
 ;; ---------------------------------------------------------------------------
 ;; Unicode Table 3-7 vectors
@@ -70,7 +70,7 @@
 (map (lambda (v) (run-decoder-vector (car v) (cadr v))) decoder-vectors)
 
 ;; A truncated character produces no code point and keeps its state.
-(define partial-dec (terminal-make-decoder))
+(define partial-dec (make-decoder))
 
 (assert-equal '() (decode-with partial-dec '(#xE2 #x82))
  "a truncated 3-byte sequence yields no code point")
@@ -99,7 +99,7 @@
         (let* ((split (split-at bytes i))
                (head (car split))
                (tail (cadr split))
-               (dec (terminal-make-decoder))
+               (dec (make-decoder))
                (got (append (decode-with dec head) (decode-with dec tail))))
           (assert-equal expected got
            (concat "split at " (format nil "~A" i) " of "
@@ -109,9 +109,9 @@
 (map (lambda (v) (run-split (car v) (cadr v))) decoder-vectors)
 
 ;; ---------------------------------------------------------------------------
-;; terminal-read-event with an explicit decoder
+;; read-event with an explicit decoder
 ;; ---------------------------------------------------------------------------
-(define ev-dec (terminal-make-decoder))
+(define ev-dec (make-decoder))
 
 (defun reader-over (bytes)
   (let ((remaining bytes))
@@ -122,18 +122,18 @@
           (set! remaining (cdr remaining))
           b)))))
 
-(assert-nil (terminal-read-event (reader-over '(#xE2)) ev-dec)
+(assert-nil (read-event (reader-over '(#xE2)) ev-dec)
  "a partial character yields no event")
 
-(define euro (terminal-read-event (reader-over '(#x82 #xAC)) ev-dec))
+(define euro (read-event (reader-over '(#x82 #xAC)) ev-dec))
 
-(assert-equal 8364 (terminal-key-code euro)
+(assert-equal 8364 (key-code euro)
  "the next read completes the held character")
-(assert-equal "€" (terminal-key-name euro)
+(assert-equal "€" (key-name euro)
  "the completed character is the key name")
-(assert-equal "€" (terminal-key-text euro)
+(assert-equal "€" (key-text euro)
  "the completed character is typed text")
 
 ;; The default decoder is fresh per call: a truncated character is dropped.
-(assert-nil (terminal-read-event (reader-over '(#xE2 #x82)))
+(assert-nil (read-event (reader-over '(#xE2 #x82)))
  "a fresh default decoder does not invent an event for a truncated character")

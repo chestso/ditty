@@ -1,6 +1,6 @@
 ;; cond and case examples
 ;; Demonstrate multi-way conditionals and pattern matching
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; cond - Multi-way conditional
@@ -111,6 +111,7 @@
 (assert-equal 1 (case "x" (("x") 1) (else 2)) "case matches a string")
 (assert-equal 1 (case #t ((#t) 1) (else 2)) "case matches true")
 (assert-equal 1 (case #f ((#f) 1) (else 2)) "case matches false")
+
 (assert-error (case 'b (('b) 1) (else 2))
  "case signals on a quoted (list) value")
 

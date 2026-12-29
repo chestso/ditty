@@ -10,7 +10,10 @@
 ;; (Clojure-style). The evaluator resolves qualified symbols at eval time via
 ;; env_lookup_in_package, so forward references work and colon-containing names
 ;; are proper symbols that define/set!/defun accept.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
+
+;; require searches the host load path; this test writes its library to cwd.
+(fs:add-load-path ".")
 
 ;; define/set!/defun accept names containing colons (they are plain symbols
 ;; with a namespace field; define stores the binding under the qualified symbol
@@ -73,7 +76,7 @@
 ;; Forward reference inside a progn: the package is created by require before
 ;; the next expression is evaluated, so the qualified symbol resolves.
 (unwind-protect
-  (progn (define lib-file (open "test-req-lib-colon.lisp" "w"))
+  (progn (define lib-file (fs:open "test-req-lib-colon.lisp" "w"))
     (write-line lib-file "(in-package 'test-req-lib-colon)")
     (write-line lib-file "(define req-lib-val 42)")
     (write-line lib-file "(provide 'test-req-lib-colon)")
@@ -81,7 +84,8 @@
     (require 'test-req-lib-colon)
     (assert-equal 42 test-req-lib-colon::req-lib-val
      "forward reference to require'd package works"))
-  (progn (delete-file "test-req-lib-colon.lisp")))
+  (when (fs:exists? "test-req-lib-colon.lisp")
+    (fs:delete "test-req-lib-colon.lisp")))
 
 ;; Unknown package:symbol is an undefined symbol error
 (assert-error (eval 'unknownpkg:nonexistent)

@@ -1,4 +1,5 @@
 #include "../include/lisp.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -349,75 +350,99 @@ char *lisp_error_report(LispObject *error)
     return buffer;
 }
 
-/* Helper functions for princ (prints directly to stdout, strings without quotes) */
-static void princ_list(LispObject *obj);
-static void princ_object(LispObject *obj);
+/* princ rendering (strings and characters without quotes) into a buffer,
+ * mirroring print_object above. The printing builtins send the result to
+ * the interpreter's output sink; lisp_princ() is the stdout convenience. */
+static void princ_list(LispObject *obj, char **buffer, size_t *size, size_t *pos);
+static void princ_object(LispObject *obj, char **buffer, size_t *size, size_t *pos);
 
-static void princ_object(LispObject *obj)
+/* printf into the growing princ buffer. Long strings (princ of a big
+ * string value) get a right-sized scratch buffer, never a truncated one. */
+static void princ_printf(char **buffer, size_t *size, size_t *pos, const char *fmt, ...)
+{
+    va_list ap;
+    char tmp[256];
+    va_start(ap, fmt);
+    int need = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (need < 0)
+        return;
+    if ((size_t)need < sizeof(tmp)) {
+        append_str(buffer, size, pos, tmp);
+        return;
+    }
+    char *big = GC_malloc((size_t)need + 1);
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)need + 1, fmt, ap);
+    va_end(ap);
+    append_str(buffer, size, pos, big);
+}
+
+static void princ_object(LispObject *obj, char **buffer, size_t *size, size_t *pos)
 {
     if (obj == NULL || obj == NIL) {
-        printf("nil");
+        append_str(buffer, size, pos, "nil");
         return;
     }
 
     switch (LISP_TYPE(obj)) {
     case LISP_NIL:
-        printf("nil");
+        princ_printf(buffer, size, pos, "nil");
         break;
 
     case LISP_NUMBER:
-        printf("%.15g", LISP_NUM_VAL(obj));
+        princ_printf(buffer, size, pos, "%.15g", LISP_NUM_VAL(obj));
         break;
 
     case LISP_STRING:
         /* Display strings without quotes (unlike lisp_print) */
-        printf("%s", LISP_STR_VAL(obj));
+        princ_printf(buffer, size, pos, "%s", LISP_STR_VAL(obj));
         break;
 
     case LISP_SYMBOL:
         if (LISP_SYM_VAL(obj)->namespace != NULL) {
-            printf("%s%s", LISP_SYM_VAL(obj)->namespace,
-                   LISP_SYM_VAL(obj)->namespace_private ? "::" : ":");
+            princ_printf(buffer, size, pos, "%s%s", LISP_SYM_VAL(obj)->namespace,
+                         LISP_SYM_VAL(obj)->namespace_private ? "::" : ":");
         }
-        printf("%s", LISP_SYM_VAL(obj)->name);
+        princ_printf(buffer, size, pos, "%s", LISP_SYM_VAL(obj)->name);
         break;
 
     case LISP_KEYWORD:
-        printf("%s", LISP_SYM_VAL(obj)->name);
+        princ_printf(buffer, size, pos, "%s", LISP_SYM_VAL(obj)->name);
         break;
 
     case LISP_CONS:
-        princ_list(obj);
+        princ_list(obj, buffer, size, pos);
         break;
 
     case LISP_BUILTIN:
-        printf("#<builtin:%s>", LISP_BUILTIN_NAME(obj));
+        princ_printf(buffer, size, pos, "#<builtin:%s>", LISP_BUILTIN_NAME(obj));
         break;
 
     case LISP_LAMBDA:
-        printf("#<lambda ");
+        princ_printf(buffer, size, pos, "#<lambda ");
         if (LISP_LAMBDA_NAME(obj) != NULL) {
-            printf("%s ", LISP_LAMBDA_NAME(obj));
+            princ_printf(buffer, size, pos, "%s ", LISP_LAMBDA_NAME(obj));
         }
         /* Print full parameter list (shows &optional and &rest markers) */
-        princ_object(LISP_LAMBDA_PARAMS(obj));
-        printf(">");
+        princ_object(LISP_LAMBDA_PARAMS(obj), buffer, size, pos);
+        princ_printf(buffer, size, pos, ">");
         break;
 
     case LISP_MACRO:
         if (LISP_MACRO_NAME(obj) != NULL) {
-            printf("#<macro:%s>", LISP_MACRO_NAME(obj));
+            princ_printf(buffer, size, pos, "#<macro:%s>", LISP_MACRO_NAME(obj));
         } else {
-            printf("#<macro>");
+            princ_printf(buffer, size, pos, "#<macro>");
         }
         break;
 
     case LISP_ERROR:
-        printf("%s", lisp_print(obj));
+        princ_printf(buffer, size, pos, "%s", lisp_print(obj));
         break;
 
     case LISP_INTEGER:
-        printf("%lld", LISP_INT_VAL(obj));
+        princ_printf(buffer, size, pos, "%lld", LISP_INT_VAL(obj));
         break;
 
     case LISP_CHAR:
@@ -426,103 +451,133 @@ static void princ_object(LispObject *obj)
         unsigned int cp = LISP_CHAR_VAL(obj);
         char utf8_buf[5];
         utf8_put_codepoint(cp, utf8_buf);
-        printf("%s", utf8_buf);
+        princ_printf(buffer, size, pos, "%s", utf8_buf);
         break;
     }
 
     case LISP_BOOLEAN:
-        printf("%s", LISP_BOOL_VAL(obj) ? "#t" : "#f");
+        princ_printf(buffer, size, pos, "%s", LISP_BOOL_VAL(obj) ? "#t" : "#f");
         break;
 
     case LISP_VECTOR:
-        printf("#(");
+        princ_printf(buffer, size, pos, "#(");
         for (size_t i = 0; i < LISP_VECTOR_SIZE(obj); i++) {
             if (i > 0) {
-                printf(" ");
+                princ_printf(buffer, size, pos, " ");
             }
-            princ_object(LISP_VECTOR_ITEMS(obj)[i]);
+            princ_object(LISP_VECTOR_ITEMS(obj)[i], buffer, size, pos);
         }
-        printf(")");
+        princ_printf(buffer, size, pos, ")");
         break;
 
     case LISP_BYTEVECTOR:
-        printf("#u8(");
+        princ_printf(buffer, size, pos, "#u8(");
         for (size_t i = 0; i < LISP_BYTEVECTOR_LEN(obj); i++) {
             if (i > 0) {
-                printf(" ");
+                princ_printf(buffer, size, pos, " ");
             }
-            printf("%u", (unsigned)LISP_BYTEVECTOR_DATA(obj)[i]);
+            princ_printf(buffer, size, pos, "%u", (unsigned)LISP_BYTEVECTOR_DATA(obj)[i]);
         }
-        printf(")");
+        princ_printf(buffer, size, pos, ")");
         break;
 
     case LISP_HASH_TABLE:
-        printf("#<hash-table>");
+        princ_printf(buffer, size, pos, "#<hash-table>");
         break;
 
     case LISP_FILE_STREAM:
-        printf("#<file-stream>");
+        princ_printf(buffer, size, pos, "#<file-stream>");
         break;
 
     case LISP_HANDLE:
-        printf("#<handle %s%s>", LISP_HANDLE_TYPE(obj) ? LISP_HANDLE_TYPE(obj) : "?",
-               LISP_HANDLE_CLOSED(obj) ? " (closed)" : "");
+        princ_printf(buffer, size, pos, "#<handle %s%s>", LISP_HANDLE_TYPE(obj) ? LISP_HANDLE_TYPE(obj) : "?",
+                     LISP_HANDLE_CLOSED(obj) ? " (closed)" : "");
         break;
 
     case LISP_TAIL_CALL:
-        printf("#<tail-call>");
+        princ_printf(buffer, size, pos, "#<tail-call>");
         break;
 
     case LISP_STRING_PORT:
-        printf("#<string-port %zu/%zu>", LISP_STRING_PORT_CHAR_POS(obj), LISP_STRING_PORT_CHAR_LEN(obj));
+        princ_printf(buffer, size, pos, "#<string-port %zu/%zu>", LISP_STRING_PORT_CHAR_POS(obj), LISP_STRING_PORT_CHAR_LEN(obj));
         break;
 
     case LISP_REGEX:
-        printf("#<regex>");
+        princ_printf(buffer, size, pos, "#<regex>");
         break;
     }
 }
 
-static void princ_list(LispObject *obj)
+static void princ_list(LispObject *obj, char **buffer, size_t *size, size_t *pos)
 {
-    printf("(");
+    princ_printf(buffer, size, pos, "(");
 
     while (obj != NULL && obj != NIL && LISP_TYPE(obj) == LISP_CONS) {
-        princ_object(LISP_CAR(obj));
+        princ_object(LISP_CAR(obj), buffer, size, pos);
         obj = LISP_CDR(obj);
 
         if (obj != NULL && obj != NIL) {
             if (LISP_TYPE(obj) == LISP_CONS) {
-                printf(" ");
+                princ_printf(buffer, size, pos, " ");
             } else {
-                printf(" . ");
-                princ_object(obj);
+                princ_printf(buffer, size, pos, " . ");
+                princ_object(obj, buffer, size, pos);
                 break;
             }
         }
     }
 
-    printf(")");
+    princ_printf(buffer, size, pos, ")");
 }
 
-/* Common Lisp style printing functions */
+char *lisp_princ_string(LispObject *obj)
+{
+    size_t size = 256;
+    size_t pos = 0;
+    char *buffer = GC_malloc(size);
+    buffer[0] = '\0';
+    princ_object(obj, &buffer, &size, &pos);
+    return buffer;
+}
+
+/* ---- Output sink ---- */
+
+void lisp_set_output(Lisp *L, LispOutputFn fn, void *data)
+{
+    if (!L)
+        return;
+    L->output_fn = fn;
+    L->output_data = data;
+}
+
+void lisp_output_write(Lisp *L, const char *text)
+{
+    if (L && L->output_fn) {
+        L->output_fn(L->output_data, text);
+        return;
+    }
+    fputs(text, stdout);
+    fflush(stdout);
+}
+
+/* Stdout conveniences for C hosts. The Lisp printing builtins go through
+ * lisp_output_write() so the host can redirect them. */
 void lisp_princ(LispObject *obj)
 {
-    princ_object(obj);
+    fputs(lisp_princ_string(obj), stdout);
     fflush(stdout);
 }
 
 void lisp_prin1(LispObject *obj)
 {
-    char *str = lisp_print(obj);
-    printf("%s", str);
+    fputs(lisp_print(obj), stdout);
     fflush(stdout);
 }
 
 void lisp_print_cl(LispObject *obj)
 {
-    printf("\n"); /* Newline BEFORE */
-    lisp_prin1(obj);
-    printf(" "); /* Space AFTER (Common Lisp spec) */
+    fputc('\n', stdout); /* Newline BEFORE */
+    fputs(lisp_print(obj), stdout);
+    fputc(' ', stdout); /* Space AFTER (Common Lisp spec) */
     fflush(stdout);
 }

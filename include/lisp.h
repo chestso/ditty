@@ -104,6 +104,9 @@ typedef enum
 /* Built-in function pointer type */
 typedef LispObject *(*BuiltinFunc)(Lisp *L, LispObject *args, Environment *env);
 
+/* Host output sink for the printing builtins (see lisp_set_output). */
+typedef void (*LispOutputFn)(void *data, const char *text);
+
 /* Host module export table (NULL-terminated). A module is a sealed package
  * named `module`; each export is a binding there with its own docstring. */
 typedef struct LispExport
@@ -117,6 +120,14 @@ typedef struct LispExport
  * `module:name`, may `(use-package 'module)` for unqualified access, and
  * `(require 'module)` succeeds only in interpreters where it was granted. */
 void lisp_define_module(Lisp *L, const char *module, const LispExport *exports);
+
+/* Grant the `fs` module: files and directories, fs:load, fs:save-package,
+ * fs:add-load-path. Core alone reaches no file. */
+void lisp_register_fs(Lisp *L);
+/* Grant the `os` module: os:getenv, os:sleep. */
+void lisp_register_os(Lisp *L);
+/* Grant the `tty` module: raw mode, terminal input/output, tty:wait. */
+void lisp_register_tty(Lisp *L);
 
 /* Per-interpreter name-resolution cache, created on first use. */
 struct DittyDns;
@@ -177,7 +188,7 @@ typedef struct ErrorInfo
 } ErrorInfo;
 
 /* Optional wait support for a generic handle (used by net:wait and
- * terminal-wait). Callbacks are plain C: no GC allocation and no Lisp calls.
+ * tty:wait). Callbacks are plain C: no GC allocation and no Lisp calls.
  * All three members may be NULL except the table itself.
  *   ready(ptr):    1 when the handle can be used without waiting (buffered
  *                  data, TLS plaintext already decrypted, EOF, step due).
@@ -349,9 +360,12 @@ struct Lisp
     CallStackFrame *frame_free_list;
     ProfileState profile;
     uint64_t random_state;
-    LispObject *handles;                 /* Open file streams, closed by lisp_free() */
-    struct HandleNode *open_handles;     /* Open generic handles (weak registry) */
-    char *main_script_dir;               /* Entry script directory for `require` fallback */
+    LispObject *handles;             /* Open file streams, closed by lisp_free() */
+    struct HandleNode *open_handles; /* Open generic handles (weak registry) */
+    LispOutputFn output_fn;          /* Printing sink; NULL = stdout */
+    void *output_data;
+    int exit_pending; /* lisp_exit in flight: unwinding to the try boundary */
+    int exit_code;
     struct DittyDns *dns;                /* Name-resolution cache (lazy; owned by Lisp) */
     void (*dns_destroy)(void *);         /* frees dns; keeps core from linking dns.o */
     struct DittyTlsConfig *tls_config;   /* Default TLS trust config (lazy; owned) */
@@ -359,7 +373,7 @@ struct Lisp
     struct HttpClient *http_client;      /* HTTP client (lazy; owned by Lisp) */
     void (*http_client_destroy)(void *); /* frees it; keeps core from linking http */
     /* Wait for pollable handles; set by the net/http grants, called through
-     * this pointer by terminal-wait so core-only links stay socket-free. */
+     * this pointer by tty:wait so core-only links stay socket-free. */
     LispObject *(*wait_handles)(Lisp *L, LispObject *handles,
                                 long long timeout_ms, const char *who);
     struct MacroExpansion *macro_expansion; /* active macro rename stack */
@@ -376,13 +390,29 @@ struct Lisp
 Lisp *lisp_new(void);
 void lisp_free(Lisp *L);
 Environment *lisp_env(Lisp *L);
-/* Directory of the entry script, used by `require`'s fallback search. Pass
- * NULL or "" to clear. */
-void lisp_set_main_script_dir(Lisp *L, const char *dir);
-const char *lisp_get_main_script_dir(Lisp *L);
 /* Ask a running evaluation to stop at the next eval check. Safe to call from
  * a signal handler or another thread. */
 void lisp_interrupt(Lisp *L);
+
+/* Host-owned output sink for the printing builtins (princ, prin1, print,
+ * format #t, terpri). The default writes to stdout. Pass NULL to restore the
+ * default. The callback is plain C: it must not call Lisp. */
+void lisp_set_output(Lisp *L, LispOutputFn fn, void *data);
+/* Write TEXT through L's output sink (default stdout). */
+void lisp_output_write(Lisp *L, const char *text);
+
+/* Host-owned library load path: the directories `require` searches, in
+ * order. Replaces the whole path and mirrors it into *load-path*, which
+ * Lisp code can read but not set!. */
+void lisp_set_load_path(Lisp *L, const char *const *dirs, int n_dirs);
+/* Prepend one directory to the load path (what fs:add-load-path does). */
+void lisp_add_load_path(Lisp *L, const char *dir);
+
+/* Unwind evaluation to the innermost lisp_try_* boundary, running
+ * unwind-protect cleanups on the way; condition-case cannot catch it.
+ * The boundary returns LISP_EXIT with the code in *out. Requires an
+ * active frame, like lisp_raise. */
+_Noreturn void lisp_exit(Lisp *L, int code);
 
 /* Advanced API
  *
@@ -412,6 +442,9 @@ LispObject *lisp_call_1(Lisp *L, LispObject *func, LispObject *arg1, Environment
 LispObject *lisp_call_2(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, Environment *env);
 LispObject *lisp_call_3(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, LispObject *arg3, Environment *env);
 char *lisp_print(LispObject *obj);
+/* princ-style rendering (strings and characters without quotes/escapes)
+ * as a GC string; what the princ builtin sends to the output sink. */
+char *lisp_princ_string(LispObject *obj);
 void lisp_princ(LispObject *obj);
 void lisp_prin1(LispObject *obj);
 void lisp_print_cl(LispObject *obj);
@@ -421,7 +454,11 @@ LispObject *lisp_load_file(Lisp *L, const char *filename, Environment *env);
 typedef enum
 {
     LISP_OK = 0,
-    LISP_SIGNALED = 1
+    LISP_SIGNALED = 1,
+    /* Lisp called `exit`: evaluation unwound to this boundary, running
+     * unwind-protect cleanups on the way (condition-case cannot catch it).
+     * *out holds the exit code as an integer. */
+    LISP_EXIT = 2
 } LispStatus;
 
 typedef LispObject *(*LispThunk)(void *data);
@@ -485,7 +522,7 @@ void lisp_handle_unregister(Lisp *L, LispObject *handle);
 LispObject *lisp_make_handle(Lisp *L, const char *type, void *ptr,
                              void (*close_fn)(void *));
 /* Like lisp_make_handle() but the handle can be passed to net:wait and
- * terminal-wait. `poll` must outlive the handle (a static table). */
+ * tty:wait. `poll` must outlive the handle (a static table). */
 LispObject *lisp_make_handle_poll(Lisp *L, const char *type, void *ptr,
                                   void (*close_fn)(void *),
                                   const LispHandlePoll *poll);

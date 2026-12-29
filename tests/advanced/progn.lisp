@@ -1,6 +1,6 @@
 ;; progn special form examples
 ;; progn evaluates multiple expressions sequentially and returns the last value
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Basic progn - returns last expression
 (assert-equal 15 (+ (progn (+ 1 1) (+ 2 2) 10) 5) "progn returns last value")

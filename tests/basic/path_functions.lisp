@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; directory-file-name / file-name-directory
 (assert-equal "/home/user/" (directory-file-name "/home/user/file.txt")

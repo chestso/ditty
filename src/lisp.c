@@ -1241,20 +1241,35 @@ Environment *lisp_env(Lisp *L)
     return L ? L->env : NULL;
 }
 
-void lisp_set_main_script_dir(Lisp *L, const char *dir)
+/* ---- Host-owned load path ----
+ *
+ * The root binding of *load-path* is the source of truth: `require` reads
+ * it, the host sets it here, fs:add-load-path extends it. Lisp `set!` on
+ * the root binding signals (eval_set_bang); a lexical shadow is ordinary. */
+void lisp_set_load_path(Lisp *L, const char *const *dirs, int n_dirs)
 {
-    if (!L)
+    if (!L || !L->env)
         return;
-    if (!dir || !dir[0]) {
-        L->main_script_dir = NULL;
-        return;
+    LispObject *list = NIL;
+    LispObject **tail = &list;
+    for (int i = 0; i < n_dirs; i++) {
+        if (!dirs[i] || !dirs[i][0])
+            continue;
+        *tail = lisp_make_cons(lisp_make_string(dirs[i]), NIL);
+        tail = &LISP_CDR(*tail);
     }
-    L->main_script_dir = GC_strdup(dir);
+    env_set(L->env, LISP_SYM_VAL(sym_star_load_path_star), list);
 }
 
-const char *lisp_get_main_script_dir(Lisp *L)
+void lisp_add_load_path(Lisp *L, const char *dir)
 {
-    return (L && L->main_script_dir) ? L->main_script_dir : "";
+    if (!L || !L->env || !dir || !dir[0])
+        return;
+    LispObject *cur = env_lookup(L->env, LISP_SYM_VAL(sym_star_load_path_star));
+    if (cur == NULL)
+        cur = NIL;
+    env_set(L->env, LISP_SYM_VAL(sym_star_load_path_star),
+            lisp_make_cons(lisp_make_string(dir), cur));
 }
 
 void lisp_interrupt(Lisp *L)

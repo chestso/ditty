@@ -1,6 +1,6 @@
 ;; Test string-index builtin function
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Basic tests
 (assert-equal 6 (string-index "hello world" "world")

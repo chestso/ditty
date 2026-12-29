@@ -4,12 +4,12 @@
 ;; raw mode, so only the escape sequences and the markers are written.
 (require 'terminal)
 
-(terminal:terminal-call-with-raw (lambda () (princ "A"))
+(terminal:call-with-raw (lambda () (princ "A"))
  '((:alt-screen . #t) (:hide-cursor . #t) (:no-wrap . #t)))
-(terminal:terminal-call-with-raw (lambda () (princ "B")) '((:no-wrap . #t)))
-(terminal:terminal-call-with-raw (lambda () (princ "C")))
+(terminal:call-with-raw (lambda () (princ "B")) '((:no-wrap . #t)))
+(terminal:call-with-raw (lambda () (princ "C")))
 
 (condition-case err
-  (terminal:terminal-call-with-raw (lambda () (princ "D") (error "boom"))
+  (terminal:call-with-raw (lambda () (princ "D") (error "boom"))
    '((:hide-cursor . #t) (:no-wrap . #t)))
   (error (princ "E")))

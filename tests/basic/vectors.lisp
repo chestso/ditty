@@ -1,6 +1,6 @@
 ;; Vector operations examples
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Create vectors using literal syntax
 (define v1 #(10 20 30))

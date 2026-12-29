@@ -245,6 +245,10 @@ if [ -f "$SRC_DIR/lisp/lisp-fmt.lisp" ]; then
 	cp "$SRC_DIR/lisp/lisp-fmt.lisp" \
 		"$APP_DIR/Contents/Resources/share/ditty/lisp/lisp-fmt.lisp"
 fi
+if [ -f "$SRC_DIR/lisp/fmt.lisp" ]; then
+	cp "$SRC_DIR/lisp/fmt.lisp" \
+		"$APP_DIR/Contents/Resources/share/ditty/lisp/fmt.lisp"
+fi
 if [ -f "$SRC_DIR/lisp/terminal.lisp" ]; then
 	cp "$SRC_DIR/lisp/terminal.lisp" \
 		"$APP_DIR/Contents/Resources/share/ditty/lisp/terminal.lisp"

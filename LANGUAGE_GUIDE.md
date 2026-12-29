@@ -974,7 +974,7 @@ Guarantee cleanup code execution (like try-finally):
 
 ```lisp
 ; Cleanup always runs
-(define file (open "data.txt" "r"))
+(define file (fs:open "data.txt" "r"))
 (unwind-protect
     (read-line file)
   (close file))  ; Always closes, even on error
@@ -1045,7 +1045,7 @@ Caught errors can be inspected:
 
 ```lisp
 (defun process-file (filename)
-  (let ((file (open filename "r")))
+  (let ((file (fs:open filename "r")))
     (unwind-protect
         (let ((content (read-line file)))
           (if (null? content)
@@ -1091,18 +1091,18 @@ Each type has a parent chain ending at `error`, and `condition-case` matches
 a handler against the whole chain (a parent handler catches its children).
 Clauses are tried in order; the first match wins.
 
-| Type               | Parent             | Signaled when                                      |
-| ------------------ | ------------------ | -------------------------------------------------- |
-| `simple-error`     | `error`            | Generic error (the type `error` signals); fallback |
-| `type-error`       | `error`            | Wrong-type operand, or an index out of bounds      |
-| `program-error`    | `error`            | Arity mismatch or a malformed special form         |
-| `unbound-variable` | `error`            | Undefined symbol (data: the symbol)                |
-| `arithmetic-error` | `error`            | Non-finite result or a math domain violation       |
-| `division-by-zero` | `arithmetic-error` | Integer division by zero                           |
-| `file-error`       | `error`            | File I/O failure (data: the pathname)              |
-| `stream-error`     | `error`            | Operation on a closed stream                       |
-| `reader-error`     | `error`            | Reader/parse syntax failure                        |
-| `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
+| Type               | Parent             | Signaled when                                           |
+| ------------------ | ------------------ | ------------------------------------------------------- |
+| `simple-error`     | `error`            | Generic error (the type `error` signals); fallback      |
+| `type-error`       | `error`            | Wrong-type operand, or an index out of bounds           |
+| `program-error`    | `error`            | Arity mismatch or a malformed special form              |
+| `unbound-variable` | `error`            | Undefined symbol (data: the symbol)                     |
+| `arithmetic-error` | `error`            | Non-finite result or a math domain violation            |
+| `division-by-zero` | `arithmetic-error` | Integer division by zero                                |
+| `file-error`       | `error`            | File I/O failure (data: the pathname)                   |
+| `stream-error`     | `error`            | Operation on a closed stream                            |
+| `reader-error`     | `error`            | Reader/parse syntax failure                             |
+| `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string      |
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
 
 `error` is the hierarchy root and the catch-all handler name: a handler for
@@ -1113,7 +1113,7 @@ user code can catch it (or its parent `reader-error`) the same way:
 
 ```lisp
 (condition-case e
-  (load "snippet-with-unclosed-paren.lisp")
+  (fs:load "snippet-with-unclosed-paren.lisp")
   (unclosed-input "snippet was incomplete")
   (error (concat "other error: " (error-message e))))
 ```
@@ -1196,12 +1196,12 @@ time (only at eval time). This lets forward references work, e.g.
 
 ### Saving Package Bindings
 
-- `package-save` - Save a package's bindings to a file as loadable Lisp source
+- `fs:save-package` - Save a package's bindings to a file as loadable Lisp source (the `fs` module)
 
 ```lisp
-(package-save "math-lib.lisp" 'math)  ; save specific package
-(package-save "session.lisp")          ; save current package
-(load "math-lib.lisp")                 ; restore later
+(fs:save-package "math-lib.lisp" 'math)  ; save specific package
+(fs:save-package "session.lisp")          ; save current package
+(fs:load "math-lib.lisp")                 ; restore later
 ```
 
 ## Library System
@@ -1229,34 +1229,39 @@ Ditty Lisp has a library system built on top of the package system, using `requi
 Both `require` and `provide` accept a string or a symbol. The name may contain slashes for relative paths (e.g., `(require "mylib/foo")` looks for `<dir>/mylib/foo.lisp`).
 
 ```lisp
-(require "mylib/foo")   ; string with relative path
 (require 'mylib)        ; symbol (bare name)
-(provide "mylib/foo")   ; must match the name used with require
+(require "mylib")       ; string also accepted (still a bare name)
+(provide 'mylib)        ; must match the name used with require
 ```
+
+Library names must be bare: no path separators, no `..`. `require` searches
+only the host-owned load path.
 
 `require` saves and restores `*package*`, so a library's `in-package` does not leak to the caller. Transitive dependencies work naturally — if `mylib` calls `(require 'utils)` at its top, loading `mylib` automatically pulls in `utils`.
 
 ### Library Search Path
 
-`require` searches these locations in order (first match wins):
+The load path is **host-owned**: an embedding host sets it with
+`lisp_set_load_path`, and a core-only interpreter with an empty path reaches
+no file. The `ditty` CLI derives it at startup from, in order:
 
-1. The entry script's directory (set by the CLI at startup, so a self-contained
-   app finds libraries sitting next to it regardless of the current working
-   directory). Only the first file's directory is added when multiple files
-   are given on the command line.
-2. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
-3. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
-4. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
+1. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
+2. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
+3. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
 
 On Windows: `%APPDATA%\ditty\lisp\` (user) and exe-relative `..\share\ditty\lisp\` (system).
 
+The CLI then prepends the entry script's directory (so a self-contained app
+finds libraries sitting next to it regardless of the current working
+directory). Only the first file's directory is added when multiple files are
+given on the command line.
+
 `DITTY_LISP_PATH` is analogous to Emacs' `load-path` and Common Lisp's `CL_SOURCE_REGISTRY`.
 
-These directories are reflected in the Lisp variable `*load-path*`, which
-`require` consults at call time. Mutating `*load-path*` (e.g.
-`(set! *load-path* (cons "/my/dir" *load-path*))`) is supported and takes
-effect on the next `require` call. When `*load-path*` is nil (embedded use
-without the CLI), `require` falls back to the environment-derived list above.
+The path is mirrored in the Lisp variable `*load-path*`, which `require`
+consults at call time. Lisp code can read it but not `set!` it (that signals
+`program-error`); `fs:add-load-path` prepends a directory and takes effect on
+the next `require` call.
 
 ### Export and use-package
 
@@ -1280,14 +1285,16 @@ mylib::internal-helper          ; private access uses ::
 mylib:internal-helper           ; error: not exported
 ```
 
-Host modules (`dns`, `net`, `http`) are granted by the host and sealed. They
-are not imported automatically: write `net:connect` or `(use-package 'net)`.
-`(require 'net)` succeeds only when the host granted the module.
+Host modules (`fs`, `os`, `tty`, `dns`, `net`, `http`) are granted by the
+host and sealed. They are not imported automatically: write `net:connect` or
+`(use-package 'net)`. `(require 'net)` succeeds only when the host granted
+the module. A core-only interpreter has none of them: files, environment
+variables, the terminal and the network are all grants.
 
 ### Introspection
 
 - `*features*` — list of loaded feature symbols
-- `*load-path*` — list of library search directory strings (consulted by `require`; mutable)
+- `*load-path*` — list of library search directory strings (host-owned; extend with `fs:add-load-path`)
 - `provided?` — check if a feature is loaded
 - `package-exports` — return a package's exported symbols
 

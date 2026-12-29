@@ -1,6 +1,6 @@
 ;; Advanced string operations
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; String Type Checking (regression test for string? predicate)

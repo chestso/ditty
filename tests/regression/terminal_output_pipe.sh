@@ -1,8 +1,8 @@
 #!/bin/bash
 # Test: terminal output reaches the descriptor complete and in order.
-# - terminal-write is byte-exact, ordered against princ, and survives a
+# - tty:write is byte-exact, ordered against princ, and survives a
 #   reader that starts late (the write has to wait for the pipe to drain).
-# - terminal-call-with-raw emits its mode sequences in the right order, with
+# - terminal:call-with-raw emits its mode sequences in the right order, with
 #   :no-wrap innermost: set last on entry, restored first on exit.
 
 set -e
@@ -30,7 +30,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 FIXTURES="$PROJECT_ROOT/tests/fixtures"
 
-# --- terminal-write: bytes and order -------------------------------------
+# --- tty:write: bytes and order -------------------------------------
 "$DITTY_BIN" "$FIXTURES/terminal_write.lisp" > "$TMP/write.out"
 {
     printf 'abc'
@@ -40,13 +40,13 @@ FIXTURES="$PROJECT_ROOT/tests/fixtures"
 } > "$TMP/write.expected"
 
 if ! cmp -s "$TMP/write.out" "$TMP/write.expected"; then
-    echo "FAIL: terminal-write output differs from the expected bytes"
+    echo "FAIL: tty:write output differs from the expected bytes"
     cmp "$TMP/write.out" "$TMP/write.expected" || true
     exit 1
 fi
-echo "PASS: terminal-write bytes and order"
+echo "PASS: tty:write bytes and order"
 
-# --- terminal-write: a late reader ----------------------------------------
+# --- tty:write: a late reader ----------------------------------------
 # The pipe holds 64 KiB, so a one-megabyte write blocks until the reader
 # starts; every byte must still arrive.
 count=$("$DITTY_BIN" "$FIXTURES/terminal_write_large.lisp" | { sleep 0.3; wc -c; })
@@ -55,7 +55,7 @@ if [ "$count" != "1000000" ]; then
     echo "FAIL: expected 1000000 bytes from a late reader, got '$count'"
     exit 1
 fi
-echo "PASS: terminal-write with a late reader"
+echo "PASS: tty:write with a late reader"
 
 # --- sessions: order of the mode sequences ---------------------------------
 "$DITTY_BIN" "$FIXTURES/terminal_session.lisp" > "$TMP/session.out"

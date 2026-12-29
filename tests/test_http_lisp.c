@@ -457,6 +457,7 @@ static void test_http_request_binary_and_output(void)
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
     lisp_register_http(L);
+    lisp_register_fs(L);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/bin", srv.port);
     define_string(L, "url", url);
@@ -514,7 +515,7 @@ static void test_http_request_binary_and_output(void)
     out = eval_ok(
         L,
         "(progn "
-        "  (define f (open out-path \"w\")) "
+        "  (define f (fs:open out-path \"w\")) "
         "  (define r (http:request url :output f)) "
         "  (close f) "
         "  (alist-get 'body r))");

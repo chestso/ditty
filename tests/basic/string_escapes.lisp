@@ -3,7 +3,7 @@
 ;; (\xHH, \uXXXX, \UXXXXXXXX). All numeric escapes denote Unicode
 ;; codepoints, encoded as UTF-8. Unknown or malformed escapes signal
 ;; reader-error; an escape truncated at end of input is unclosed-input.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;;; Single-character escapes
 (assert-equal "\n" (char->string #\newline) "\\n is newline")

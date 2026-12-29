@@ -1,7 +1,7 @@
 ;; Test: Tail recursion - tail call unwrapping in lambda bodies
 ;; Regression test for bug where tail calls in lambda bodies weren't being unwrapped
 ;; This caused functions to return #<tail-call> objects instead of actual values
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Helper function that returns a value from another function in tail position
 (define helper

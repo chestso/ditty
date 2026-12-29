@@ -1,7 +1,7 @@
 ;; UTF-8 String Operations
 ;; Demonstrates character-based (not byte-based) string operations with Unicode
 ;; The language handles multi-byte UTF-8 sequences correctly
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test string with mixed scripts: ASCII, Chinese, emoji
 (define test_str "Hello, 世界! 🌍")

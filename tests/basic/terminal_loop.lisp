@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 (require 'terminal)
 
@@ -38,7 +38,7 @@
 (define tick-count 0)
 
 (define tick-result
-  (terminal-event-loop
+  (event-loop
    (lambda (ev)
      (when (equal? (cdr (assoc 'type ev)) 'tick)
        (set! tick-count (+ tick-count 1))
@@ -60,7 +60,7 @@
 (define burst-input (fake-input '(120 27 91 65)))
 
 (define burst-result
-  (terminal-event-loop
+  (event-loop
    (lambda (ev) (set! seen (cons ev seen))
      (when (>= (length seen) 3) 'stop))
    (list (cons :probe nil) (cons :tty-p nil)
@@ -71,8 +71,8 @@
 (assert-nil burst-result "the burst loop stops cleanly")
 
 (assert-equal 3 (length seen) "x, up, and one resize arrived")
-(assert-equal "x" (terminal-key-name (caddr seen)) "first event is x")
-(assert-equal "up" (terminal-key-name (cadr seen)) "second event is up")
+(assert-equal "x" (key-name (caddr seen)) "first event is x")
+(assert-equal "up" (key-name (cadr seen)) "second event is up")
 (assert-equal 'resize (cdr (assoc 'type (car seen))) "third event is a resize")
 
 (assert-true (integer? (cdr (assoc 'rows (car seen)))) "resize carries rows")
@@ -85,7 +85,7 @@
 
 (define lone-input (fake-input '(27)))
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! escape-seen (cons ev escape-seen))
    'stop)
  (list (cons :probe nil) (cons :tty-p nil)
@@ -94,9 +94,9 @@
   (cons :available-fn (cadr lone-input))))
 
 (assert-equal 1 (length escape-seen) "a lone escape is one event")
-(assert-equal "escape" (terminal-key-name (car escape-seen))
+(assert-equal "escape" (key-name (car escape-seen))
  "a lone escape is the escape key")
-(assert-equal 0 (terminal-key-mods (car escape-seen))
+(assert-equal 0 (key-mods (car escape-seen))
  "a lone escape has no modifiers")
 
 ;; ---------------------------------------------------------------------------
@@ -105,7 +105,7 @@
 (define eof-calls 0)
 
 (define eof-result
-  (terminal-event-loop
+  (event-loop
    (lambda (ev) (set! eof-calls (+ eof-calls 1))
      nil)
    (list (cons :probe nil) (cons :tty-p nil)
@@ -121,7 +121,7 @@
 ;; A handler error is caught by the loop's condition-case.
 ;; ---------------------------------------------------------------------------
 (define error-result
-  (terminal-event-loop (lambda (ev) (error "handler exploded"))
+  (event-loop (lambda (ev) (error "handler exploded"))
    (list (cons :tick-ms 0) (cons :probe nil) (cons :tty-p nil)
     (cons :wait-fn (fake-wait '(timeout)))
     (cons :read-byte-fn (lambda () nil))
@@ -139,7 +139,7 @@
 ;; ---------------------------------------------------------------------------
 (define order nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! order (cons 'event order))
    'stop)
  (list (cons :tick-ms 0) (cons :probe nil) (cons :tty-p nil)
@@ -155,7 +155,7 @@
 ;; ---------------------------------------------------------------------------
 (define capability-events nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! capability-events (cons ev capability-events))
    'stop)
  (list (cons :probe #t) (cons :tty-p nil)
@@ -191,7 +191,7 @@
 
 (define probe-input (fake-input '(27 91 63 49 117 27 91 63 54 52 59 52 99)))
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! probe-seen (cons ev probe-seen))
    (when (equal? (cdr (assoc 'type ev)) 'capabilities) 'stop))
  (list (cons :probe #t) (cons :keyboard #t) (cons :tty-p #t)
@@ -218,7 +218,7 @@
   "Run the probe loop over BYTES and return the capabilities alist."
   (let ((input (fake-input bytes))
         (found nil))
-    (terminal-event-loop
+    (event-loop
      (lambda (ev)
        (when (equal? (cdr (assoc 'type ev)) 'capabilities)
          (set! found (cdr (assoc 'caps ev)))
@@ -295,8 +295,8 @@
 (defun idle-handler (ev)
   "Log a key's name (or another event's type); stop on IDLE-STOP-ON."
   (let ((name
-         (if (terminal-key-event? ev)
-           (terminal-key-name ev)
+         (if (key-event? ev)
+           (key-name ev)
            (cdr (assoc 'type ev)))))
     (idle-note name)
     (when (equal? name idle-stop-on) 'stop)))
@@ -316,7 +316,7 @@
   (set! idle-pending chunks)
   (set! idle-responses responses)
   (set! idle-stop-on stop-on)
-  (let ((result (terminal-event-loop idle-handler (idle-opts))))
+  (let ((result (event-loop idle-handler (idle-opts))))
     (cons (reverse idle-log) result)))
 
 ;; A burst is drained before idle: x y z arrive in one wake-up, so idle runs
@@ -346,7 +346,7 @@
 ;; The capabilities event of a non-terminal stdin comes before the first idle.
 (define caps-log nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! caps-log (cons (cdr (assoc 'type ev)) caps-log))
    nil)
  (list (cons :probe #t) (cons :tty-p nil)
@@ -363,7 +363,7 @@
 ;; :on-idle runs after :on-start.
 (define start-log nil)
 
-(terminal-event-loop (lambda (ev) nil)
+(event-loop (lambda (ev) nil)
  (list (cons :probe nil) (cons :tty-p nil)
   (cons :on-start (lambda () (set! start-log (cons 'start start-log))))
   (cons :on-idle (lambda () (set! start-log (cons 'idle start-log))))
@@ -381,10 +381,10 @@
 ;; 50 ms interval and a 30 ms thunk, the first wait gets about 20 ms.
 (define seen-timeouts nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (when (equal? (cdr (assoc 'type ev)) 'tick) 'stop))
  (list (cons :tick-ms 50) (cons :probe nil) (cons :tty-p nil)
-  (cons :on-idle (lambda () (sleep 30)))
+  (cons :on-idle (lambda () (os:sleep 30)))
   (cons :wait-fn
    (lambda (timeout) (set! seen-timeouts (cons timeout seen-timeouts))
      'timeout))
@@ -396,7 +396,7 @@
 
 ;; An error from the thunk unwinds like a handler error.
 (define idle-error
-  (terminal-event-loop (lambda (ev) nil)
+  (event-loop (lambda (ev) nil)
    (list (cons :probe nil) (cons :tty-p nil)
     (cons :on-idle (lambda () (error "idle exploded")))
     (cons :wait-fn (fake-wait '(timeout)))
@@ -418,7 +418,7 @@
   (let ((current nil)
         (pending chunks)
         (seen nil))
-    (terminal-event-loop
+    (event-loop
      (lambda (ev) (set! seen (cons ev seen))
        (when (and max-events (>= (length seen) max-events)) 'stop))
      (loop-opts
@@ -439,9 +439,9 @@
 (define split-events (run-chunked '((195) (165)) 1))
 
 (assert-equal 1 (length split-events) "a split character is one event")
-(assert-equal "å" (terminal-key-name (car split-events)) "split character name")
-(assert-equal 229 (terminal-key-code (car split-events)) "split character code")
-(assert-equal "å" (terminal-key-text (car split-events)) "split character text")
+(assert-equal "å" (key-name (car split-events)) "split character name")
+(assert-equal 229 (key-code (car split-events)) "split character code")
+(assert-equal "å" (key-text (car split-events)) "split character text")
 
 ;; EOF in the middle of a character: no event, and the loop ends.
 (define partial-eof-events (run-chunked '((195)) nil))
@@ -454,19 +454,19 @@
 
 (assert-equal 2 (length malformed-events) "malformed input yields two events")
 (assert-equal (char->string (code-char #xFFFD))
- (terminal-key-name (car malformed-events))
+ (key-name (car malformed-events))
  "the malformed subpart becomes U+FFFD")
-(assert-equal "A" (terminal-key-name (cadr malformed-events))
+(assert-equal "A" (key-name (cadr malformed-events))
  "the exposing byte is delivered as text")
-(assert-equal "A" (terminal-key-text (cadr malformed-events))
+(assert-equal "A" (key-text (cadr malformed-events))
  "the exposing byte is typed text")
 
 ;; ... including when the split falls between the malformed byte and the
 ;; exposing byte.
 (define split-malformed-events (run-chunked '((226 130) (65)) 2))
 
-(assert-equal (map terminal-key-name malformed-events)
- (map terminal-key-name split-malformed-events)
+(assert-equal (map key-name malformed-events)
+ (map key-name split-malformed-events)
  "a split before the exposing byte gives the same events")
 
 ;; ---------------------------------------------------------------------------
@@ -476,7 +476,7 @@
 
 (define handle-wait-args nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! handle-seen (cons ev handle-seen))
    (when (>= (length handle-seen) 2) 'stop))
  (list (cons :probe nil) (cons :tty-p nil)
@@ -499,7 +499,7 @@
 ;; The thunk runs before every wait; an empty list uses the one-argument form.
 (define handle-calls 0)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (when (equal? (cdr (assoc 'type ev)) 'handle-ready) 'stop))
  (list (cons :probe nil) (cons :tty-p nil)
   (cons :handles
@@ -517,7 +517,7 @@
 
 (define mixed-seen nil)
 
-(terminal-event-loop
+(event-loop
  (lambda (ev) (set! mixed-seen (cons ev mixed-seen))
    (when (equal? (cdr (assoc 'type ev)) 'handle-ready) 'stop))
  (list (cons :probe nil) (cons :tty-p nil)

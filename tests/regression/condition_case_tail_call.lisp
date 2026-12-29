@@ -1,7 +1,7 @@
 ;; Test: condition-case with tail-recursive calls
 ;; Regression test for bug where condition-case failed to catch errors in tail-recursive loops
 ;; The trampoline-based TCO bypassed the error handler's scope
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ---- Case 1: Named let loop with error in tail position (FAILS before fix) ----
 ;; The error occurs in tail position inside the loop, which gets TCO'd

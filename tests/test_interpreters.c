@@ -150,9 +150,10 @@ static void test_lisp_free_closes_handles(void)
     const char *path = "test-interpreters-handle.tmp";
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
+    lisp_register_fs(L);
 
     char code[256];
-    snprintf(code, sizeof(code), "(open \"%s\" \"w\")", path);
+    snprintf(code, sizeof(code), "(fs:open \"%s\" \"w\")", path);
     LispObject *out = NULL;
     ASSERT_EQ(lisp_try_eval_string(L, code, &out), LISP_OK);
     ASSERT_EQ(LISP_TYPE(out), LISP_FILE_STREAM);
@@ -183,10 +184,11 @@ static void test_lisp_free_after_explicit_close(void)
     const char *path = "test-interpreters-handle2.tmp";
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
+    lisp_register_fs(L);
 
     char code[320];
     snprintf(code, sizeof(code),
-             "(progn (define f (open \"%s\" \"w\")) (close f))", path);
+             "(progn (define f (fs:open \"%s\" \"w\")) (close f))", path);
     LispObject *out = NULL;
     ASSERT_EQ(lisp_try_eval_string(L, code, &out), LISP_OK);
 

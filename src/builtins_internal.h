@@ -160,6 +160,5 @@ void register_errors_builtins(Lisp *L, Environment *env);
 void register_packages_builtins(Lisp *L, Environment *env);
 void register_filesystem_builtins(Lisp *L, Environment *env);
 void register_time_profiling_builtins(Lisp *L, Environment *env);
-void register_terminal_builtins(Lisp *L, Environment *env);
 
 #endif /* BUILTINS_INTERNAL_H */
