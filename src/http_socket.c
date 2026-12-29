@@ -436,15 +436,6 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
          * repaired the same way the read side is. */
         if (n == HTTP_WRITE_WOULD_BLOCK)
             return HTTP_PENDING;
-        if (!conn->tls) {
-#ifdef _WIN32
-            if (WSAGetLastError() == WSAEWOULDBLOCK)
-                return HTTP_PENDING;
-#else
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                return HTTP_PENDING;
-#endif
-        }
         {
             int rd = conn_redial(conn);
             if (rd == 1)
@@ -1200,15 +1191,10 @@ long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
     } else {
         if (conn->fd < 0)
             return -1;
-#ifdef MSG_NOSIGNAL
-        const int flags = MSG_NOSIGNAL;
-#else
-        const int flags = 0; /* SO_NOSIGPIPE is set by ditty/net */
-#endif
-        do {
-            n = send(conn->fd, buf, (int)len, flags);
-        } while (n < 0 && errno == EINTR);
         conn->want = HTTP_IO_WRITE;
+        n = ditty_net_send(conn->fd, buf, len, NULL, 0);
+        if (n == DITTY_IO_WOULD_BLOCK)
+            return HTTP_WRITE_WOULD_BLOCK;
     }
     if (n > 0)
         conn->progress += (uint64_t)n;
@@ -1231,20 +1217,11 @@ long http_conn_read(HttpConnection *conn, char *buf, size_t len)
     }
     if (conn->fd < 0)
         return -1;
-    long n;
-    do {
-        n = recv(conn->fd, buf, (int)len, 0);
-    } while (n < 0 && errno == EINTR);
+    conn->want = HTTP_IO_READ;
+    long n = ditty_net_recv(conn->fd, buf, len, NULL, 0);
+    if (n == DITTY_IO_WOULD_BLOCK)
+        return HTTP_READ_WOULD_BLOCK;
     if (n > 0)
         conn->progress += (uint64_t)n;
-    conn->want = HTTP_IO_READ;
-
-#ifdef _WIN32
-    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)
-        return HTTP_READ_WOULD_BLOCK;
-#else
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-        return HTTP_READ_WOULD_BLOCK;
-#endif
     return n;
 }

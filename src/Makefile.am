@@ -47,6 +47,7 @@ DOC_FILES = \
     $(top_srcdir)/docstrings/characters.md \
     $(top_srcdir)/docstrings/comparison.md \
     $(top_srcdir)/docstrings/dns.md \
+    $(top_srcdir)/docstrings/net.md \
     $(top_srcdir)/docstrings/errors.md \
     $(top_srcdir)/docstrings/file-io.md \
     $(top_srcdir)/docstrings/filesystem.md \
@@ -99,6 +100,7 @@ libditty_a_SOURCES = \
     builtins_time_profiling.c \
     builtins_terminal.c \
     builtins_dns.c \
+    builtins_net.c \
     utf8.c \
     regex.c \
     hash_table.c \

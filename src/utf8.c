@@ -301,6 +301,115 @@ int utf8_put_codepoint(unsigned int codepoint, char *buf)
     return 0;
 }
 
+/* Decode one strict UTF-8 sequence from P (at most REM bytes). Returns 1 on
+ * success (setting *CP and *CONSUMED == sequence length), or 0 on an
+ * invalid/truncated sequence, setting *CONSUMED to the maximal invalid prefix
+ * length (at least 1). NUL is decoded as codepoint 0; callers decide whether
+ * that is acceptable. */
+static int utf8_decode_one(const unsigned char *p, size_t rem,
+                           unsigned int *cp, size_t *consumed)
+{
+    unsigned char b0 = p[0];
+    if (b0 < 0x80) {
+        *cp = b0;
+        *consumed = 1;
+        return 1;
+    }
+
+    int need;
+    unsigned char lo = 0x80;
+    unsigned char hi = 0xBF;
+
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        need = 2;
+    } else if (b0 == 0xE0) {
+        need = 3;
+        lo = 0xA0;
+    } else if (b0 >= 0xE1 && b0 <= 0xEC) {
+        need = 3;
+    } else if (b0 == 0xED) {
+        need = 3;
+        hi = 0x9F;
+    } else if (b0 >= 0xEE && b0 <= 0xEF) {
+        need = 3;
+    } else if (b0 == 0xF0) {
+        need = 4;
+        lo = 0x90;
+    } else if (b0 >= 0xF1 && b0 <= 0xF3) {
+        need = 4;
+    } else if (b0 == 0xF4) {
+        need = 4;
+        hi = 0x8F;
+    } else {
+        *consumed = 1;
+        return 0;
+    }
+
+    if (rem < 2) {
+        *consumed = 1;
+        return 0;
+    }
+    unsigned char b1 = p[1];
+    if (b1 < lo || b1 > hi) {
+        *consumed = 1;
+        return 0;
+    }
+    if (need == 2) {
+        *cp = ((unsigned int)(b0 & 0x1F) << 6) | (unsigned int)(b1 & 0x3F);
+        *consumed = 2;
+        return 1;
+    }
+
+    if (rem < 3) {
+        *consumed = 2;
+        return 0;
+    }
+    if ((p[2] & 0xC0) != 0x80) {
+        *consumed = 2;
+        return 0;
+    }
+    if (need == 3) {
+        *cp = ((unsigned int)(b0 & 0x0F) << 12) |
+              ((unsigned int)(b1 & 0x3F) << 6) |
+              (unsigned int)(p[2] & 0x3F);
+        *consumed = 3;
+        return 1;
+    }
+
+    if (rem < 4) {
+        *consumed = 3;
+        return 0;
+    }
+    if ((p[3] & 0xC0) != 0x80) {
+        *consumed = 3;
+        return 0;
+    }
+    *cp = ((unsigned int)(b0 & 0x07) << 18) |
+          ((unsigned int)(b1 & 0x3F) << 12) |
+          ((unsigned int)(p[2] & 0x3F) << 6) | (unsigned int)(p[3] & 0x3F);
+    *consumed = 4;
+    return 1;
+}
+
+size_t utf8_sanitize(const unsigned char *data, size_t len, char *out)
+{
+    size_t pos = 0;
+    size_t i = 0;
+    while (i < len) {
+        unsigned int cp = 0;
+        size_t consumed = 0;
+        if (utf8_decode_one(data + i, len - i, &cp, &consumed) && cp != 0) {
+            pos += (size_t)utf8_put_codepoint(cp, out + pos);
+            i += consumed;
+        } else {
+            pos += (size_t)utf8_put_codepoint(0xFFFD, out + pos);
+            i += consumed > 0 ? consumed : 1;
+        }
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
 /* Encode one UTF-16 code unit as UTF-8, joining surrogate pairs.
  *
  * A high surrogate is stored in *pending_high and 0 bytes are written; the

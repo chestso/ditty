@@ -23,6 +23,15 @@ DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
     return NULL;
 }
 
+DittyTlsConfig *ditty_tls_config_new_pem(const char *ca_pem, char *err,
+                                         size_t errcap)
+{
+    (void)ca_pem;
+    if (err && errcap)
+        snprintf(err, errcap, "TLS support is not compiled in");
+    return NULL;
+}
+
 void ditty_tls_config_free(DittyTlsConfig *cfg) { (void)cfg; }
 
 DittyTls *ditty_tls_new(DittyTlsConfig *cfg, intptr_t sock, const char *host,
@@ -118,8 +127,6 @@ struct DittyTls
     char err[TLS_ERR_MAX];
 };
 
-static DittyTlsConfig *g_default_config; /* process lifetime */
-
 const char *ditty_tls_backend(void) { return "mbedtls"; }
 
 static void set_mbed_error(char *out, size_t cap, int ret)
@@ -162,8 +169,9 @@ static int load_system_anchors(mbedtls_x509_crt *ca)
     return loaded;
 }
 
-DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
-                                     size_t errcap)
+static DittyTlsConfig *tls_config_build(const char *ca_file,
+                                        const char *ca_pem, char *err,
+                                        size_t errcap)
 {
     DittyTlsConfig *c = calloc(1, sizeof(*c));
     if (!c) {
@@ -224,6 +232,26 @@ DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
         }
         loaded = 1;
     }
+    if (ca_pem) {
+        size_t pem_len = strlen(ca_pem);
+        if (pem_len == 0) {
+            if (err && errcap)
+                snprintf(err, errcap, "empty CA PEM text");
+            ditty_tls_config_free(c);
+            return NULL;
+        }
+        /* mbedTLS' PEM parser wants the terminating NUL within the length. */
+        ret = mbedtls_x509_crt_parse(&c->cacert,
+                                     (const unsigned char *)ca_pem,
+                                     pem_len + 1);
+        if (ret != 0) {
+            if (err && errcap)
+                snprintf(err, errcap, "cannot parse CA PEM text");
+            ditty_tls_config_free(c);
+            return NULL;
+        }
+        loaded = 1;
+    }
     if (!loaded) {
         if (err && errcap)
             snprintf(err, errcap, "no trusted CA certificates found");
@@ -236,6 +264,18 @@ DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &c->drbg);
 #endif
     return c;
+}
+
+DittyTlsConfig *ditty_tls_config_new(const char *ca_file, char *err,
+                                     size_t errcap)
+{
+    return tls_config_build(ca_file, NULL, err, errcap);
+}
+
+DittyTlsConfig *ditty_tls_config_new_pem(const char *ca_pem, char *err,
+                                         size_t errcap)
+{
+    return tls_config_build(NULL, ca_pem, err, errcap);
 }
 
 void ditty_tls_config_free(DittyTlsConfig *c)
@@ -309,11 +349,9 @@ DittyTls *ditty_tls_new(DittyTlsConfig *cfg, intptr_t sock, const char *host,
         return NULL;
     }
     if (!cfg) {
-        if (!g_default_config)
-            g_default_config = ditty_tls_config_new(NULL, err, errcap);
-        cfg = g_default_config;
-        if (!cfg)
-            return NULL;
+        if (err && errcap)
+            snprintf(err, errcap, "missing TLS config");
+        return NULL;
     }
     DittyTls *t = calloc(1, sizeof(*t));
     if (!t) {

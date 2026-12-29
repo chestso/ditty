@@ -18,6 +18,7 @@ typedef struct Environment Environment;
 typedef struct CallStackFrame CallStackFrame;
 typedef struct EvalFrame EvalFrame;
 typedef struct Symbol Symbol;
+struct HandleNode;
 
 /* Symbol structure - interned with optional docstring.
  * For package-qualified symbols (read from `pkg:sym` syntax), `namespace`
@@ -77,6 +78,7 @@ typedef enum
     LISP_MACRO,
     LISP_ERROR,
     LISP_FILE_STREAM,
+    LISP_HANDLE,
     LISP_VECTOR,
     LISP_BYTEVECTOR,
     LISP_HASH_TABLE,
@@ -108,6 +110,14 @@ struct DittyDns;
 struct DittyDns *lisp_dns(Lisp *L);
 /* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. */
 void lisp_register_dns(Lisp *L);
+
+/* Per-interpreter default TLS trust config (system anchors + DITTY_TLS_CA_FILE),
+ * created on first use; NULL on failure with the reason in `err`. */
+struct DittyTlsConfig;
+struct DittyTlsConfig *lisp_tls_config(Lisp *L, char *err, size_t errcap);
+/* Grant the `net` module: net:connect, net:write, net:read, net:read-line,
+ * net:start-tls, net:close, net:connection?, net:tls-backend. */
+void lisp_register_net(Lisp *L);
 
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
@@ -142,6 +152,17 @@ typedef struct ErrorInfo
     LispObject *data;        /* Optional arbitrary data (can be NIL) */
     LispObject *stack_trace; /* List of function names, captured at the signal point */
 } ErrorInfo;
+
+/* Generic handle: an owned C resource with a type name, a close function and
+ * a GC finalizer. The close function runs from lisp_handle_close(), lisp_free()
+ * or the GC finalizer once; it must not allocate GC memory or call Lisp. */
+typedef struct HandleInfo
+{
+    char *type;                  /* e.g. "net-connection" */
+    void *ptr;                   /* owned resource; NULL after close */
+    void (*close_fn)(void *ptr); /* non-GC cleanup */
+    struct HandleNode *node;     /* open-handle registry link (internal) */
+} HandleInfo;
 
 typedef struct StringPortInfo
 {
@@ -220,6 +241,7 @@ struct LispObject
             LispObject *args; /* Already-evaluated arguments */
         } tail_call;
         StringPortInfo *string_port; /* Boxed out — stable pointer */
+        HandleInfo *handle;          /* Boxed out — stable pointer */
         struct
         {
             pcre2_code *code; /* Compiled PCRE2 pattern; freed by GC finalizer */
@@ -266,10 +288,13 @@ struct Lisp
     CallStackFrame *frame_free_list;
     ProfileState profile;
     uint64_t random_state;
-    LispObject *handles;         /* Open file streams, closed by lisp_free() */
-    char *main_script_dir;       /* Entry script directory for `require` fallback */
-    struct DittyDns *dns;        /* Name-resolution cache (lazy; owned by Lisp) */
-    void (*dns_destroy)(void *); /* frees dns; keeps core from linking dns.o */
+    LispObject *handles;                /* Open file streams, closed by lisp_free() */
+    struct HandleNode *open_handles;    /* Open generic handles (weak registry) */
+    char *main_script_dir;              /* Entry script directory for `require` fallback */
+    struct DittyDns *dns;               /* Name-resolution cache (lazy; owned by Lisp) */
+    void (*dns_destroy)(void *);        /* frees dns; keeps core from linking dns.o */
+    struct DittyTlsConfig *tls_config;  /* Default TLS trust config (lazy; owned) */
+    void (*tls_config_destroy)(void *); /* frees it; keeps core from linking tls.o */
     volatile sig_atomic_t interrupted;
 };
 
@@ -376,9 +401,14 @@ LispObject *lisp_make_lambda_ext(LispObject *params, LispObject *required_params
                                  int optional_count, LispObject *body, Environment *closure, const char *name);
 LispObject *lisp_make_macro(LispObject *params, LispObject *body, Environment *closure, const char *name);
 LispObject *lisp_make_file_stream(Lisp *L, FILE *file);
-/* Track open handles so lisp_free() can close them. */
+/* Track open file streams so lisp_free() can close them. */
 void lisp_handle_register(Lisp *L, LispObject *handle);
 void lisp_handle_unregister(Lisp *L, LispObject *handle);
+/* Create a generic handle (registered with the finalizer and lisp_free). */
+LispObject *lisp_make_handle(Lisp *L, const char *type, void *ptr,
+                             void (*close_fn)(void *));
+/* Close a handle (idempotent). Returns 1 if it was open. */
+int lisp_handle_close(LispObject *handle);
 LispObject *lisp_make_vector(size_t capacity);
 LispObject *lisp_make_bytevector(size_t length);
 LispObject *lisp_make_hash_table(void);

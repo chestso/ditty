@@ -106,6 +106,7 @@ static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *en
     case LISP_LAMBDA:
     case LISP_MACRO:
     case LISP_FILE_STREAM:
+    case LISP_HANDLE:
     case LISP_STRING_PORT:
     case LISP_VECTOR:
     case LISP_BYTEVECTOR:

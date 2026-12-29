@@ -357,6 +357,12 @@ int utf8_get_codepoint(const char *ptr);
 /* Buffer must have space for at least 5 bytes (4 UTF-8 bytes + null terminator) */
 int utf8_put_codepoint(unsigned int codepoint, char *buf);
 
+/* Lossy UTF-8 sanitizer: valid non-NUL sequences are copied; invalid
+ * sequences and NUL bytes become U+FFFD. OUT must have room for len*3+1
+ * bytes. Writes the NUL terminator and returns the byte count (not counting
+ * the NUL). */
+size_t utf8_sanitize(const unsigned char *data, size_t len, char *out);
+
 /* Encode one UTF-16 code unit as UTF-8, joining surrogate pairs.
  * A high surrogate is stored in *pending_high (0 bytes written); a following
  * low surrogate completes the pair. An unpaired surrogate is written as
