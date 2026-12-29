@@ -192,6 +192,7 @@ Test deep structural equality.
 (equal? '(1 2 3) '(1 2 3))      ; => #t (same values)
 (equal? "abc" "abc")            ; => #t (same string)
 (equal? '(1 (2 3)) '(1 (2 3)))  ; => #t (nested lists)
+(equal? #u8(1 2) #u8(1 2))      ; => #t (bytevectors compare by content)
 (equal? 1 1.0)                  ; => #f (different types)
 ```
 

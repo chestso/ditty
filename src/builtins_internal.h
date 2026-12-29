@@ -144,6 +144,7 @@ void register_strings_builtins(Lisp *L, Environment *env);
 void register_characters_builtins(Lisp *L, Environment *env);
 void register_lists_builtins(Lisp *L, Environment *env);
 void register_vectors_builtins(Lisp *L, Environment *env);
+void register_bytevectors_builtins(Lisp *L, Environment *env);
 void register_hash_tables_builtins(Lisp *L, Environment *env);
 void register_regex_builtins(Lisp *L, Environment *env);
 void register_file_io_builtins(Lisp *L, Environment *env);

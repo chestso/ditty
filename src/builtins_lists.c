@@ -145,8 +145,14 @@ static LispObject *builtin_length(Lisp *L, LispObject *args, Environment *env)
         /* Vector length */
         return lisp_make_integer((long long)LISP_VECTOR_SIZE(obj));
     }
+    case LISP_BYTEVECTOR:
+    {
+        /* Bytevector length (bytes) */
+        return lisp_make_integer((long long)LISP_BYTEVECTOR_LEN(obj));
+    }
     default:
-        return lisp_raise_typed(L, sym_type_error, "length requires a list, string, or vector");
+        return lisp_raise_typed(L, sym_type_error,
+                                "length requires a list, string, vector, or bytevector");
     }
 }
 
@@ -317,6 +323,13 @@ int objects_equal_recursive(LispObject *a, LispObject *b)
             }
         }
         return 1;
+
+    case LISP_BYTEVECTOR:
+        if (LISP_BYTEVECTOR_LEN(a) != LISP_BYTEVECTOR_LEN(b))
+            return 0;
+        return LISP_BYTEVECTOR_LEN(a) == 0 ||
+               memcmp(LISP_BYTEVECTOR_DATA(a), LISP_BYTEVECTOR_DATA(b),
+                      LISP_BYTEVECTOR_LEN(a)) == 0;
 
     case LISP_HASH_TABLE:
     {

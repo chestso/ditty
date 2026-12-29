@@ -110,6 +110,41 @@ static void test_lisp_copy_between_interpreters(void)
     lisp_free(b);
 }
 
+static void test_bytevector_c_api(void)
+{
+    ASSERT_EQ(sizeof(LispObject), 24);
+
+    Lisp *L = lisp_new();
+    Lisp *L2 = lisp_new();
+    ASSERT_NOT_NULL(L);
+    ASSERT_NOT_NULL(L2);
+
+    LispObject *bv = lisp_make_bytevector(3);
+    ASSERT_EQ(LISP_TYPE(bv), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(bv), 3);
+    LISP_BYTEVECTOR_DATA(bv)
+    [0] = 65;
+    LISP_BYTEVECTOR_DATA(bv)
+    [1] = 0;
+    LISP_BYTEVECTOR_DATA(bv)
+    [2] = 255;
+
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(L, "(equal? #u8(65 0 255) (bytevector 65 0 255))",
+                                   &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+
+    LispObject *copy = lisp_copy(L2, bv);
+    ASSERT_NOT_NULL(copy);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(copy), 3);
+    ASSERT_TRUE(LISP_BYTEVECTOR_DATA(copy) != LISP_BYTEVECTOR_DATA(bv));
+    ASSERT_EQ(LISP_BYTEVECTOR_DATA(copy)[2], 255);
+
+    lisp_free(L);
+    lisp_free(L2);
+}
+
 static void test_lisp_free_closes_handles(void)
 {
     const char *path = "test-interpreters-handle.tmp";
@@ -237,6 +272,7 @@ int main(void)
 {
     RUN_TEST(test_two_interpreters_define_one_name_differently);
     RUN_TEST(test_lisp_copy_between_interpreters);
+    RUN_TEST(test_bytevector_c_api);
     RUN_TEST(test_lisp_free_closes_handles);
     RUN_TEST(test_lisp_free_after_explicit_close);
     RUN_TEST(test_interrupt_stops_endless_loop);

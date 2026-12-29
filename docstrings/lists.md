@@ -456,15 +456,15 @@ A new list containing all the provided elements. Returns `nil` for empty list.
 
 ## `length`
 
-Get the length of a sequence (list, string, or vector).
+Get the length of a sequence (list, string, vector, or bytevector).
 
 ### Parameters
 
-- `sequence` - A list, string, or vector
+- `sequence` - A list, string, vector, or bytevector
 
 ### Returns
 
-Integer count of elements/characters in the sequence.
+Integer count of elements/characters/bytes in the sequence.
 
 ### Examples
 
@@ -472,12 +472,13 @@ Integer count of elements/characters in the sequence.
 (length '(1 2 3))        ; => 3
 (length "hello")         ; => 5
 (length #(a b c))        ; => 3
+(length #u8(1 2 3))      ; => 3
 (length '())              ; => 0
 ```
 
 ### Notes
 
-Unified function for all sequence types. For strings, returns UTF-8 character count.
+Unified function for all sequence types. For strings, returns UTF-8 character count; for bytevectors, the byte count.
 
 ## `list-ref`
 

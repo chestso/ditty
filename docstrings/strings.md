@@ -571,7 +571,7 @@ Encode binary data as a base64 string (RFC 4648).
 
 ### Parameters
 
-- `data` - A list or vector of integers between 0 and 255, or a string (its UTF-8 bytes)
+- `data` - A bytevector, a list or vector of integers between 0 and 255, or a string (its UTF-8 bytes)
 
 ### Returns
 
@@ -586,18 +586,50 @@ A string with the standard base64 alphabet (`A`-`Z`, `a`-`z`, `0`-`9`, `+`,
 (base64-encode "foo")          ; => "Zm9v"
 (base64-encode "foobar")       ; => "Zm9vYmFy"
 (base64-encode (list 0 255 128))  ; => "AP+A"
+(base64-encode #u8(0 255 128))    ; => "AP+A"
 ```
 
 ### Errors
 
 Returns an error if an element is not an integer, is outside 0-255, or the
-argument is not a string, list, or vector.
+argument is not a string, list, vector, or bytevector.
 
 ### Notes
 
 Ditty strings are NUL-terminated C strings, so binary data cannot be stored in
-one (an embedded NUL would truncate it). Pass bytes as a list or vector; the
-base64 output is plain ASCII, so returning a string is safe.
+one (an embedded NUL would truncate it). Pass bytes as a bytevector, list or
+vector; the base64 output is plain ASCII, so returning a string is safe.
+
+## `base64-decode`
+
+Decode a base64 string (RFC 4648) into a bytevector.
+
+### Parameters
+
+- `string` - A string containing standard base64 (`A`-`Z`, `a`-`z`, `0`-`9`, `+`, `/`, `=` padding); ASCII whitespace is ignored
+
+### Returns
+
+A bytevector containing the decoded bytes.
+
+### Examples
+
+```lisp
+(base64-decode "")             ; => #u8()
+(base64-decode "Zg==")         ; => #u8(102)
+(base64-decode "Zm9v")         ; => #u8(102 111 111)
+(base64-decode "AP+A")         ; => #u8(0 255 128)
+```
+
+### Errors
+
+Returns an error if the argument is not a string, contains invalid
+characters, has a length not divisible by 4, or has misplaced padding.
+
+### Notes
+
+The round trip `(base64-decode (base64-encode bv))` returns a bytevector
+equal to `bv`.
 
 ## Standard Library Aliases
 

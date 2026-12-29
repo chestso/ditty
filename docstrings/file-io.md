@@ -330,6 +330,72 @@ Lisp object representing JSON:
 
 - `read-sexp` - Read Lisp S-expressions from file
 
+## `read-bytes`
+
+Read up to N bytes from a file stream into a bytevector.
+
+### Parameters
+
+- `stream` - File stream object from `open`
+- `n` - Maximum number of bytes to read (non-negative integer)
+
+### Returns
+
+A bytevector containing the bytes read (length 1..N), an empty bytevector
+when `n` is 0, or `nil` at end-of-file.
+
+### Examples
+
+```lisp
+(define f (open "data.bin" "rb"))
+(define chunk (read-bytes f 4))   ; => #u8(97 0 98 255)
+(read-bytes f 4)                  ; => nil at EOF
+(close f)
+```
+
+### Notes
+
+- Reads raw bytes with no newline or CRLF translation.
+- On Windows, byte I/O switches the underlying stream to binary mode so NUL,
+  0xFF and CR LF bytes round-trip unchanged.
+- A short read at EOF returns a bytevector of the bytes that remained.
+
+### Errors
+
+Returns an error if `stream` is not a file stream, is closed, `n` is negative,
+or the read fails.
+
+## `write-bytes`
+
+Write a bytevector's bytes to a file stream verbatim.
+
+### Parameters
+
+- `stream` - File stream object from `open`
+- `bytevector` - The bytes to write
+
+### Returns
+
+The bytevector that was written.
+
+### Examples
+
+```lisp
+(define f (open "data.bin" "wb"))
+(write-bytes f #u8(97 0 98 255 13 10))
+(close f)
+```
+
+### Notes
+
+- Writes raw bytes with no newline or CRLF translation.
+- On Windows, byte I/O switches the underlying stream to binary mode.
+
+### Errors
+
+Returns an error if `stream` is not a file stream, is closed, the argument is
+not a bytevector, or the write fails.
+
 ## `read-file-raw`
 
 Read an entire file into a string verbatim, preserving every byte

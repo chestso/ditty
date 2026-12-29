@@ -224,6 +224,18 @@ static void print_object(LispObject *obj, char **buffer, size_t *size, size_t *p
         append_str(buffer, size, pos, ")");
         break;
 
+    case LISP_BYTEVECTOR:
+        append_str(buffer, size, pos, "#u8(");
+        for (size_t i = 0; i < LISP_BYTEVECTOR_LEN(obj); i++) {
+            if (i > 0) {
+                append_str(buffer, size, pos, " ");
+            }
+            snprintf(temp, sizeof(temp), "%u", (unsigned)LISP_BYTEVECTOR_DATA(obj)[i]);
+            append_str(buffer, size, pos, temp);
+        }
+        append_str(buffer, size, pos, ")");
+        break;
+
     case LISP_HASH_TABLE:
         append_str(buffer, size, pos, "#<hash-table>");
         break;
@@ -420,6 +432,17 @@ static void princ_object(LispObject *obj)
                 printf(" ");
             }
             princ_object(LISP_VECTOR_ITEMS(obj)[i]);
+        }
+        printf(")");
+        break;
+
+    case LISP_BYTEVECTOR:
+        printf("#u8(");
+        for (size_t i = 0; i < LISP_BYTEVECTOR_LEN(obj); i++) {
+            if (i > 0) {
+                printf(" ");
+            }
+            printf("%u", (unsigned)LISP_BYTEVECTOR_DATA(obj)[i]);
         }
         printf(")");
         break;
