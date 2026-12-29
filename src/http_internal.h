@@ -5,9 +5,9 @@
  *
  *   http_transport.c   connection lifecycle, phase machine, TLS
  *                      handshake, keep-alive pool, readiness wait
- *   http_socket.c      sockets, the bounded address walk, request
- *                      serialization and HTTP/1.1 + chunked framing
- *   http_tls_mbedtls.c  the single TLS backend (mbedTLS, every OS)
+ *   http_socket.c      sockets, request serialization and HTTP/1.1 +
+ *                      chunked framing
+ *   tls.c              the standalone TLS client (mbedTLS)
  *   http_client.c      HttpClient/HttpRequest, callbacks, redirects
  *
  * No nacre, no config-file store: budgets and policy are per-client
@@ -73,35 +73,6 @@ typedef struct HttpResponse
 } HttpResponse;
 
 /* ---------------------------------------------------------------- */
-/* TLS backend interface                                             */
-/* ---------------------------------------------------------------- */
-
-/* One handshake step's verdict. A vocabulary of its own rather than
- * HttpStatus: the record layer already carries its own sentinels, and
- * WANT is a readiness request translated by the connection into an
- * interest bit, not a transport phase. */
-typedef enum
-{
-    HTTP_TLS_STEP_ERR = -1, /* failed: *err names the reason (borrowed) */
-    HTTP_TLS_STEP_DONE = 0, /* the context is ready for write/read      */
-    HTTP_TLS_STEP_WANT = 1  /* the fd must become ready: *want_write    */
-} HttpTlsStep;
-
-typedef struct HttpTlsBackend
-{
-    const char *name;
-    void *(*handshake_new)(int fd, const char *host, const char **err);
-    HttpTlsStep (*handshake_step)(void *ctx, int *want_write,
-                                  const char **err);
-    long (*write)(void *ctx, const char *buf, size_t len, const char **err);
-    long (*read)(void *ctx, char *buf, size_t len, const char **err);
-    void (*close)(void *ctx);
-} HttpTlsBackend;
-
-/* The backend selected at configure time, or NULL when TLS is off. */
-const HttpTlsBackend *http_tls_backend(void);
-
-/* ---------------------------------------------------------------- */
 /* Connection pool (owned by HttpClient)                             */
 /* ---------------------------------------------------------------- */
 
@@ -121,6 +92,7 @@ typedef struct HttpPool
     int handshake_timeout_ms; /* 0 = no deadline */
     int keepalive;
     int keepalive_idle_ms;
+    DittyTlsConfig *tls_config;
 } HttpPool;
 
 void http_pool_init(HttpPool *pool, const HttpClientConfig *cfg);
@@ -198,11 +170,6 @@ const char *http_sock_errstr(void);
 HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
                                           int port, unsigned policy,
                                           HttpConnectInfo *info);
-
-/* TLS backend factory (mbedTLS is the one backend on every platform). */
-#if defined(DITTY_TLS_MBEDTLS)
-const HttpTlsBackend *http_tls_backend_mbedtls(void);
-#endif
 
 #ifdef __cplusplus
 }
