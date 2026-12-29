@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_modules test_addr_cache test_net test_http $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_modules test_addr_cache test_net test_http test_http_lisp $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -136,6 +136,10 @@ test_http_LDADD = \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
     $(TLS_LIBS)
+
+test_http_lisp_SOURCES = test_http_lisp.c
+test_http_lisp_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_lisp_LDADD = $(test_http_LDADD)
 
 # HTTP stack: ported unit tests and the defect regressions.
 HTTP_UNIT_TESTS = test_http_url test_http_idna test_http_addr_policy
@@ -296,6 +300,7 @@ TESTS = \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/dns.lisp \
+    basic/http.lisp \
     basic/net.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \
@@ -378,6 +383,7 @@ TESTS = \
     test_addr_cache \
     test_net \
     test_http \
+    test_http_lisp \
     $(HTTP_UNIT_TESTS) \
     test_http_regress \
     $(FLARE_TESTS) \
@@ -415,6 +421,7 @@ EXTRA_DIST = \
     fake_clock.c \
     fake_clock.h \
     test_http.c \
+    test_http_lisp.c \
     test_http_url.c \
     test_http_idna.c \
     test_http_addr_policy.c \
@@ -431,6 +438,7 @@ EXTRA_DIST = \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/dns.lisp \
+    basic/http.lisp \
     basic/net.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \

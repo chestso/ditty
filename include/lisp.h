@@ -119,6 +119,14 @@ struct DittyTlsConfig *lisp_tls_config(Lisp *L, char *err, size_t errcap);
  * net:start-tls, net:close, net:connection?, net:tls-backend. */
 void lisp_register_net(Lisp *L);
 
+/* Per-interpreter HTTP client (created on first use; uses the interpreter's
+ * DNS cache and default TLS config). */
+struct HttpClient;
+struct HttpClient *lisp_http_client(Lisp *L);
+/* Grant the `http` module: http:request, http:open, http:response, http:read,
+ * http:close. */
+void lisp_register_http(Lisp *L);
+
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
 typedef struct LambdaInfo
@@ -288,13 +296,15 @@ struct Lisp
     CallStackFrame *frame_free_list;
     ProfileState profile;
     uint64_t random_state;
-    LispObject *handles;                /* Open file streams, closed by lisp_free() */
-    struct HandleNode *open_handles;    /* Open generic handles (weak registry) */
-    char *main_script_dir;              /* Entry script directory for `require` fallback */
-    struct DittyDns *dns;               /* Name-resolution cache (lazy; owned by Lisp) */
-    void (*dns_destroy)(void *);        /* frees dns; keeps core from linking dns.o */
-    struct DittyTlsConfig *tls_config;  /* Default TLS trust config (lazy; owned) */
-    void (*tls_config_destroy)(void *); /* frees it; keeps core from linking tls.o */
+    LispObject *handles;                 /* Open file streams, closed by lisp_free() */
+    struct HandleNode *open_handles;     /* Open generic handles (weak registry) */
+    char *main_script_dir;               /* Entry script directory for `require` fallback */
+    struct DittyDns *dns;                /* Name-resolution cache (lazy; owned by Lisp) */
+    void (*dns_destroy)(void *);         /* frees dns; keeps core from linking dns.o */
+    struct DittyTlsConfig *tls_config;   /* Default TLS trust config (lazy; owned) */
+    void (*tls_config_destroy)(void *);  /* frees it; keeps core from linking tls.o */
+    struct HttpClient *http_client;      /* HTTP client (lazy; owned by Lisp) */
+    void (*http_client_destroy)(void *); /* frees it; keeps core from linking http */
     volatile sig_atomic_t interrupted;
 };
 

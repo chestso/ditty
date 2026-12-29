@@ -107,6 +107,8 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_dns(L)`                                     | The interpreter's `DittyDns` cache (created on first use)               |
 | `lisp_register_net(L)`                            | Grant the `net` module (TCP/TLS connections)                            |
 | `lisp_tls_config(L, err, cap)`                    | The interpreter's default TLS trust config (created on first use)       |
+| `lisp_register_http(L)`                           | Grant the `http` module (requests and streaming bodies)                 |
+| `lisp_http_client(L)`                             | The interpreter's `HttpClient` (created on first use)                   |
 
 ### Parsing and evaluation
 
@@ -302,6 +304,18 @@ GC memory or call Lisp. Use after close signals. Each interpreter owns its
 default TLS trust config (`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp
 takes PEM text and uses `ditty_tls_config_new_pem()`, so the module never
 reads files.
+
+`lisp_register_http(L)` grants the `http` module: `http:request` (collect a
+response: an alist with `status`, `headers`, `url` and `body`) and the
+pull-based stream `http:open` / `http:response` / `http:read` / `http:close`.
+Each interpreter owns one `HttpClient`, returned by `lisp_http_client(L)` and
+created on first use with `ditty_dns_resolve` over `lisp_dns(L)` as the
+resolver and `lisp_tls_config(L, ...)` as the TLS config; keep-alive is off.
+Network failures signal `network-error` with `error-data` set to `:dns`,
+`:socket`, `:tls`, `:timeout`, `:closed` or `:protocol`. `http:request` runs
+the request engine with no Lisp callbacks, so a signal may not jump through
+the C stack; block waits poll in short slices and honour `lisp_interrupt()`.
+See `docstrings/http.md`.
 
 ## HTTP(S) client (async, callback-driven)
 

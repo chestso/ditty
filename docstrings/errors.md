@@ -265,7 +265,7 @@ children. Clauses are tried in order and the first match wins.
 | `reader-error`     | `error`            | Reader/parse syntax failure                        |
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
 | `package-error`    | `error`            | Unknown package                                    |
-| `network-error`    | `error`            | DNS, socket, TLS or other network failure (data: kind keyword) |
+| `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for

@@ -1005,6 +1005,8 @@ Lisp *lisp_new(void)
     L->dns_destroy = NULL;
     L->tls_config = NULL;
     L->tls_config_destroy = NULL;
+    L->http_client = NULL;
+    L->http_client_destroy = NULL;
 
     init_well_known_symbols(L);
 
@@ -1075,6 +1077,14 @@ void lisp_free(Lisp *L)
         hnode = next;
     }
     L->open_handles = NULL;
+    /* Open handles are closed above, so every request the client owns has
+     * been returned to it before the client itself goes away. */
+    if (L->http_client) {
+        if (L->http_client_destroy)
+            L->http_client_destroy(L->http_client);
+        L->http_client = NULL;
+        L->http_client_destroy = NULL;
+    }
     if (L->dns) {
         if (L->dns_destroy)
             L->dns_destroy(L->dns);

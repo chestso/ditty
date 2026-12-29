@@ -295,11 +295,12 @@ empty or contains only whitespace and comments. Raises `reader-error`
 
 ## `read-json`
 
-Read JSON from file (basic parser).
+Read JSON from a file stream, input string port or file (basic parser).
 
 ### Parameters
 
-- `stream-or-filename` - File stream or filename string
+- `stream-or-filename` - File stream, input string port or filename string.
+  Reading a string port consumes its remaining source.
 
 ### Returns
 
@@ -319,6 +320,9 @@ Lisp object representing JSON:
 (define obj (read-json "data.json"))
 (hash-ref obj "name")  ; => "Alice"
 (hash-ref obj "age")   ; => 30
+
+;; Parse a string without a file
+(read-json (open-input-string "{\"q\": 1}"))
 ```
 
 ### Limitations
