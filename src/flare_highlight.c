@@ -19,8 +19,7 @@ FlareResult flare_highlight(const char *input, size_t input_len,
     if (input_len == 0 && input[0] != '\0')
         input_len = 0;
 
-    Environment *def_env = NULL;
-    int owned_env = 0;
+    Lisp *def_L = NULL;
     FlareSource *def_src = NULL;
     FlareTokenSource *src = NULL;
     char *ansi = NULL;
@@ -38,18 +37,16 @@ FlareResult flare_highlight(const char *input, size_t input_len,
         formatter = def_fmt;
     }
 
-    /* Lex. lisp_init() shares an existing interpreter with the host, so only
-     * clean up the interpreter this call created. */
-    owned_env = !lisp_is_initialized();
-    def_env = lisp_init();
-    if (!def_env)
+    /* Lex with a private interpreter so the host's state is never touched. */
+    def_L = lisp_new();
+    if (!def_L)
         goto cleanup;
     def_src = flare_source_string(input,
                                   input_len > 0 ? input_len : strlen(input),
                                   0);
     if (!def_src)
         goto cleanup;
-    src = flare_lexer_ditty(def_src, def_env);
+    src = flare_lexer_ditty(def_src, def_L);
     if (!src)
         goto cleanup;
 
@@ -85,8 +82,8 @@ cleanup:
         flare_token_source_free(src);
     else if (def_src)
         flare_source_free(def_src);
-    if (owned_env && def_env)
-        lisp_cleanup();
+    if (def_L)
+        lisp_free(def_L);
     if (def_style)
         flare_style_free(def_style);
     if (def_fmt)

@@ -1,6 +1,6 @@
 #include "builtins_internal.h"
 
-static LispObject *builtin_null_question(LispObject *args, Environment *env)
+static LispObject *builtin_null_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("null?");
@@ -8,7 +8,7 @@ static LispObject *builtin_null_question(LispObject *args, Environment *env)
     return (arg == NIL || arg == NULL) ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_atom_question(LispObject *args, Environment *env)
+static LispObject *builtin_atom_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("atom?");
@@ -16,7 +16,7 @@ static LispObject *builtin_atom_question(LispObject *args, Environment *env)
     return (LISP_TYPE(arg) != LISP_CONS) ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_pair_question(LispObject *args, Environment *env)
+static LispObject *builtin_pair_question(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("pair?");
@@ -24,13 +24,13 @@ static LispObject *builtin_pair_question(LispObject *args, Environment *env)
     return (LISP_TYPE(arg) == LISP_CONS) ? LISP_TRUE : NIL;
 }
 
-#define DEFINE_TYPE_PRED(cname, opname, check)                   \
-    static LispObject *cname(LispObject *args, Environment *env) \
-    {                                                            \
-        (void)env;                                               \
-        CHECK_ARGS_1(opname);                                    \
-        LispObject *arg = lisp_car(args);                        \
-        return (check) ? LISP_TRUE : NIL;                        \
+#define DEFINE_TYPE_PRED(cname, opname, check)                            \
+    static LispObject *cname(Lisp *L, LispObject *args, Environment *env) \
+    {                                                                     \
+        (void)env;                                                        \
+        CHECK_ARGS_1(opname);                                             \
+        LispObject *arg = lisp_car(args);                                 \
+        return (check) ? LISP_TRUE : NIL;                                 \
     }
 DEFINE_TYPE_PRED(builtin_integer_question, "integer?", LISP_TYPE(arg) == LISP_INTEGER)
 DEFINE_TYPE_PRED(builtin_boolean_question, "boolean?", LISP_TYPE(arg) == LISP_BOOLEAN)
@@ -56,7 +56,7 @@ DEFINE_TYPE_PRED(builtin_callable_question, "callable?",
 DEFINE_TYPE_PRED(builtin_regex_question, "regex?", LISP_TYPE(arg) == LISP_REGEX)
 #undef DEFINE_TYPE_PRED
 
-void register_type_predicates_builtins(Environment *env)
+void register_type_predicates_builtins(Lisp *L, Environment *env)
 {
     REGISTER("null?", builtin_null_question);
     REGISTER("atom?", builtin_atom_question);

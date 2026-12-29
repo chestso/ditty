@@ -8,11 +8,12 @@
 /* NIL and LISP_TRUE are tagged immediates (NIL = 0x3, LISP_TRUE = 0xB) —
  * see lisp_value.h. No heap objects behind them. */
 
-/* Global symbol intern table */
-LispObject *symbol_table = NULL;
-
-/* Global keyword intern table */
-static LispObject *keyword_table = NULL;
+/* Shared, immutable well-known symbol wrappers (seeded into every
+ * interpreter's symbol table on creation). */
+static LispObject *sym_core_obj = NULL;
+static LispObject *sym_user_obj = NULL;
+static int well_known_ready = 0;
+static int gc_initialized = 0;
 
 /* Define special form symbol globals (third column ignored) */
 #define DEFINE_SYM(c_name, lisp_name, ...) LispObject *c_name = NULL;
@@ -128,16 +129,15 @@ LispObject *lisp_make_string(const char *value)
     return obj;
 }
 
-LispObject *lisp_intern(const char *name)
+LispObject *lisp_intern(Lisp *L, const char *name)
 {
-    /* Initialize symbol table on first use */
-    if (symbol_table == NULL) {
-        symbol_table = lisp_make_hash_table();
+    if (L->symbol_table == NULL) {
+        L->symbol_table = lisp_make_hash_table();
     }
 
-    /* Look up symbol in intern table */
+    /* Look up symbol in this interpreter's intern table */
     LispObject *name_key = lisp_make_string(name);
-    struct HashEntry *entry = hash_table_get_entry(symbol_table, name_key);
+    struct HashEntry *entry = hash_table_get_entry(L->symbol_table, name_key);
     if (entry != NULL) {
         return entry->value; /* Return existing symbol */
     }
@@ -154,16 +154,15 @@ LispObject *lisp_intern(const char *name)
     obj->value.symbol = sym;
 
     /* Add to intern table */
-    hash_table_set_entry(symbol_table, name_key, obj);
+    hash_table_set_entry(L->symbol_table, name_key, obj);
 
     return obj;
 }
 
-LispObject *lisp_intern_qualified(const char *namespace, const char *name)
+LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *name)
 {
-    /* Initialize symbol table on first use */
-    if (symbol_table == NULL) {
-        symbol_table = lisp_make_hash_table();
+    if (L->symbol_table == NULL) {
+        L->symbol_table = lisp_make_hash_table();
     }
 
     /* Build the full intern key: "namespace:name" */
@@ -177,7 +176,7 @@ LispObject *lisp_intern_qualified(const char *namespace, const char *name)
 
     /* Look up symbol in intern table by the full key */
     LispObject *name_key = lisp_make_string(full_name);
-    struct HashEntry *entry = hash_table_get_entry(symbol_table, name_key);
+    struct HashEntry *entry = hash_table_get_entry(L->symbol_table, name_key);
     if (entry != NULL) {
         return entry->value; /* Return existing qualified symbol */
     }
@@ -194,33 +193,31 @@ LispObject *lisp_intern_qualified(const char *namespace, const char *name)
     obj->value.symbol = sym;
 
     /* Add to intern table under the full key */
-    hash_table_set_entry(symbol_table, name_key, obj);
+    hash_table_set_entry(L->symbol_table, name_key, obj);
 
     return obj;
 }
 
-void lisp_set_docstring(const char *name, const char *docstring)
+void lisp_set_docstring(Lisp *L, const char *name, const char *docstring)
 {
-    LispObject *sym = lisp_intern(name);
+    LispObject *sym = lisp_intern(L, name);
     LISP_SYM_VAL(sym)->docstring = GC_strdup(docstring);
 }
 
-/* Keep old name for backward compatibility, but redirect to intern */
-LispObject *lisp_make_symbol(const char *name)
+LispObject *lisp_make_symbol(Lisp *L, const char *name)
 {
-    return lisp_intern(name);
+    return lisp_intern(L, name);
 }
 
-LispObject *lisp_make_keyword(const char *name)
+LispObject *lisp_make_keyword(Lisp *L, const char *name)
 {
-    /* Initialize keyword table on first use */
-    if (keyword_table == NULL) {
-        keyword_table = lisp_make_hash_table();
+    if (L->keyword_table == NULL) {
+        L->keyword_table = lisp_make_hash_table();
     }
 
-    /* Look up keyword in intern table */
+    /* Look up keyword in this interpreter's intern table */
     LispObject *name_key = lisp_make_string(name);
-    struct HashEntry *entry = hash_table_get_entry(keyword_table, name_key);
+    struct HashEntry *entry = hash_table_get_entry(L->keyword_table, name_key);
     if (entry != NULL) {
         return entry->value; /* Return existing keyword */
     }
@@ -237,7 +234,7 @@ LispObject *lisp_make_keyword(const char *name)
     obj->value.symbol = sym;
 
     /* Add to intern table */
-    hash_table_set_entry(keyword_table, name_key, obj);
+    hash_table_set_entry(L->keyword_table, name_key, obj);
 
     return obj;
 }
@@ -508,6 +505,104 @@ LispObject *lisp_make_hash_table(void)
     return obj;
 }
 
+/* Copy plain data into DST's interpreter. MAP records already-copied
+ * compound objects so shared structure and cycles survive. */
+static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map)
+{
+    if (value == NULL)
+        return NIL;
+
+    switch (LISP_TYPE(value)) {
+    case LISP_NIL:
+    case LISP_BOOLEAN:
+        return value;
+    case LISP_INTEGER:
+        return lisp_make_integer(LISP_INT_VAL(value));
+    case LISP_NUMBER:
+        return lisp_make_number(LISP_NUM_VAL(value));
+    case LISP_CHAR:
+        return lisp_make_char(LISP_CHAR_VAL(value));
+    case LISP_STRING:
+        return lisp_make_string(LISP_STR_VAL(value));
+    case LISP_SYMBOL:
+    {
+        Symbol *sym = LISP_SYM_VAL(value);
+        if (sym->namespace != NULL)
+            return lisp_intern_qualified(dst, sym->namespace, sym->name);
+        return lisp_intern(dst, sym->name);
+    }
+    case LISP_KEYWORD:
+        return lisp_make_keyword(dst, LISP_SYM_VAL(value)->name);
+    case LISP_CONS:
+    {
+        struct HashEntry *entry = hash_table_get_entry(map, value);
+        if (entry != NULL)
+            return entry->value;
+        LispObject *copy = lisp_make_cons(NIL, NIL);
+        hash_table_set_entry(map, value, copy);
+        LispObject *car = lisp_copy_value(dst, LISP_CAR(value), map);
+        if (car == NULL)
+            return NULL;
+        LispObject *cdr = lisp_copy_value(dst, LISP_CDR(value), map);
+        if (cdr == NULL)
+            return NULL;
+        LISP_CAR(copy) = car;
+        LISP_CDR(copy) = cdr;
+        return copy;
+    }
+    case LISP_VECTOR:
+    {
+        struct HashEntry *entry = hash_table_get_entry(map, value);
+        if (entry != NULL)
+            return entry->value;
+        size_t n = LISP_VECTOR_SIZE(value);
+        LispObject *copy = lisp_make_vector(n);
+        hash_table_set_entry(map, value, copy);
+        for (size_t i = 0; i < n; i++) {
+            LispObject *item = lisp_copy_value(dst, LISP_VECTOR_ITEMS(value)[i], map);
+            if (item == NULL)
+                return NULL;
+            LISP_VECTOR_ITEMS(copy)
+            [i] = item;
+            LISP_VECTOR_SIZE(copy) = i + 1;
+        }
+        return copy;
+    }
+    case LISP_HASH_TABLE:
+    {
+        struct HashEntry *entry = hash_table_get_entry(map, value);
+        if (entry != NULL)
+            return entry->value;
+        LispObject *copy = lisp_make_hash_table();
+        hash_table_set_entry(map, value, copy);
+        struct HashEntry **buckets = (struct HashEntry **)LISP_HT_BUCKETS(value);
+        for (size_t i = 0; i < LISP_HT_BUCKET_COUNT(value); i++) {
+            for (struct HashEntry *e = buckets[i]; e != NULL; e = e->next) {
+                LispObject *key = lisp_copy_value(dst, e->key, map);
+                if (key == NULL)
+                    return NULL;
+                LispObject *val = lisp_copy_value(dst, e->value, map);
+                if (val == NULL)
+                    return NULL;
+                hash_table_set_entry(copy, key, val);
+            }
+        }
+        return copy;
+    }
+    default:
+        /* Functions, macros, errors, streams and other handles are not
+         * plain data. */
+        return NULL;
+    }
+}
+
+LispObject *lisp_copy(Lisp *dst, LispObject *value)
+{
+    if (dst == NULL)
+        return NULL;
+    return lisp_copy_value(dst, value, lisp_make_hash_table());
+}
+
 /* List utilities */
 LispObject *lisp_car(LispObject *obj)
 {
@@ -527,18 +622,18 @@ LispObject *lisp_cdr(LispObject *obj)
     return LISP_CDR(obj);
 }
 
-LispObject *lisp_set_car(LispObject *cell, LispObject *new_car)
+LispObject *lisp_set_car(Lisp *L, LispObject *cell, LispObject *new_car)
 {
     if (cell == NULL || cell == NIL || LISP_TYPE(cell) != LISP_CONS)
-        return lisp_raise_typed(sym_type_error, "set-car: argument must be a cons cell");
+        return lisp_raise_typed(L, sym_type_error, "set-car: argument must be a cons cell");
     LISP_CAR(cell) = new_car;
     return cell;
 }
 
-LispObject *lisp_set_cdr(LispObject *cell, LispObject *new_cdr)
+LispObject *lisp_set_cdr(Lisp *L, LispObject *cell, LispObject *new_cdr)
 {
     if (cell == NULL || cell == NIL || LISP_TYPE(cell) != LISP_CONS)
-        return lisp_raise_typed(sym_type_error, "set-cdr: argument must be a cons cell");
+        return lisp_raise_typed(L, sym_type_error, "set-cdr: argument must be a cons cell");
     LISP_CDR(cell) = new_cdr;
     return cell;
 }
@@ -579,11 +674,8 @@ LispObject *lisp_cdddr(LispObject *obj)
     return lisp_cdr(lisp_cddr(obj));
 }
 
-/* Simple API */
-static Environment *global_env = NULL;
-
 /* Forward declaration for builtin registration */
-void register_builtins(Environment *env);
+void register_builtins(Lisp *L, Environment *env);
 
 /* Standard library macros (embedded to avoid file dependency) */
 static const char *stdlib_code =
@@ -661,7 +753,7 @@ static const char *stdlib_code =
     "(defalias package-list list-packages \"Alias for `list-packages`. Return list of all package names.\")\n";
 
 /* Helper to load stdlib from embedded string */
-static int load_stdlib(Environment *env)
+static int load_stdlib(Lisp *L, Environment *env)
 {
     const char *input = stdlib_code;
     while (*input) {
@@ -677,7 +769,7 @@ static int load_stdlib(Environment *env)
         if (!*input)
             break;
 
-        LispObject *expr = lisp_read(&input);
+        LispObject *expr = lisp_read(L, &input);
         if (expr == NULL)
             break;
         if (LISP_TYPE(expr) == LISP_ERROR) {
@@ -687,54 +779,108 @@ static int load_stdlib(Environment *env)
         /* The stdlib runs before any user frame exists: use the protected
          * entry point, which establishes one. */
         LispObject *result = NULL;
-        if (lisp_try_eval(expr, env, &result) != LISP_OK) {
+        if (lisp_try_eval(L, expr, env, &result) != LISP_OK) {
             return 0; /* Eval error */
         }
     }
     return 1; /* Success */
 }
 
-Environment *lisp_init(void)
+/* Seed an existing shared symbol wrapper into L's intern table. */
+static void seed_symbol(Lisp *L, const char *name, LispObject *sym)
 {
-    if (global_env != NULL) {
-        return global_env;
+    hash_table_set_entry(L->symbol_table, lisp_make_string(name), sym);
+}
+
+/* Create the shared well-known symbols on the first interpreter and seed
+ * the same immutable wrappers into every later interpreter's symbol table. */
+static void init_well_known_symbols(Lisp *L)
+{
+    if (!well_known_ready) {
+#define INIT_SYM(c_name, lisp_name, ...) c_name = lisp_intern(L, lisp_name);
+        SPECIAL_FORMS(INIT_SYM)
+#undef INIT_SYM
+        sym_unquote = lisp_intern(L, "unquote");
+        sym_unquote_splicing = lisp_intern(L, "unquote-splicing");
+        sym_else = lisp_intern(L, "else");
+        sym_optional = lisp_intern(L, "&optional");
+        sym_rest = lisp_intern(L, "&rest");
+#define INIT_ERROR_SYM(c_name, lisp_name, ...) c_name = lisp_intern(L, lisp_name);
+        ERROR_TYPES(INIT_ERROR_SYM)
+#undef INIT_ERROR_SYM
+        sym_star_package_star = lisp_intern(L, "*package*");
+        sym_star_features_star = lisp_intern(L, "*features*");
+        sym_star_load_path_star = lisp_intern(L, "*load-path*");
+        sym_star_load_pathname_star = lisp_intern(L, "*load-pathname*");
+        sym_core_obj = lisp_intern(L, "core");
+        pkg_core = LISP_SYM_VAL(sym_core_obj);
+        sym_user_obj = lisp_intern(L, "user");
+        pkg_user = LISP_SYM_VAL(sym_user_obj);
+        condition_init_types();
+        well_known_ready = 1;
+        return;
     }
 
-    /* Initialize Boehm GC */
-    GC_INIT();
+#define SEED_SYM(c_name, lisp_name, ...) seed_symbol(L, lisp_name, c_name);
+    SPECIAL_FORMS(SEED_SYM)
+#undef SEED_SYM
+    seed_symbol(L, "unquote", sym_unquote);
+    seed_symbol(L, "unquote-splicing", sym_unquote_splicing);
+    seed_symbol(L, "else", sym_else);
+    seed_symbol(L, "&optional", sym_optional);
+    seed_symbol(L, "&rest", sym_rest);
+#define SEED_ERROR_SYM(c_name, lisp_name, ...) seed_symbol(L, lisp_name, c_name);
+    ERROR_TYPES(SEED_ERROR_SYM)
+#undef SEED_ERROR_SYM
+    seed_symbol(L, "*package*", sym_star_package_star);
+    seed_symbol(L, "*features*", sym_star_features_star);
+    seed_symbol(L, "*load-path*", sym_star_load_path_star);
+    seed_symbol(L, "*load-pathname*", sym_star_load_pathname_star);
+    seed_symbol(L, "core", sym_core_obj);
+    seed_symbol(L, "user", sym_user_obj);
+}
 
-    /* Initialize symbol intern table */
-    symbol_table = lisp_make_hash_table();
+/* Track an open handle (file stream) so lisp_free() can close it. */
+void lisp_handle_register(Lisp *L, LispObject *handle)
+{
+    LispObject *tail = (L->handles == NULL) ? NIL : L->handles;
+    L->handles = lisp_make_cons(handle, tail);
+}
 
-    /* Pre-intern special form symbols */
-/* Pre-intern special form symbols (third column ignored) */
-#define INIT_SYM(c_name, lisp_name, ...) c_name = lisp_intern(lisp_name);
-    SPECIAL_FORMS(INIT_SYM)
-#undef INIT_SYM
+void lisp_handle_unregister(Lisp *L, LispObject *handle)
+{
+    LispObject **link = &L->handles;
+    while (*link != NULL && *link != NIL && LISP_TYPE(*link) == LISP_CONS) {
+        if (LISP_CAR(*link) == handle) {
+            *link = LISP_CDR(*link);
+            return;
+        }
+        link = &LISP_CDR(*link);
+    }
+}
 
-    /* Non-special-form pre-interned symbols */
-    sym_unquote = lisp_intern("unquote");
-    sym_unquote_splicing = lisp_intern("unquote-splicing");
-    sym_else = lisp_intern("else");
-    sym_optional = lisp_intern("&optional");
-    sym_rest = lisp_intern("&rest");
-    /* Error-type symbols (third column ignored) */
-#define INIT_ERROR_SYM(c_name, lisp_name, ...) c_name = lisp_intern(lisp_name);
-    ERROR_TYPES(INIT_ERROR_SYM)
-#undef INIT_ERROR_SYM
-    condition_init_types();
-    sym_star_package_star = lisp_intern("*package*");
-    sym_star_features_star = lisp_intern("*features*");
-    sym_star_load_path_star = lisp_intern("*load-path*");
-    sym_star_load_pathname_star = lisp_intern("*load-pathname*");
-    pkg_core = LISP_SYM_VAL(lisp_intern("core"));
-    pkg_user = LISP_SYM_VAL(lisp_intern("user"));
+Lisp *lisp_new(void)
+{
+    if (!gc_initialized) {
+        /* Initialize Boehm GC once per process. */
+        GC_INIT();
+        gc_initialized = 1;
+    }
+
+    Lisp *L = GC_malloc(sizeof(Lisp)); /* zeroed */
+    L->symbol_table = lisp_make_hash_table();
+    L->keyword_table = lisp_make_hash_table();
+    L->export_table = lisp_make_hash_table();
+    L->handles = NIL;
+
+    init_well_known_symbols(L);
 
     /* Create environment with builtins and stdlib */
     Environment *env = env_create(NULL);
+    L->env = env;
 
     /* Set *package* to core for builtin and stdlib registration */
-    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern("core"), pkg_core);
+    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern(L, "core"), pkg_core);
 
     /* Initialize *features* to nil (empty list) */
     env_define(env, LISP_SYM_VAL(sym_star_features_star), NIL, pkg_core);
@@ -746,59 +892,96 @@ Environment *lisp_init(void)
     /* Initialize *load-pathname* to nil */
     env_define(env, LISP_SYM_VAL(sym_star_load_pathname_star), NIL, pkg_core);
 
-    register_builtins(env);
+    register_builtins(L, env);
 
     /* Load standard library (defun, defvar, defconst, defalias, aliases) */
-    if (!load_stdlib(env)) {
+    if (!load_stdlib(L, env)) {
+        lisp_free(L);
         return NULL;
     }
 
     /* Switch to user package for user code */
-    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern("user"), pkg_core);
+    env_define(env, LISP_SYM_VAL(sym_star_package_star), lisp_intern(L, "user"), pkg_core);
 
-    global_env = env;
-    return env;
+    return L;
 }
 
-void lisp_cleanup(void)
+void lisp_free(Lisp *L)
 {
-    /* GC handles cleanup automatically */
-    if (global_env != NULL) {
-        env_free(global_env);
-        global_env = NULL;
+    if (!L)
+        return;
+
+    /* Close every open handle (file streams). */
+    LispObject *node = L->handles;
+    while (node != NULL && node != NIL && LISP_TYPE(node) == LISP_CONS) {
+        LispObject *handle = lisp_car(node);
+        if (handle != NULL && LISP_TYPE(handle) == LISP_FILE_STREAM &&
+            LISP_FILE_FP(handle) != NULL) {
+            fclose(LISP_FILE_FP(handle));
+            LISP_FILE_FP(handle) = NULL;
+        }
+        node = lisp_cdr(node);
     }
+
+    L->handles = NIL;
+    L->eval_frame = NULL;
+    L->call_stack = NULL;
+    L->frame_free_list = NULL;
+    L->env = NULL;
 }
 
-int lisp_is_initialized(void)
+Environment *lisp_env(Lisp *L)
 {
-    return global_env != NULL;
+    return L ? L->env : NULL;
+}
+
+void lisp_set_main_script_dir(Lisp *L, const char *dir)
+{
+    if (!L)
+        return;
+    if (!dir || !dir[0]) {
+        L->main_script_dir = NULL;
+        return;
+    }
+    L->main_script_dir = GC_strdup(dir);
+}
+
+const char *lisp_get_main_script_dir(Lisp *L)
+{
+    return (L && L->main_script_dir) ? L->main_script_dir : "";
+}
+
+void lisp_interrupt(Lisp *L)
+{
+    if (L)
+        L->interrupted = 1;
 }
 
 /* Evaluate every expression in BUFFER. A reader failure is raised; the
  * first raising form aborts the load. */
-static LispObject *eval_all_forms(const char *buffer, Environment *env)
+static LispObject *eval_all_forms(Lisp *L, const char *buffer, Environment *env)
 {
     const char *input = buffer;
     LispObject *result = NIL;
 
     while (*input) {
-        LispObject *expr = lisp_read(&input);
+        LispObject *expr = lisp_read(L, &input);
         if (expr == NULL)
             break;
 
         /* The reader returns parse failures as values; here they are a
          * failure of the load. */
         if (LISP_TYPE(expr) == LISP_ERROR)
-            lisp_raise(expr);
+            lisp_raise(L, expr);
 
-        result = lisp_eval(expr, env);
+        result = lisp_eval(L, expr, env);
     }
 
     return result;
 }
 
 /* Load file */
-LispObject *lisp_load_file(const char *filename, Environment *env)
+LispObject *lisp_load_file(Lisp *L, const char *filename, Environment *env)
 {
     /* Resolve filename via XDG data dirs for non-absolute paths */
     char resolved_path[4096];
@@ -809,7 +992,7 @@ LispObject *lisp_load_file(const char *filename, Environment *env)
     if (file == NULL) {
         char message[4096];
         snprintf(message, sizeof(message), "Cannot open file: %s", filename);
-        lisp_raise_typed_data(sym_file_error, message, lisp_make_string(filename));
+        lisp_raise_typed_data(L, sym_file_error, message, lisp_make_string(filename));
     }
 
     /* Read entire file */
@@ -830,7 +1013,7 @@ LispObject *lisp_load_file(const char *filename, Environment *env)
     env_set(env, LISP_SYM_VAL(sym_star_load_pathname_star), lisp_make_string(path));
 
     LispObject *result;
-    LISP_UNWIND_PROTECT(result, eval_all_forms(buffer, env),
+    LISP_UNWIND_PROTECT(L, result, eval_all_forms(L, buffer, env),
                         env_set(env, LISP_SYM_VAL(sym_star_load_pathname_star), saved_load_pathname));
 
     return result;

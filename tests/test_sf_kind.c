@@ -32,7 +32,7 @@ static int tests_passed = 0;
 
 int main(void)
 {
-    Environment *env = lisp_init();
+    Lisp *L = lisp_new();
 
     /* ---- quote / quasiquote → SF_KIND_QUOTE ---- */
     ASSERT_EQ(lisp_sf_kind(sym_quote), SF_KIND_QUOTE,
@@ -83,12 +83,12 @@ int main(void)
               "unwind-protect should be SF_KIND_EXCEPTION");
 
     /* ---- non-special-form symbol → -1 ---- */
-    LispObject *non_sf = lisp_intern("car");
+    LispObject *non_sf = lisp_intern(L, "car");
     ASSERT_EQ(lisp_sf_kind(non_sf), -1,
               "car should not be a special form");
 
     /* ---- freshly interned unknown symbol → -1 ---- */
-    LispObject *unknown = lisp_intern("xyz-unknown-symbol-12345");
+    LispObject *unknown = lisp_intern(L, "xyz-unknown-symbol-12345");
     ASSERT_EQ(lisp_sf_kind(unknown), -1,
               "unknown symbol should not be a special form");
 
@@ -96,7 +96,7 @@ int main(void)
     ASSERT_EQ((int)lisp_sf_count(), 17,
               "SF_COUNT should be 17");
 
-    lisp_cleanup();
+    lisp_free(L);
 
     printf("%d/%d tests passed\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;

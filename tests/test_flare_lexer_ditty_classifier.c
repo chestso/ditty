@@ -6,39 +6,39 @@
 #include "lisp.h"
 #include <string.h>
 
-static Environment *g_env;
+static Lisp *g_L;
 
 static void setup(void)
 {
-    g_env = lisp_init();
-    ASSERT_NOT_NULL(g_env);
+    g_L = lisp_new();
+    ASSERT_NOT_NULL(g_L);
 }
 
 static void teardown(void)
 {
-    lisp_cleanup();
-    g_env = NULL;
+    lisp_free(g_L);
+    g_L = NULL;
 }
 
 /* Literals */
 static void test_classify_nil(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("nil", 3, g_env), HL_LITERAL_NIL);
+    ASSERT_EQ(ditty_classify_atom("nil", 3, g_L), HL_LITERAL_NIL);
     teardown();
 }
 
 static void test_classify_true(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("#t", 2, g_env), HL_LITERAL_BOOLEAN);
+    ASSERT_EQ(ditty_classify_atom("#t", 2, g_L), HL_LITERAL_BOOLEAN);
     teardown();
 }
 
 static void test_classify_false(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("#f", 2, g_env), HL_LITERAL_NIL);
+    ASSERT_EQ(ditty_classify_atom("#f", 2, g_L), HL_LITERAL_NIL);
     teardown();
 }
 
@@ -46,21 +46,21 @@ static void test_classify_false(void)
 static void test_classify_integer(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("42", 2, g_env), HL_LITERAL_NUMBER);
+    ASSERT_EQ(ditty_classify_atom("42", 2, g_L), HL_LITERAL_NUMBER);
     teardown();
 }
 
 static void test_classify_negative_integer(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("-7", 2, g_env), HL_LITERAL_NUMBER);
+    ASSERT_EQ(ditty_classify_atom("-7", 2, g_L), HL_LITERAL_NUMBER);
     teardown();
 }
 
 static void test_classify_float(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("3.14", 4, g_env), HL_LITERAL_NUMBER);
+    ASSERT_EQ(ditty_classify_atom("3.14", 4, g_L), HL_LITERAL_NUMBER);
     teardown();
 }
 
@@ -68,7 +68,7 @@ static void test_classify_float(void)
 static void test_classify_keyword_arg(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom(":foo", 4, g_env), HL_NAME_KEYWORD_ARG);
+    ASSERT_EQ(ditty_classify_atom(":foo", 4, g_L), HL_NAME_KEYWORD_ARG);
     teardown();
 }
 
@@ -76,14 +76,14 @@ static void test_classify_keyword_arg(void)
 static void test_classify_define(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("define", 6, g_env), HL_KEYWORD_DEFINE);
+    ASSERT_EQ(ditty_classify_atom("define", 6, g_L), HL_KEYWORD_DEFINE);
     teardown();
 }
 
 static void test_classify_if(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("if", 2, g_env), HL_KEYWORD_CONTROL);
+    ASSERT_EQ(ditty_classify_atom("if", 2, g_L), HL_KEYWORD_CONTROL);
     teardown();
 }
 
@@ -91,8 +91,8 @@ static void test_classify_if(void)
 static void test_classify_builtin(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("+", 1, g_env), HL_NAME_BUILTIN);
-    ASSERT_EQ(ditty_classify_atom("=", 1, g_env), HL_NAME_BUILTIN);
+    ASSERT_EQ(ditty_classify_atom("+", 1, g_L), HL_NAME_BUILTIN);
+    ASSERT_EQ(ditty_classify_atom("=", 1, g_L), HL_NAME_BUILTIN);
     teardown();
 }
 
@@ -100,8 +100,8 @@ static void test_classify_builtin(void)
 static void test_classify_variable(void)
 {
     setup();
-    ASSERT_EQ(ditty_classify_atom("factorial", 9, g_env), HL_NAME_VARIABLE);
-    ASSERT_EQ(ditty_classify_atom("x", 1, g_env), HL_NAME_VARIABLE);
+    ASSERT_EQ(ditty_classify_atom("factorial", 9, g_L), HL_NAME_VARIABLE);
+    ASSERT_EQ(ditty_classify_atom("x", 1, g_L), HL_NAME_VARIABLE);
     teardown();
 }
 
@@ -110,16 +110,16 @@ static void test_classify_user_function(void)
 {
     setup();
     /* Before definition it's a variable */
-    ASSERT_EQ(ditty_classify_atom("my-func", 7, g_env), HL_NAME_VARIABLE);
+    ASSERT_EQ(ditty_classify_atom("my-func", 7, g_L), HL_NAME_VARIABLE);
 
     /* Define it via the evaluator */
     const char *def = "(define (my-func x) x)";
-    LispObject *expr = lisp_read(&def);
+    LispObject *expr = lisp_read(g_L, &def);
     ASSERT_NOT_NULL(expr);
     LispObject *result = NULL;
-    ASSERT_EQ(lisp_try_eval(expr, g_env, &result), LISP_OK);
+    ASSERT_EQ(lisp_try_eval(g_L, expr, lisp_env(g_L), &result), LISP_OK);
 
-    ASSERT_EQ(ditty_classify_atom("my-func", 7, g_env), HL_NAME_FUNCTION);
+    ASSERT_EQ(ditty_classify_atom("my-func", 7, g_L), HL_NAME_FUNCTION);
     teardown();
 }
 

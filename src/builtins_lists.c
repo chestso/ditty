@@ -1,7 +1,7 @@
 #include "builtins_internal.h"
 
 /* List operations */
-static LispObject *builtin_car(LispObject *args, Environment *env)
+static LispObject *builtin_car(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("car");
@@ -12,13 +12,13 @@ static LispObject *builtin_car(LispObject *args, Environment *env)
     }
 
     if (LISP_TYPE(arg) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "car requires a list");
+        return lisp_raise_typed(L, sym_type_error, "car requires a list");
     }
 
     return LISP_CAR(arg);
 }
 
-static LispObject *builtin_cdr(LispObject *args, Environment *env)
+static LispObject *builtin_cdr(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("cdr");
@@ -29,19 +29,19 @@ static LispObject *builtin_cdr(LispObject *args, Environment *env)
     }
 
     if (LISP_TYPE(arg) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "cdr requires a list");
+        return lisp_raise_typed(L, sym_type_error, "cdr requires a list");
     }
 
     return LISP_CDR(arg);
 }
 
 /* c*r combination builtins */
-#define DEFINE_CXR(cname, opname, func)                          \
-    static LispObject *cname(LispObject *args, Environment *env) \
-    {                                                            \
-        (void)env;                                               \
-        CHECK_ARGS_1(opname);                                    \
-        return func(lisp_car(args));                             \
+#define DEFINE_CXR(cname, opname, func)                                   \
+    static LispObject *cname(Lisp *L, LispObject *args, Environment *env) \
+    {                                                                     \
+        (void)env;                                                        \
+        CHECK_ARGS_1(opname);                                             \
+        return func(lisp_car(args));                                      \
     }
 DEFINE_CXR(builtin_caar, "caar", lisp_caar)
 DEFINE_CXR(builtin_cadr, "cadr", lisp_cadr)
@@ -53,10 +53,10 @@ DEFINE_CXR(builtin_cdddr, "cdddr", lisp_cdddr)
 #undef DEFINE_CXR
 
 /* Readable list accessors */
-#define DEFINE_ALIAS(cname, target)                              \
-    static LispObject *cname(LispObject *args, Environment *env) \
-    {                                                            \
-        return target(args, env);                                \
+#define DEFINE_ALIAS(cname, target)                                       \
+    static LispObject *cname(Lisp *L, LispObject *args, Environment *env) \
+    {                                                                     \
+        return target(L, args, env);                                      \
     }
 DEFINE_ALIAS(builtin_first, builtin_car)
 DEFINE_ALIAS(builtin_second, builtin_cadr)
@@ -65,7 +65,7 @@ DEFINE_ALIAS(builtin_fourth, builtin_cadddr)
 DEFINE_ALIAS(builtin_rest, builtin_cdr)
 #undef DEFINE_ALIAS
 
-static LispObject *builtin_set_car_bang(LispObject *args, Environment *env)
+static LispObject *builtin_set_car_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("set-car!");
@@ -74,14 +74,14 @@ static LispObject *builtin_set_car_bang(LispObject *args, Environment *env)
     LispObject *value = lisp_car(lisp_cdr(args));
 
     if (pair == NIL || LISP_TYPE(pair) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "set-car! requires a cons cell as first argument");
+        return lisp_raise_typed(L, sym_type_error, "set-car! requires a cons cell as first argument");
     }
 
     LISP_CAR(pair) = value;
     return value;
 }
 
-static LispObject *builtin_set_cdr_bang(LispObject *args, Environment *env)
+static LispObject *builtin_set_cdr_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("set-cdr!");
@@ -90,14 +90,14 @@ static LispObject *builtin_set_cdr_bang(LispObject *args, Environment *env)
     LispObject *value = lisp_car(lisp_cdr(args));
 
     if (pair == NIL || LISP_TYPE(pair) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "set-cdr! requires a cons cell as first argument");
+        return lisp_raise_typed(L, sym_type_error, "set-cdr! requires a cons cell as first argument");
     }
 
     LISP_CDR(pair) = value;
     return value;
 }
 
-static LispObject *builtin_cons(LispObject *args, Environment *env)
+static LispObject *builtin_cons(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("cons");
@@ -108,13 +108,13 @@ static LispObject *builtin_cons(LispObject *args, Environment *env)
     return lisp_make_cons(car, cdr);
 }
 
-static LispObject *builtin_list(LispObject *args, Environment *env)
+static LispObject *builtin_list(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     return args;
 }
 
-static LispObject *builtin_length(LispObject *args, Environment *env)
+static LispObject *builtin_length(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("length");
@@ -146,11 +146,11 @@ static LispObject *builtin_length(LispObject *args, Environment *env)
         return lisp_make_integer((long long)LISP_VECTOR_SIZE(obj));
     }
     default:
-        return lisp_raise_typed(sym_type_error, "length requires a list, string, or vector");
+        return lisp_raise_typed(L, sym_type_error, "length requires a list, string, or vector");
     }
 }
 
-static LispObject *builtin_list_ref(LispObject *args, Environment *env)
+static LispObject *builtin_list_ref(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("list-ref");
@@ -168,43 +168,43 @@ static LispObject *builtin_list_ref(LispObject *args, Environment *env)
         /* Reject NaN, infinities and values outside the long long range
            before casting (the cast itself would be undefined behavior) */
         if (!isfinite(index_val) || index_val > 9.2e18 || index_val < -9.2e18)
-            return lisp_raise_typed(sym_type_error, "list-ref index out of bounds");
+            return lisp_raise_typed(L, sym_type_error, "list-ref index out of bounds");
         index = (long long)index_val;
     } else {
-        return lisp_raise_typed(sym_type_error, "list-ref index must be a number");
+        return lisp_raise_typed(L, sym_type_error, "list-ref index must be a number");
     }
 
     if (index < 0) {
-        return lisp_raise_typed(sym_type_error, "list-ref index must be non-negative");
+        return lisp_raise_typed(L, sym_type_error, "list-ref index must be non-negative");
     }
 
     /* Traverse the list, checking type at each step */
     for (long long i = 0; i < index && lst != NIL && lst != NULL; i++) {
         /* Type check before accessing cons fields */
         if (LISP_TYPE(lst) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "list-ref: not a proper list");
+            return lisp_raise_typed(L, sym_type_error, "list-ref: not a proper list");
         }
         lst = LISP_CDR(lst);
     }
 
     if (lst == NIL || lst == NULL) {
-        return lisp_raise_typed(sym_type_error, "list-ref index out of bounds");
+        return lisp_raise_typed(L, sym_type_error, "list-ref index out of bounds");
     }
 
     /* Final type check before accessing car */
     if (LISP_TYPE(lst) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "list-ref: not a proper list");
+        return lisp_raise_typed(L, sym_type_error, "list-ref: not a proper list");
     }
 
     return LISP_CAR(lst);
 }
 
-static LispObject *builtin_reverse(LispObject *args, Environment *env)
+static LispObject *builtin_reverse(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
 
     if (args == NULL || args == NIL) {
-        return lisp_raise_typed(sym_program_error, "reverse: expected 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "reverse: expected 1 argument");
     }
 
     LispObject *lst = lisp_car(args);
@@ -216,7 +216,7 @@ static LispObject *builtin_reverse(LispObject *args, Environment *env)
 
     /* Validate it's a list */
     if (LISP_TYPE(lst) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "reverse: argument must be a list");
+        return lisp_raise_typed(L, sym_type_error, "reverse: argument must be a list");
     }
 
     /* Build reversed list iteratively */
@@ -229,7 +229,7 @@ static LispObject *builtin_reverse(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_append(LispObject *args, Environment *env)
+static LispObject *builtin_append(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
 
@@ -249,7 +249,7 @@ static LispObject *builtin_append(LispObject *args, Environment *env)
 
         /* Each argument must be a list (or NIL) */
         if (list != NIL && LISP_TYPE(list) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "append requires list arguments");
+            return lisp_raise_typed(L, sym_type_error, "append requires list arguments");
         }
 
         /* Copy elements from this list */
@@ -353,7 +353,7 @@ int objects_equal_recursive(LispObject *a, LispObject *b)
 
 static int eq_pointer(LispObject *a, LispObject *b) { return a == b; }
 
-static LispObject *alist_find(LispObject *key, LispObject *alist,
+static LispObject *alist_find(Lisp *L, LispObject *key, LispObject *alist,
                               int (*eq)(LispObject *, LispObject *),
                               const char *name)
 {
@@ -361,7 +361,7 @@ static LispObject *alist_find(LispObject *key, LispObject *alist,
         if (LISP_TYPE(alist) != LISP_CONS) {
             char buf[128];
             snprintf(buf, sizeof(buf), "%s requires an association list", name);
-            return lisp_raise_typed(sym_type_error, buf);
+            return lisp_raise_typed(L, sym_type_error, buf);
         }
         LispObject *pair = lisp_car(alist);
         if (pair != NIL && LISP_TYPE(pair) == LISP_CONS) {
@@ -373,35 +373,35 @@ static LispObject *alist_find(LispObject *key, LispObject *alist,
     return NIL;
 }
 
-static LispObject *builtin_assoc(LispObject *args, Environment *env)
+static LispObject *builtin_assoc(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("assoc");
-    return alist_find(lisp_car(args), lisp_car(lisp_cdr(args)),
+    return alist_find(L, lisp_car(args), lisp_car(lisp_cdr(args)),
                       objects_equal_recursive, "assoc");
 }
 
-static LispObject *builtin_assq(LispObject *args, Environment *env)
+static LispObject *builtin_assq(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("assq");
-    return alist_find(lisp_car(args), lisp_car(lisp_cdr(args)),
+    return alist_find(L, lisp_car(args), lisp_car(lisp_cdr(args)),
                       eq_pointer, "assq");
 }
 
-static LispObject *builtin_assv(LispObject *args, Environment *env)
+static LispObject *builtin_assv(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("assv");
-    return alist_find(lisp_car(args), lisp_car(lisp_cdr(args)),
+    return alist_find(L, lisp_car(args), lisp_car(lisp_cdr(args)),
                       objects_equal_recursive, "assv");
 }
 
-static LispObject *builtin_alist_get(LispObject *args, Environment *env)
+static LispObject *builtin_alist_get(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     if (args == NIL || lisp_cdr(args) == NIL) {
-        return lisp_raise_typed(sym_program_error, "alist-get requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "alist-get requires at least 2 arguments");
     }
 
     LispObject *key = lisp_car(args);
@@ -416,7 +416,7 @@ static LispObject *builtin_alist_get(LispObject *args, Environment *env)
     /* Iterate through association list */
     while (alist != NIL && alist != NULL) {
         if (LISP_TYPE(alist) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "alist-get requires an association list");
+            return lisp_raise_typed(L, sym_type_error, "alist-get requires an association list");
         }
 
         LispObject *pair = lisp_car(alist);
@@ -435,7 +435,7 @@ static LispObject *builtin_alist_get(LispObject *args, Environment *env)
 
 /* List membership */
 
-static LispObject *builtin_member(LispObject *args, Environment *env)
+static LispObject *builtin_member(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("member");
@@ -446,7 +446,7 @@ static LispObject *builtin_member(LispObject *args, Environment *env)
     /* Iterate through list using structural equality */
     while (list != NIL && list != NULL) {
         if (LISP_TYPE(list) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "member requires a proper list");
+            return lisp_raise_typed(L, sym_type_error, "member requires a proper list");
         }
 
         LispObject *elem = lisp_car(list);
@@ -460,7 +460,7 @@ static LispObject *builtin_member(LispObject *args, Environment *env)
     return NIL;
 }
 
-static LispObject *builtin_memq(LispObject *args, Environment *env)
+static LispObject *builtin_memq(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_2("memq");
@@ -471,7 +471,7 @@ static LispObject *builtin_memq(LispObject *args, Environment *env)
     /* Iterate through list using pointer equality */
     while (list != NIL && list != NULL) {
         if (LISP_TYPE(list) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "memq requires a proper list");
+            return lisp_raise_typed(L, sym_type_error, "memq requires a proper list");
         }
 
         LispObject *elem = lisp_car(list);
@@ -488,61 +488,61 @@ static LispObject *builtin_memq(LispObject *args, Environment *env)
 /* Mapping operations */
 
 /* Apply a unary function (builtin or lambda) to a single item */
-static LispObject *apply_unary(LispObject *func, LispObject *item,
+static LispObject *apply_unary(Lisp *L, LispObject *func, LispObject *item,
                                Environment *env, const char *name)
 {
     (void)name;
-    return lisp_call_1(func, item, env);
+    return lisp_call_1(L, func, item, env);
 }
 
-static LispObject *builtin_map(LispObject *args, Environment *env)
+static LispObject *builtin_map(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_2("map");
     LispObject *func = lisp_car(args);
     LispObject *list = lisp_car(lisp_cdr(args));
 
     if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
-        return lisp_raise_typed(sym_type_error, "map requires a function as first argument");
+        return lisp_raise_typed(L, sym_type_error, "map requires a function as first argument");
 
     LispObject *result = NIL;
     LispObject *tail = NULL;
 
     while (list != NIL && list != NULL) {
         if (LISP_TYPE(list) != LISP_CONS)
-            return lisp_raise_typed(sym_type_error, "map requires a list");
+            return lisp_raise_typed(L, sym_type_error, "map requires a list");
 
         /* A raising callback abandons the walk; a returned error object is
          * an ordinary element, not a failure. */
-        LispObject *mapped = apply_unary(func, lisp_car(list), env, "map");
+        LispObject *mapped = apply_unary(L, func, lisp_car(list), env, "map");
         LIST_APPEND(result, tail, mapped);
         list = lisp_cdr(list);
     }
     return result;
 }
 
-static LispObject *builtin_mapcar(LispObject *args, Environment *env)
+static LispObject *builtin_mapcar(Lisp *L, LispObject *args, Environment *env)
 {
-    return builtin_map(args, env);
+    return builtin_map(L, args, env);
 }
 
-static LispObject *builtin_filter(LispObject *args, Environment *env)
+static LispObject *builtin_filter(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_2("filter");
     LispObject *func = lisp_car(args);
     LispObject *list = lisp_car(lisp_cdr(args));
 
     if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
-        return lisp_raise_typed(sym_type_error, "filter requires a function as first argument");
+        return lisp_raise_typed(L, sym_type_error, "filter requires a function as first argument");
 
     LispObject *result = NIL;
     LispObject *tail = NULL;
 
     while (list != NIL && list != NULL) {
         if (LISP_TYPE(list) != LISP_CONS)
-            return lisp_raise_typed(sym_type_error, "filter requires a list");
+            return lisp_raise_typed(L, sym_type_error, "filter requires a list");
 
         LispObject *item = lisp_car(list);
-        LispObject *pred = apply_unary(func, item, env, "filter");
+        LispObject *pred = apply_unary(L, func, item, env, "filter");
 
         if (pred != NIL &&
             !(LISP_TYPE(pred) == LISP_BOOLEAN && LISP_BOOL_VAL(pred) == 0))
@@ -553,7 +553,7 @@ static LispObject *builtin_filter(LispObject *args, Environment *env)
     return result;
 }
 
-static LispObject *builtin_apply(LispObject *args, Environment *env)
+static LispObject *builtin_apply(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_2("apply");
 
@@ -561,17 +561,17 @@ static LispObject *builtin_apply(LispObject *args, Environment *env)
     LispObject *func_args = lisp_car(lisp_cdr(args));
 
     if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA) {
-        return lisp_raise_typed(sym_type_error, "apply requires a function as first argument");
+        return lisp_raise_typed(L, sym_type_error, "apply requires a function as first argument");
     }
 
     if (func_args != NIL && LISP_TYPE(func_args) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "apply requires a list as second argument");
+        return lisp_raise_typed(L, sym_type_error, "apply requires a list as second argument");
     }
 
-    return lisp_apply(func, func_args, env);
+    return lisp_apply(L, func, func_args, env);
 }
 
-void register_lists_builtins(Environment *env)
+void register_lists_builtins(Lisp *L, Environment *env)
 {
     REGISTER("car", builtin_car);
     REGISTER("cdr", builtin_cdr);

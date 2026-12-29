@@ -1,6 +1,7 @@
 /* Cross-platform file utilities with UTF-8 support */
 
 #include "../include/file_utils.h"
+#include "../include/lisp.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,27 +473,6 @@ const char *file_resolve(const char *filename, char *resolved, size_t resolved_s
     return filename;
 }
 
-/* ---- Main script directory (set by the CLI on startup) ---- */
-static char g_main_script_dir[4096] = "";
-
-void file_set_main_script_dir(const char *dir)
-{
-    if (!dir || !dir[0]) {
-        g_main_script_dir[0] = '\0';
-        return;
-    }
-    size_t len = strlen(dir);
-    if (len >= sizeof(g_main_script_dir))
-        len = sizeof(g_main_script_dir) - 1;
-    memcpy(g_main_script_dir, dir, len);
-    g_main_script_dir[len] = '\0';
-}
-
-const char *file_get_main_script_dir(void)
-{
-    return g_main_script_dir;
-}
-
 const char *file_absolute_path(const char *path, char *buf, size_t size)
 {
     if (!path || !buf || size == 0)
@@ -663,7 +643,8 @@ const char *file_resolve_library_in_dirs(const char *name,
     return NULL;
 }
 
-const char *file_resolve_library(const char *name, char *resolved, size_t resolved_size)
+const char *file_resolve_library(struct Lisp *L, const char *name,
+                                 char *resolved, size_t resolved_size)
 {
     if (!name || !name[0] || !resolved || resolved_size == 0)
         return NULL;
@@ -672,9 +653,10 @@ const char *file_resolve_library(const char *name, char *resolved, size_t resolv
 
     char path_buf[4096];
 
-    /* 0. Try the main script's directory (set by the CLI on startup). */
-    if (g_main_script_dir[0]) {
-        if (try_library_in_dir(g_main_script_dir, name, resolved, resolved_size))
+    /* 0. Try the main script's directory (set by the host on startup). */
+    const char *main_dir = L ? lisp_get_main_script_dir(L) : "";
+    if (main_dir[0]) {
+        if (try_library_in_dir(main_dir, name, resolved, resolved_size))
             return resolved;
     }
 

@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static Lisp *g_L;
+
 static int tests_run = 0;
 static int tests_passed = 0;
 
@@ -49,7 +51,7 @@ static void send_string(TuiTextInput *input, const char *s)
 static int is_form_complete(const char *text)
 {
     const char *ptr = text;
-    LispObject *expr = lisp_read(&ptr);
+    LispObject *expr = lisp_read(g_L, &ptr);
     if (expr == NULL)
         return 1;
     if (LISP_TYPE(expr) == LISP_ERROR &&
@@ -954,7 +956,7 @@ static void test_completions_ready_single_match_refresh_keeps_popup(void)
 
 int main(void)
 {
-    lisp_init();
+    g_L = lisp_new();
 
     printf("repl_app tests:\n");
 
@@ -986,7 +988,7 @@ int main(void)
     RUN_TEST(test_completions_ready_zero_matches_hides_popup);
     RUN_TEST(test_completions_ready_single_match_refresh_keeps_popup);
 
-    lisp_cleanup();
+    lisp_free(g_L);
 
     printf("\n%d/%d tests passed.\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;
