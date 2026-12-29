@@ -150,6 +150,10 @@ static inline long long lisp_int_val_inline(LispObject *v)
 #define LISP_VECTOR_SIZE(v)     ((v)->value.vector->size)
 #define LISP_VECTOR_CAPACITY(v) ((v)->value.vector->capacity)
 
+/* ---- Bytevector ---- */
+#define LISP_BYTEVECTOR_DATA(v) ((v)->value.bytevector.data)
+#define LISP_BYTEVECTOR_LEN(v)  ((v)->value.bytevector.len)
+
 /* ---- Hash table (boxed out — pointer indirection) ---- */
 #define LISP_HT_BUCKETS(v)      ((v)->value.hash_table->buckets)
 #define LISP_HT_BUCKET_COUNT(v) ((v)->value.hash_table->bucket_count)

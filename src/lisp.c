@@ -489,6 +489,19 @@ LispObject *lisp_make_vector(size_t capacity)
     return obj;
 }
 
+LispObject *lisp_make_bytevector(size_t length)
+{
+    LispObject *obj = GC_malloc(sizeof(LispObject));
+    obj->type = LISP_BYTEVECTOR;
+    obj->value.bytevector.len = length;
+    obj->value.bytevector.data = NULL;
+    if (length > 0) {
+        obj->value.bytevector.data = GC_malloc_atomic(length);
+        memset(obj->value.bytevector.data, 0, length);
+    }
+    return obj;
+}
+
 LispObject *lisp_make_hash_table(void)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));
@@ -533,6 +546,14 @@ static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map
     }
     case LISP_KEYWORD:
         return lisp_make_keyword(dst, LISP_SYM_VAL(value)->name);
+    case LISP_BYTEVECTOR:
+    {
+        size_t len = LISP_BYTEVECTOR_LEN(value);
+        LispObject *copy = lisp_make_bytevector(len);
+        if (len > 0)
+            memcpy(LISP_BYTEVECTOR_DATA(copy), LISP_BYTEVECTOR_DATA(value), len);
+        return copy;
+    }
     case LISP_CONS:
     {
         struct HashEntry *entry = hash_table_get_entry(map, value);

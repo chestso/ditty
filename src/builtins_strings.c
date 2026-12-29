@@ -863,6 +863,9 @@ static LispObject *builtin_base64_encode(Lisp *L, LispObject *args, Environment 
 
         data = bytes;
         length = count;
+    } else if (type == LISP_BYTEVECTOR) {
+        data = LISP_BYTEVECTOR_DATA(input);
+        length = LISP_BYTEVECTOR_LEN(input);
     } else if (type == LISP_CONS || input == NIL) {
         size_t count = 0;
         LispObject *rest = input;
@@ -888,7 +891,8 @@ static LispObject *builtin_base64_encode(Lisp *L, LispObject *args, Environment 
         data = bytes;
         length = count;
     } else {
-        return lisp_raise_typed(L, sym_type_error, "base64-encode requires a string, list, or vector");
+        return lisp_raise_typed(L, sym_type_error,
+                                "base64-encode requires a string, list, vector, or bytevector");
     }
 
     size_t out_length = 4 * ((length + 2) / 3);
@@ -912,6 +916,98 @@ static LispObject *builtin_base64_encode(Lisp *L, LispObject *args, Environment 
 
     LispObject *result = lisp_make_string(out);
     free(out);
+    return result;
+}
+
+static int base64_value(unsigned char c)
+{
+    if (c >= 'A' && c <= 'Z')
+        return c - 'A';
+    if (c >= 'a' && c <= 'z')
+        return c - 'a' + 26;
+    if (c >= '0' && c <= '9')
+        return c - '0' + 52;
+    if (c == '+')
+        return 62;
+    if (c == '/')
+        return 63;
+    return -1;
+}
+
+/* base64-decode: decode a standard base64 string to a byte vector. */
+static LispObject *builtin_base64_decode(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("base64-decode");
+
+    LispObject *input = lisp_car(args);
+    if (LISP_TYPE(input) != LISP_STRING)
+        return lisp_raise_typed(L, sym_type_error, "base64-decode requires a string");
+
+    const char *src = LISP_STR_VAL(input);
+    size_t src_len = strlen(src);
+    char *clean = GC_malloc_atomic(src_len + 1);
+    size_t clean_len = 0;
+    for (size_t i = 0; i < src_len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (isspace(c))
+            continue;
+        clean[clean_len++] = (char)c;
+    }
+
+    if (clean_len == 0)
+        return lisp_make_bytevector(0);
+    if (clean_len % 4 != 0)
+        return lisp_raise_typed(L, sym_type_error, "base64-decode: invalid base64 length");
+
+    size_t groups = clean_len / 4;
+    LispObject *result = lisp_make_bytevector(groups * 3);
+    size_t out_len = 0;
+
+    for (size_t g = 0; g < groups; g++) {
+        const char *quad = clean + g * 4;
+        int last = (g + 1 == groups);
+        int pad = 0;
+
+        if (quad[0] == '=' || quad[1] == '=')
+            return lisp_raise_typed(L, sym_type_error, "base64-decode: misplaced padding");
+        int a = base64_value((unsigned char)quad[0]);
+        int b = base64_value((unsigned char)quad[1]);
+        if (a < 0 || b < 0)
+            return lisp_raise_typed(L, sym_type_error, "base64-decode: invalid character");
+
+        int c, d;
+        if (quad[2] == '=') {
+            if (!last || quad[3] != '=')
+                return lisp_raise_typed(L, sym_type_error, "base64-decode: misplaced padding");
+            c = 0;
+            d = 0;
+            pad = 2;
+        } else {
+            c = base64_value((unsigned char)quad[2]);
+            if (c < 0)
+                return lisp_raise_typed(L, sym_type_error, "base64-decode: invalid character");
+            if (quad[3] == '=') {
+                if (!last)
+                    return lisp_raise_typed(L, sym_type_error, "base64-decode: misplaced padding");
+                d = 0;
+                pad = 1;
+            } else {
+                d = base64_value((unsigned char)quad[3]);
+                if (d < 0)
+                    return lisp_raise_typed(L, sym_type_error, "base64-decode: invalid character");
+            }
+        }
+
+        unsigned char *out = LISP_BYTEVECTOR_DATA(result);
+        out[out_len++] = (unsigned char)((a << 2) | (b >> 4));
+        if (pad < 2)
+            out[out_len++] = (unsigned char)(((b & 0x0F) << 4) | (c >> 2));
+        if (pad < 1)
+            out[out_len++] = (unsigned char)(((c & 0x03) << 6) | d);
+    }
+
+    LISP_BYTEVECTOR_LEN(result) = out_len;
     return result;
 }
 
@@ -940,4 +1036,5 @@ void register_strings_builtins(Lisp *L, Environment *env)
     REGISTER("make-string", builtin_make_string);
     REGISTER("utf8-display-width", builtin_utf8_display_width);
     REGISTER("base64-encode", builtin_base64_encode);
+    REGISTER("base64-decode", builtin_base64_decode);
 }
