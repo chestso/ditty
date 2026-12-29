@@ -940,6 +940,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "ERROR: Failed to initialize Lisp interpreter\n");
         return 1;
     }
+    /* The CLI grants everything: network modules are available to scripts. */
+    lisp_register_dns(g_L);
+
     Environment *env = lisp_env(g_L);
 #ifdef HAVE_NACRE
     g_env = env;

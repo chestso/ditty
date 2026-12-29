@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_http $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_modules test_addr_cache test_http $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -80,6 +80,28 @@ test_interpreters_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
+
+test_modules_SOURCES = test_modules.c
+test_modules_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS)
+test_modules_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
+
+# DNS address cache: the clock is the fake (this binary links fake_clock.c
+# INSTEAD of src/ditty_clock.c), so expiry is moved through, not waited out.
+test_addr_cache_SOURCES = test_addr_cache.c fake_clock.c ../src/addr_cache.c
+test_addr_cache_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS)
 
 test_http_SOURCES = test_http.c
 test_http_CPPFLAGS = \
@@ -232,6 +254,7 @@ $(test_file_utils_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf8_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_interpreters_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_modules_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
 if HAVE_NACRE
@@ -254,6 +277,7 @@ TESTS = \
     basic/bytevectors.lisp \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
+    basic/dns.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \
@@ -331,6 +355,8 @@ TESTS = \
     test_utf16 \
     test_utf8 \
     test_interpreters \
+    test_modules \
+    test_addr_cache \
     test_http \
     $(HTTP_UNIT_TESTS) \
     test_http_regress \
@@ -363,6 +389,10 @@ EXTRA_DIST = \
     test_utf16.c \
     test_utf8.c \
     test_interpreters.c \
+    test_modules.c \
+    test_addr_cache.c \
+    fake_clock.c \
+    fake_clock.h \
     test_http.c \
     test_http_url.c \
     test_http_idna.c \
@@ -379,6 +409,7 @@ EXTRA_DIST = \
     basic/bytevectors.lisp \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
+    basic/dns.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \

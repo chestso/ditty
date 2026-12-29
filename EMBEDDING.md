@@ -102,6 +102,9 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_try(L, thunk, data, &out)`                  | Protected: run an arbitrary C thunk with a frame installed               |
 | `lisp_load_file(L, filename, env)`                | Raising: load and evaluate a file                                        |
 | `lisp_copy(dst, value)`                           | Copy plain data into `dst`; `NULL` for functions, macros and handles     |
+| `lisp_define_module(L, name, exports)`            | Grant a host module; binds each export as `name:export`                 |
+| `lisp_register_dns(L)`                            | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)        |
+| `lisp_dns(L)`                                     | The interpreter's `DittyDns` cache (created on first use)               |
 
 ### Parsing and evaluation
 
@@ -246,6 +249,41 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 | `env_lookup_in_package(env, sym, package)` | Look up variable in specific package |
 | `env_set(env, sym, value)`                 | Update existing variable             |
 | `env_current_package(env)`                 | Get current package symbol           |
+
+## Host modules and grants
+
+Core itself reaches no files, environment variables, terminal or network. The
+host grants a module with `lisp_define_module()`; each export is bound under
+its qualified name (`module:name`) and is visible only in that interpreter.
+
+```c
+static LispObject *builtin_mud_send(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)args;
+    (void)env;
+    return lisp_make_string("sent");
+}
+
+static const LispExport mud_exports[] = {
+    { "send", builtin_mud_send, "Send a line to the server." },
+    { NULL, NULL, NULL },
+};
+
+lisp_define_module(L, "mud", mud_exports); /* scripts call (mud:send ...) */
+```
+
+`lisp_register_dns(L)` grants the `dns` module: `dns:resolve`, `dns:flush`
+and `dns:public?`. Name resolution lives in `<ditty/dns.h>`
+(`ditty_dns_new`, `ditty_dns_free`, `ditty_dns_flush`,
+`ditty_dns_resolve`). `ditty_dns_resolve` is a `DittyResolveFn` that caches
+answers per instance (8 entries × 16 addresses, 60 s, no negative caching),
+applies IDN encoding and then calls blocking `getaddrinfo`. Each interpreter
+owns one cache, returned by `lisp_dns(L)`; pass it as
+`HttpClientConfig.resolve_ud` with `ditty_dns_resolve` as the callback so HTTP
+shares the same cache.
+
+`ditty_addr_format()` renders a resolved `DittyAddr` as numeric text and
+`ditty_addr_parse()` parses a numeric IPv4/IPv6 literal (`<ditty/net.h>`).
 
 ## HTTP(S) client (async, callback-driven)
 

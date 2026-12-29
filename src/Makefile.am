@@ -19,6 +19,8 @@ EXTRA_DIST = \
     http_idna.h \
     http_url.h \
     http_addr_policy.h \
+    dns_internal.h \
+    addr_cache.h \
     ditty_clock.h
 
 .PHONY: ditty_version_force
@@ -44,6 +46,7 @@ DOC_FILES = \
     $(top_srcdir)/docstrings/bytevectors.md \
     $(top_srcdir)/docstrings/characters.md \
     $(top_srcdir)/docstrings/comparison.md \
+    $(top_srcdir)/docstrings/dns.md \
     $(top_srcdir)/docstrings/errors.md \
     $(top_srcdir)/docstrings/file-io.md \
     $(top_srcdir)/docstrings/filesystem.md \
@@ -95,6 +98,7 @@ libditty_a_SOURCES = \
     builtins_filesystem.c \
     builtins_time_profiling.c \
     builtins_terminal.c \
+    builtins_dns.c \
     utf8.c \
     regex.c \
     hash_table.c \
@@ -127,6 +131,8 @@ libditty_a_SOURCES = \
     http_idna.c \
     http_url.c \
     http_addr_policy.c \
+    addr_cache.c \
+    dns.c \
     tls.c
 
 libditty_a_CPPFLAGS = \
