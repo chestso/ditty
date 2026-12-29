@@ -39,7 +39,7 @@
  * tighter budgets anyway — the fetch caps count DECODED bytes (the wrapper
  * below http_read_body hands those over), so this is the last line, not the
  * first. */
-#define HTTP_GZIP_MAX_OUT (64u * 1024u * 1024u)
+#define HTTP_GZIP_MAX_OUT SIZE_MAX
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -975,6 +975,7 @@ static void reset_response_state(HttpConnection *conn)
     http_inflate_free(conn->gz);
     conn->gz = NULL;
     conn->gz_end_checked = 0;
+    conn->gz_stage_len = conn->gz_stage_off = 0;
     conn->reuse_ok = 0;
     conn->ka_hint_s = 0;
     conn->err = HTTP_OK;
