@@ -105,6 +105,8 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_define_module(L, name, exports)`            | Grant a host module; binds each export as `name:export`                 |
 | `lisp_register_dns(L)`                            | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)        |
 | `lisp_dns(L)`                                     | The interpreter's `DittyDns` cache (created on first use)               |
+| `lisp_register_net(L)`                            | Grant the `net` module (TCP/TLS connections)                            |
+| `lisp_tls_config(L, err, cap)`                    | The interpreter's default TLS trust config (created on first use)       |
 
 ### Parsing and evaluation
 
@@ -155,6 +157,8 @@ A builtin function has type
 | `lisp_make_output_string_port()`                | Create output string port                    |
 | `lisp_make_regex(code)`                         | Wrap compiled PCRE2 pattern (GC finalizer)   |
 | `lisp_make_file_stream(L, file)`                | Wrap `FILE*` as a tracked file stream        |
+| `lisp_make_handle(L, type, ptr, close_fn)`      | Create a generic handle (finalizer + `lisp_free`) |
+| `lisp_handle_close(handle)`                     | Close a handle (idempotent); 1 if it was open |
 
 ### Error handling
 
@@ -220,6 +224,8 @@ Defined in `<ditty/lisp_value.h>`. Required for correctness — see [Object repr
 | `LISP_CAR(v)`, `LISP_CDR(v)`       | Cons fields (lvalues — assignable)                     |
 | `LISP_LAMBDA_NAME(v)`, etc.        | Lambda fields (follows the boxed-out `LambdaInfo *`)   |
 | `LISP_ERROR_MESSAGE(v)`, etc.      | Error fields (follows the boxed-out `ErrorInfo *`)     |
+| `LISP_HANDLE_TYPE(v)`, `LISP_HANDLE_PTR(v)` | Generic handle fields (follows `HandleInfo *`) |
+| `LISP_HANDLE_CLOSED(v)`            | `1` after the handle's resource has been closed       |
 | `LISP_VECTOR_ITEMS(v)`, etc.       | Vector fields                                          |
 | `LISP_BYTEVECTOR_DATA(v)`          | `unsigned char *` bytevector payload                  |
 | `LISP_BYTEVECTOR_LEN(v)`           | `size_t` bytevector length                             |
@@ -284,6 +290,18 @@ shares the same cache.
 
 `ditty_addr_format()` renders a resolved `DittyAddr` as numeric text and
 `ditty_addr_parse()` parses a numeric IPv4/IPv6 literal (`<ditty/net.h>`).
+`<ditty/net.h>` also provides non-blocking `ditty_net_send()` /
+`ditty_net_recv()` shared by HTTP and the `net` module.
+
+`lisp_register_net(L)` grants the `net` module: `net:connect`, `net:write`,
+`net:read`, `net:read-line`, `net:start-tls`, `net:close`, `net:connection?`
+and `net:tls-backend`. Connections are generic `LISP_HANDLE` objects created
+with `lisp_make_handle(L, type, ptr, close_fn)`: the close function runs from
+`lisp_handle_close()`, `lisp_free()` or the GC finalizer, and must not allocate
+GC memory or call Lisp. Use after close signals. Each interpreter owns its
+default TLS trust config (`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp
+takes PEM text and uses `ditty_tls_config_new_pem()`, so the module never
+reads files.
 
 ## HTTP(S) client (async, callback-driven)
 
@@ -362,9 +380,13 @@ handle; connections are plain `calloc` structs owned by the pool.
 macOS and Windows (system trust anchors from the usual PEM bundles on
 Unix and the Windows ROOT certificate store). Pass a `DittyTlsConfig *`
 in `HttpClientConfig.tls` — create one with
-`ditty_tls_config_new(ca_file, err, errcap)` to add a private CA — or set
-`DITTY_TLS_CA_FILE`. Configure with `--with-tls=none` to build plain HTTP
-only; `ditty_tls_backend()` reports `"mbedtls"` or `NULL`. The TLS client
+`ditty_tls_config_new(ca_file, err, errcap)` to add a private CA, or
+`ditty_tls_config_new_pem(pem_text, err, errcap)` for in-memory PEM — or set
+`DITTY_TLS_CA_FILE`. With no config, each `HttpClient` lazily creates its own
+system-trust default (there is no process-global config; Lisp interpreters
+own theirs through `lisp_tls_config`). `ditty_tls_new()` requires a config.
+Configure with `--with-tls=none` to build plain HTTP only;
+`ditty_tls_backend()` reports `"mbedtls"` or `NULL`. The TLS client
 is also usable on its own through `<ditty/tls.h>`; a standalone
 handshake loop over a connected socket looks like:
 
@@ -420,7 +442,7 @@ Boehm GC scans memory looking for bit patterns that match real allocated heap po
 
 ### Boxed-out info structs
 
-Lambda, macro, error, string-port, vector, and hash-table objects don't fit comfortably in 24 bytes. They live as separately-allocated `*Info` structs (`LambdaInfo`, `MacroInfo`, `ErrorInfo`, `StringPortInfo`, `VectorInfo`, `HashTableInfo`) with the wrapping `LispObject` holding only an 8-byte pointer to them. The `LISP_LAMBDA_NAME(v)`, `LISP_ERROR_MESSAGE(v)`, etc. macros follow that indirection for you.
+Lambda, macro, error, string-port, handle, vector, and hash-table objects don't fit comfortably in 24 bytes. They live as separately-allocated `*Info` structs (`LambdaInfo`, `MacroInfo`, `ErrorInfo`, `StringPortInfo`, `HandleInfo`, `VectorInfo`, `HashTableInfo`) with the wrapping `LispObject` holding only an 8-byte pointer to them. The `LISP_LAMBDA_NAME(v)`, `LISP_ERROR_MESSAGE(v)`, `LISP_HANDLE_PTR(v)`, etc. macros follow that indirection for you.
 
 ### What this means for embedders
 

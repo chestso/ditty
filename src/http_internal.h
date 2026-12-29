@@ -94,7 +94,8 @@ typedef struct HttpPool
     int handshake_timeout_ms; /* 0 = no deadline */
     int keepalive;
     int keepalive_idle_ms;
-    DittyTlsConfig *tls_config;
+    DittyTlsConfig *tls_config;  /* caller-owned; default_tls when NULL */
+    DittyTlsConfig *default_tls; /* per-client system-trust config (lazy) */
     DittyResolveFn resolve;
     void *resolve_ud;
 } HttpPool;

@@ -419,9 +419,13 @@ static LispObject *builtin_package_save(Lisp *L, LispObject *args, Environment *
         LispObject *val = lisp_cdr(pair);
 
         /* Skip non-serializable types */
-        if (val != NULL && (LISP_TYPE(val) == LISP_FILE_STREAM || LISP_TYPE(val) == LISP_STRING_PORT)) {
-            fprintf(f, ";; Skipped %s (non-serializable %s)\n", name,
-                    LISP_TYPE(val) == LISP_FILE_STREAM ? "file-stream" : "string-port");
+        if (val != NULL && (LISP_TYPE(val) == LISP_FILE_STREAM ||
+                            LISP_TYPE(val) == LISP_STRING_PORT ||
+                            LISP_TYPE(val) == LISP_HANDLE)) {
+            const char *kind = LISP_TYPE(val) == LISP_FILE_STREAM ? "file-stream"
+                               : LISP_TYPE(val) == LISP_HANDLE    ? "handle"
+                                                                  : "string-port";
+            fprintf(f, ";; Skipped %s (non-serializable %s)\n", name, kind);
             cur = lisp_cdr(cur);
             continue;
         }

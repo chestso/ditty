@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_modules test_addr_cache test_http $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_modules test_addr_cache test_net test_http $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -102,6 +102,23 @@ test_addr_cache_CPPFLAGS = \
     -I$(top_srcdir)/src \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
+
+test_net_SOURCES = test_net.c
+test_net_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    -I$(top_builddir) \
+    -DHAVE_CONFIG_H \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)
+test_net_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_http_SOURCES = test_http.c
 test_http_CPPFLAGS = \
@@ -255,6 +272,7 @@ $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf8_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_interpreters_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_modules_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_net_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
 if HAVE_NACRE
@@ -278,6 +296,7 @@ TESTS = \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/dns.lisp \
+    basic/net.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \
@@ -357,6 +376,7 @@ TESTS = \
     test_interpreters \
     test_modules \
     test_addr_cache \
+    test_net \
     test_http \
     $(HTTP_UNIT_TESTS) \
     test_http_regress \
@@ -391,6 +411,7 @@ EXTRA_DIST = \
     test_interpreters.c \
     test_modules.c \
     test_addr_cache.c \
+    test_net.c \
     fake_clock.c \
     fake_clock.h \
     test_http.c \
@@ -410,6 +431,7 @@ EXTRA_DIST = \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/dns.lisp \
+    basic/net.lisp \
     basic/error-types.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \

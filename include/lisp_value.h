@@ -145,6 +145,12 @@ static inline long long lisp_int_val_inline(LispObject *v)
 #define LISP_FILE_FP(v)  ((v)->value.file.fp)
 #define LISP_FILE_EOL(v) ((v)->value.file.eol)
 
+/* ---- Generic handle (boxed out — pointer indirection) ---- */
+#define LISP_HANDLE_TYPE(v)     ((v)->value.handle->type)
+#define LISP_HANDLE_PTR(v)      ((v)->value.handle->ptr)
+#define LISP_HANDLE_CLOSE_FN(v) ((v)->value.handle->close_fn)
+#define LISP_HANDLE_CLOSED(v)   ((v)->value.handle->ptr == NULL)
+
 /* ---- Vector (boxed out — pointer indirection) ---- */
 #define LISP_VECTOR_ITEMS(v)    ((v)->value.vector->items)
 #define LISP_VECTOR_SIZE(v)     ((v)->value.vector->size)

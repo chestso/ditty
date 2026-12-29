@@ -113,15 +113,26 @@ static void conn_fail(HttpConnection *conn, HttpStatus status, const char *fmt,
  * the connection, per the always-set contract. */
 static HttpStatus conn_handshake_step(HttpConnection *conn)
 {
-    char err[160];
+    char err[160] = "";
     const char *why = NULL;
     if (http_handshake_left(conn->hs_t0, conn->handshake_timeout_ms) < 0) {
         why = http_handshake_timeout_reason(conn->handshake_timeout_ms);
     } else if (!conn->tls) {
-        conn->tls = ditty_tls_new(conn->tls_config, conn->fd, conn->tls_host,
-                                  err, sizeof(err));
-        if (!conn->tls)
-            why = err;
+        DittyTlsConfig *cfg = conn->tls_config;
+        if (!cfg && conn->pool) {
+            if (!conn->pool->default_tls)
+                conn->pool->default_tls =
+                    ditty_tls_config_new(NULL, err, sizeof(err));
+            cfg = conn->pool->default_tls;
+        }
+        if (!cfg) {
+            why = err[0] ? err : "missing TLS config";
+        } else {
+            conn->tls = ditty_tls_new(cfg, conn->fd, conn->tls_host, err,
+                                      sizeof(err));
+            if (!conn->tls)
+                why = err[0] ? err : "TLS setup failed";
+        }
     }
     if (!why) {
         DittyTlsStatus st = ditty_tls_handshake(conn->tls);
@@ -374,6 +385,7 @@ void http_connection_recycle(HttpPool *pool, HttpConnection *conn)
     HttpBuf hdrs = conn->hdrs;
     HttpBuf trailer = conn->trailer;
     memset(conn, 0, sizeof(*conn));
+    conn->pool = pool;
     conn->fd = -1;
     conn->req = req;
     http_buf_reset(&conn->req);
@@ -404,6 +416,7 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
         if (!conn)
             return NULL;
     }
+    conn->pool = pool;
     conn->fd = -1;
     conn->port = port;
     conn->connect_policy = policy;
@@ -499,6 +512,7 @@ HttpConnection *http_pool_acquire(HttpPool *pool, const char *host, int port,
              * is repaired by the redial on the first failed exchange. */
             pool->slots[i].conn = NULL;
             pool->slots[i].idle_at = 0;
+            c->pool = pool;
             c->redial_ok = 1;
             return c;
         }
@@ -581,6 +595,10 @@ void http_pool_destroy(HttpPool *pool)
         c = next;
     }
     pool->free_conns = NULL;
+    if (pool->default_tls) {
+        ditty_tls_config_free(pool->default_tls);
+        pool->default_tls = NULL;
+    }
 }
 
 HttpStatus http_request_queue(HttpConnection *conn, const char *method,

@@ -244,6 +244,14 @@ static void print_object(LispObject *obj, char **buffer, size_t *size, size_t *p
         append_str(buffer, size, pos, "#<file-stream>");
         break;
 
+    case LISP_HANDLE:
+        append_str(buffer, size, pos, "#<handle ");
+        append_str(buffer, size, pos, LISP_HANDLE_TYPE(obj) ? LISP_HANDLE_TYPE(obj) : "?");
+        if (LISP_HANDLE_CLOSED(obj))
+            append_str(buffer, size, pos, " (closed)");
+        append_str(buffer, size, pos, ">");
+        break;
+
     case LISP_TAIL_CALL:
         append_str(buffer, size, pos, "#<tail-call>");
         break;
@@ -453,6 +461,11 @@ static void princ_object(LispObject *obj)
 
     case LISP_FILE_STREAM:
         printf("#<file-stream>");
+        break;
+
+    case LISP_HANDLE:
+        printf("#<handle %s%s>", LISP_HANDLE_TYPE(obj) ? LISP_HANDLE_TYPE(obj) : "?",
+               LISP_HANDLE_CLOSED(obj) ? " (closed)" : "");
         break;
 
     case LISP_TAIL_CALL:
