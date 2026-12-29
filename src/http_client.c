@@ -18,23 +18,15 @@
 #include "http_internal.h"
 #include "http_url.h"
 #include "ditty_clock.h"
-#include "ditty_version.h"
 
 #include <gc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef DITTY_VERSION
-#define DITTY_VERSION "unknown"
-#endif
-#define HTTP_USER_AGENT "ditty/" DITTY_VERSION
-
 /* Body reads per step(): 16 x 4 KiB, so one fast peer cannot starve the
  * caller's loop. */
 #define HTTP_STEP_MAX_READS 16
-
-#define HTTP_REQUEST_HEADERS_MAX 7u
 
 /* ---------------------------------------------------------------- */
 /* Client                                                            */
@@ -69,8 +61,7 @@ struct HttpRequest
     HttpBuf cur_url;
     HttpBuf url_tmp;
     HttpBuf hdr_store;
-    HttpRequestHeader req_hdrs[HTTP_REQUEST_HEADERS_MAX];
-    size_t n_req_hdrs;
+    int strip_secret;
     char host[256];
     int port;
     HttpTransportMode mode;
@@ -183,11 +174,6 @@ void http_client_close_idle(HttpClient *client)
 /* Request lifecycle                                                 */
 /* ---------------------------------------------------------------- */
 
-static const HttpRequestHeader *request_headers(const HttpRequest *req)
-{
-    return req->req_hdrs;
-}
-
 static HttpRequest *request_alloc(HttpClient *client)
 {
     HttpRequest *req;
@@ -243,60 +229,47 @@ static void request_reset(HttpRequest *req)
     req->content_length = -1;
 }
 
-/* Owned copies of the request headers into the reusable arena: the
- * caller may drop its header array the moment start() returns, and a
- * redirect needs the set again later. */
-static int copy_request_headers(HttpRequest *req,
-                                const HttpRequestHeader *src, size_t n)
+static int is_token(const char *s)
 {
-    req->n_req_hdrs = 0;
-    if (!src || n == 0)
+    if (!s || !*s)
         return 0;
-    if (n > HTTP_REQUEST_HEADERS_MAX)
-        n = HTTP_REQUEST_HEADERS_MAX;
-    size_t total = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char *nm = src[i].name ? src[i].name : "";
-        const char *v = src[i].value ? src[i].value : "";
-        size_t ln = strlen(nm), lv = strlen(v);
-        if (ln > SIZE_MAX - total - 2 || lv > SIZE_MAX - total - ln - 2)
-            return -1;
-        total += ln + 1 + lv + 1;
-    }
-    http_buf_reset(&req->hdr_store);
-    if (http_buf_grow(&req->hdr_store, total) != 0)
-        return -1;
-    for (size_t i = 0; i < n; i++) {
-        const char *nm = src[i].name ? src[i].name : "";
-        const char *v = src[i].value ? src[i].value : "";
-        size_t ln = strlen(nm), lv = strlen(v);
-        char *name_dst = req->hdr_store.p + req->hdr_store.len;
-        http_buf_add(&req->hdr_store, nm, ln + 1);
-        char *val_dst = req->hdr_store.p + req->hdr_store.len;
-        http_buf_add(&req->hdr_store, v, lv + 1);
-        if (!http_buf_ok(&req->hdr_store))
-            return -1;
-        req->req_hdrs[req->n_req_hdrs].name = name_dst;
-        req->req_hdrs[req->n_req_hdrs].value = val_dst;
-        req->req_hdrs[req->n_req_hdrs].secret = src[i].secret;
-        req->n_req_hdrs++;
-    }
-    return 0;
-}
-
-static int hdr_name_eq(const char *a, const char *b)
-{
-    for (; *a && *b; a++, b++) {
-        char ca = *a;
-        char cb = *b;
-        if (ca >= 'A' && ca <= 'Z')
-            ca = (char)(ca - 'A' + 'a');
-        if (cb >= 'A' && cb <= 'Z')
-            cb = (char)(cb - 'A' + 'a');
-        if (ca != cb)
+    for (; *s; s++) {
+        char c = *s;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || strchr("!#$%&'*+-.^_`|~", c)))
             return 0;
     }
-    return *a == *b;
+    return 1;
+}
+
+/* 0 = ok, -1 = refused (err_detail set), -2 = out of memory */
+static int store_request_headers(HttpRequest *req, const HttpRequestHeader *h,
+                                 size_t n)
+{
+    static const char *const owned[] = { "content-length", "transfer-encoding",
+                                         "connection" };
+    static const char *const secrets[] = { "authorization", "cookie",
+                                           "proxy-authorization", "host" };
+    for (size_t i = 0; h && i < n; i++) {
+        const char *name = h[i].name, *value = h[i].value;
+        if (!name || !value)
+            continue;
+        int bad = !is_token(name) || strpbrk(value, "\r\n") != NULL;
+        for (size_t k = 0; !bad && k < sizeof(owned) / sizeof(*owned); k++)
+            bad = http_name_eq(name, owned[k]);
+        if (bad) {
+            snprintf(req->err_detail, sizeof(req->err_detail),
+                     "invalid or reserved request header");
+            return -1;
+        }
+        int secret = h[i].secret;
+        for (size_t k = 0; k < sizeof(secrets) / sizeof(*secrets); k++)
+            secret |= http_name_eq(name, secrets[k]);
+        http_buf_putc(&req->hdr_store, secret ? 's' : '-');
+        http_buf_add(&req->hdr_store, name, strlen(name) + 1);
+        http_buf_add(&req->hdr_store, value, strlen(value) + 1);
+    }
+    return http_buf_ok(&req->hdr_store) ? 0 : -2;
 }
 
 static void snapshot_response(HttpRequest *req, const HttpConnection *conn)
@@ -379,7 +352,7 @@ HttpRequest *http_request_start(HttpClient *client,
         req->cb = *callbacks;
 
     const char *method = opts->method ? opts->method : "GET";
-    if (!*method || strlen(method) >= sizeof(req->method)) {
+    if (!is_token(method) || strlen(method) >= sizeof(req->method)) {
         req->status = HTTP_ERR_PROTOCOL;
         snprintf(req->err_detail, sizeof(req->err_detail), "invalid method");
         return req;
@@ -405,7 +378,8 @@ HttpRequest *http_request_start(HttpClient *client,
     int port = 0;
     HttpTransportMode mode = HTTP_PLAIN;
     const char *path = NULL;
-    if (http_url_split(opts->url, host, sizeof(host), &port, &mode,
+    if (http_url_resolve(NULL, opts->url, &req->cur_url) != 0 ||
+        http_url_split(req->cur_url.p, host, sizeof(host), &port, &mode,
                        &path) != 0) {
         req->status = HTTP_ERR_BAD_URL;
         snprintf(req->err_detail, sizeof(req->err_detail), "invalid URL");
@@ -421,11 +395,16 @@ HttpRequest *http_request_start(HttpClient *client,
     if (!path || !*path)
         path = "/";
     http_buf_puts(&req->path, path);
-    http_buf_puts(&req->cur_url, opts->url);
-    if (!http_buf_ok(&req->path) || !http_buf_ok(&req->cur_url) ||
-        copy_request_headers(req, opts->headers, opts->n_headers) != 0) {
+    if (!http_buf_ok(&req->path) || !http_buf_ok(&req->cur_url)) {
         req->status = HTTP_ERR_NOMEM;
         snprintf(req->err_detail, sizeof(req->err_detail), "out of memory");
+        return req;
+    }
+    int hs = store_request_headers(req, opts->headers, opts->n_headers);
+    if (hs != 0) {
+        if (hs == -2)
+            snprintf(req->err_detail, sizeof(req->err_detail), "out of memory");
+        req->status = hs == -2 ? HTTP_ERR_NOMEM : HTTP_ERR_PROTOCOL;
         return req;
     }
 
@@ -457,7 +436,7 @@ HttpRequest *http_request_start(HttpClient *client,
     }
     req->conn = conn;
     HttpStatus qs = http_request_queue(conn, req->method, req->path.p,
-                                       request_headers(req), req->n_req_hdrs,
+                                       &req->hdr_store, req->strip_secret,
                                        opts->body, opts->body_len);
     if (qs != HTTP_OK && qs != HTTP_PENDING) {
         HttpStatus fst = http_connection_error_status(conn);
@@ -524,13 +503,8 @@ static HttpStatus request_follow_redirect(HttpRequest *req, const char *loc)
     snprintf(req->host, sizeof(req->host), "%s", nh);
     req->port = np;
     req->mode = nmode;
-    if (cross && req->n_req_hdrs > 0) {
-        size_t kept = 0;
-        for (size_t i = 0; i < req->n_req_hdrs; i++)
-            if (!req->req_hdrs[i].secret)
-                req->req_hdrs[kept++] = req->req_hdrs[i];
-        req->n_req_hdrs = kept;
-    }
+    if (cross)
+        req->strip_secret = 1;
 
     /* The unread hop body is not reusable: release recycles it. */
     http_pool_release(&req->client->pool, req->conn);
@@ -557,8 +531,8 @@ static HttpStatus request_follow_redirect(HttpRequest *req, const char *loc)
     }
     req->conn = conn;
     HttpStatus qs = http_request_queue(conn, req->method, req->path.p,
-                                       request_headers(req), req->n_req_hdrs,
-                                       NULL, 0);
+                                       &req->hdr_store, req->strip_secret, NULL,
+                                       0);
     if (qs != HTTP_OK && qs != HTTP_PENDING) {
         HttpStatus fst = http_connection_error_status(conn);
         const char *e = http_connection_last_error(conn);
@@ -795,7 +769,7 @@ const char *http_request_header(const HttpRequest *req, const char *name)
     if (!req || !name)
         return NULL;
     for (size_t i = 0; i < req->n_hdrs; i++)
-        if (hdr_name_eq(req->hdrs[i].name, name))
+        if (http_name_eq(req->hdrs[i].name, name))
             return req->hdrs[i].value;
     return NULL;
 }

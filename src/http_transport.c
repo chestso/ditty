@@ -144,7 +144,7 @@ static HttpStatus conn_handshake_step(HttpConnection *conn)
                   conn->tls_host, why);
         return HTTP_ERR_TLS;
     }
-    conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
+    conn->phase = conn->req.len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
     if (conn->phase == HTTP_CONN_SENDING)
         return http_socket_step_send(conn);
     return HTTP_OK;
@@ -253,7 +253,7 @@ HttpStatus http_connection_step(HttpConnection *conn)
             conn->hs_t0 = ditty_monotonic_seconds();
             return conn_handshake_step(conn);
         }
-        conn->phase = conn->req_len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
+        conn->phase = conn->req.len > 0 ? HTTP_CONN_SENDING : HTTP_CONN_IDLE;
         if (conn->phase == HTTP_CONN_SENDING)
             return http_socket_step_send(conn);
         return HTTP_OK;
@@ -310,9 +310,8 @@ void http_connection_destroy_buffers(HttpConnection *conn)
     http_connection_close_channel(conn);
     http_inflate_free(conn->gz);
     conn->gz = NULL;
-    free(conn->req_buf);
-    conn->req_buf = NULL;
-    conn->req_len = conn->req_off = conn->req_cap = 0;
+    http_buf_free(&conn->req);
+    conn->req_off = 0;
     free(conn->head);
     conn->head = NULL;
     conn->head_len = conn->head_cap = 0;
@@ -330,14 +329,13 @@ void http_connection_recycle(HttpPool *pool, HttpConnection *conn)
     http_inflate_free(conn->gz);
     conn->gz = NULL;
 
-    char *req_buf = conn->req_buf;
-    size_t req_cap = conn->req_cap;
+    HttpBuf req = conn->req;
     char *head = conn->head;
     size_t head_cap = conn->head_cap;
     memset(conn, 0, sizeof(*conn));
     conn->fd = -1;
-    conn->req_buf = req_buf;
-    conn->req_cap = req_cap;
+    conn->req = req;
+    http_buf_reset(&conn->req);
     conn->head = head;
     conn->head_cap = head_cap;
     conn->resp.content_len = -1;
@@ -377,7 +375,8 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
     conn->resp.content_type[0] = '\0';
     conn->err = HTTP_OK;
     conn->err_detail[0] = '\0';
-    conn->req_len = conn->req_off = 0;
+    http_buf_reset(&conn->req);
+    conn->req_off = 0;
     conn->head_len = conn->scratch_len = conn->pending_len = 0;
     snprintf(conn->tls_host, sizeof(conn->tls_host), "%s", host ? host : "");
     return conn;
@@ -542,9 +541,8 @@ size_t http_response_headers_copy(const HttpConnection *conn,
 }
 
 HttpStatus http_request_queue(HttpConnection *conn, const char *method,
-                              const char *path,
-                              const HttpRequestHeader *headers,
-                              size_t n_headers, const char *body,
+                              const char *path, const HttpBuf *headers,
+                              int strip_secret, const char *body,
                               size_t body_len)
 {
     if (!conn)
@@ -562,9 +560,8 @@ HttpStatus http_request_queue(HttpConnection *conn, const char *method,
                   "queue refused: an exchange is still in flight");
         return HTTP_ERR_PROTOCOL;
     }
-    HttpStatus st = http_socket_request_queue(conn, method, path,
-                                              headers, n_headers, body,
-                                              body_len);
+    HttpStatus st = http_socket_request_queue(conn, method, path, headers,
+                                              strip_secret, body, body_len);
     if (st != HTTP_OK)
         return st;
     /* A CONNECTED socket is fed here, never by a readiness event. A
@@ -605,10 +602,8 @@ const HttpResponse *http_response(const HttpConnection *conn)
     return conn ? &conn->resp : NULL;
 }
 
-/* Case-insensitive ASCII name equality (no strcasecmp: the house style
- * hand-rolls it, chat_app.c's precedent, so no platform shim is
- * needed). */
-static int hdr_name_eq(const char *a, const char *b)
+/* Case-insensitive ASCII name equality. */
+int http_name_eq(const char *a, const char *b)
 {
     for (; *a && *b; a++, b++) {
         char ca = *a;
@@ -628,7 +623,7 @@ const char *http_response_header(const HttpConnection *conn, const char *name)
     if (!conn || !name)
         return NULL;
     for (size_t i = 0; i < conn->resp_hdr_n; i++)
-        if (hdr_name_eq(conn->resp_hdrs[i].name, name))
+        if (http_name_eq(conn->resp_hdrs[i].name, name))
             return conn->resp_hdrs[i].value;
     return NULL;
 }

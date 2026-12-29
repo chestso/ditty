@@ -113,10 +113,8 @@ struct HttpConnection
      * per connection, grown geometrically, reused across request
      * rounds — the request rides here instead of a per-request
      * malloc/free). req_off = bytes already on the wire. */
-    char *req_buf;
-    size_t req_len; /* serialized bytes of the current request */
+    HttpBuf req;
     size_t req_off; /* bytes sent so far */
-    size_t req_cap;
 
     /* The handshake phase (HTTP_CONN_HANDSHAKE): the budget's start stamp,
      * armed when the phase is entered, and the direction the backend last
