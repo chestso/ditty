@@ -92,43 +92,6 @@ int http_url_split(const char *url, char *host, size_t host_cap, int *port,
     return 0;
 }
 
-const char *http_url_path_prefix(const char *url)
-{
-    if (!url)
-        return "";
-    const char *p = strstr(url, "://");
-    if (!p)
-        return "";
-    p = strchr(p + 3, '/');
-    return p ? p : "";
-}
-
-int http_url_http_scheme(const char *url)
-{
-    if (!url)
-        return 0;
-    const char *sep = strstr(url, "://");
-    if (!sep)
-        return 0;
-    size_t n = (size_t)(sep - url);
-    if (n != 4 && n != 5)
-        return 0;
-    static const char http[] = "http";
-    for (size_t i = 0; i < 4; i++) {
-        char c = url[i];
-        if (c >= 'A' && c <= 'Z')
-            c = (char)(c - 'A' + 'a');
-        if (c != http[i])
-            return 0;
-    }
-    if (n == 4)
-        return 1;
-    char c = url[4];
-    if (c >= 'A' && c <= 'Z')
-        c = (char)(c - 'A' + 'a');
-    return c == 's';
-}
-
 /* Append "host[:port]" with a non-ASCII host encoded to its A-labels
  * (idna.h). A bracketed IPv6 literal is copied verbatim and an all-ASCII
  * host keeps its bytes and case; -1 when the host cannot be encoded. */

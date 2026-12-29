@@ -157,36 +157,6 @@ typedef struct HttpRequestHeader
     int secret;
 } HttpRequestHeader;
 
-/* Provider-supplied extra headers on top of the fixed set. Pairs with
- * a NULL name or NULL/empty value are skipped. n_extra above the cap
- * is clamped defensively. */
-#define HTTP_EXTRA_HEADERS_MAX   4u
-#define HTTP_REQUEST_HEADERS_MAX (3u + HTTP_EXTRA_HEADERS_MAX)
-
-typedef struct HttpRequestHeaders
-{
-    HttpRequestHeader hdrs[HTTP_REQUEST_HEADERS_MAX];
-    size_t n;
-    char *auth; /* owned formatted Authorization value; NULL when keyless */
-} HttpRequestHeaders;
-
-typedef struct HttpRequestHeaderOpts
-{
-    int json_content_type;          /* send Content-Type: application/json */
-    const char *auth_header;        /* printf format with one %s, or NULL */
-    const char *api_key;            /* NULL/empty = no Authorization header */
-    const HttpRequestHeader *extra; /* borrowed; may be NULL */
-    size_t n_extra;
-    const char *user_agent; /* NULL = "ditty/<version>" */
-} HttpRequestHeaderOpts;
-
-/* Build the set in `hs` (overwritten). 0 on success, -1 on OOM. */
-int http_request_headers_build(HttpRequestHeaders *hs,
-                               const HttpRequestHeaderOpts *opts);
-
-/* Release the owned auth value; the struct is left zeroed. */
-void http_request_headers_free(HttpRequestHeaders *hs);
-
 /* ---------------------------------------------------------------- */
 /* Client                                                            */
 /* ---------------------------------------------------------------- */

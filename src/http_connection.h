@@ -141,10 +141,8 @@ struct HttpConnection
     double conn_attempt_t0; /* monotonic start of the current attempt */
     /* One failure line per walk address, filled as the walk abandons that
      * attempt (slot = the address index), so the exhaustion summary names
-     * EVERY attempt and its address. The per-attempt notices reach the UI
-     * wire tap only; a tool worker's error text is just the summary, so
-     * "all 2 attempts failed" has to say what each one said. Reset with
-     * the rest of the walk state at resolve. */
+     * EVERY attempt and its address. Reset with the rest of the walk
+     * state at resolve. */
     char conn_attempt_reason[HTTP_CONNECT_MAX_ADDRS][96];
 
     /* Owned request buffer (memory-reuse principle: one allocation
@@ -184,15 +182,6 @@ struct HttpConnection
     size_t scratch_len; /* bytes in scratch (pending body after the head) */
     size_t pending_len; /* body bytes buffered in scratch (after) */
 
-    /* Wire-tap correlation ids: conn_id is
-     * monotonic per process, never reused (assigned at allocation);
-     * xchg counts requests queued on this connection, 1-based,
-     * bumped at http_request_queue time (1 today — one exchange per
-     * connection — but the field exists now so correlation never
-     * depends on the one-exchange pattern). */
-    long conn_id;
-    long xchg;
-
     /* Body accounting */
     long long body_read; /* decoded body bytes delivered so far */
     HttpStatus err;      /* last error, for diagnostics */
@@ -216,8 +205,7 @@ struct HttpConnection
 
     /* Retained response headers (head + chunked trailers) for
      * http_response_header. resp_head_hdr_n is how many were captured
-     * from the HEAD — the wire recorder logs the head and the trailer
-     * groups separately (trailers are the ones after that index).
+     * from the HEAD (trailers are the ones after that index).
      * Fixed-size, in the connection (memory-reuse: nothing allocated
      * per header). */
     HttpResponseHeader resp_hdrs[HTTP_RESPONSE_HEADERS_MAX];

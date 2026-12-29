@@ -109,31 +109,6 @@ static void conn_set_err_detail(HttpConnection *conn, const char *fmt, ...)
     va_end(ap);
 }
 
-/* ----------------------------------------------------------------
- * Wire-tap stage tags + error emission
- * ---------------------------------------------------------------- */
-
-/* Which seam a failure hit, decided by connection state: a completed
- * head means body-stage failures, a queued request means the head
- * was in flight, nothing queued is still connect. */
-static const char *conn_stage(const HttpConnection *conn)
-{
-    if (conn->body_started)
-        return "body";
-    if (conn->xchg > 0)
-        return "head";
-    return "connect";
-}
-
-/* Emit the wire-tap error line for a failure whose detail is
- * already stamped on the connection (callers set conn->err — the
- * ERR_* class is theirs to pick; this only names the reason and
- * fires the stage-tagged event). */
-static void conn_tap_error(HttpConnection *conn)
-{
-    http_wire_tap_error(conn, conn_stage(conn), conn->err_detail);
-}
-
 /* ---------------------------------------------------------------- */
 /* Socket lifecycle                                                  */
 /* ---------------------------------------------------------------- */
@@ -263,15 +238,6 @@ static const char *addr_family_name(const struct sockaddr_storage *a)
     if (a->ss_family == AF_INET)
         return http_family_name(HTTP_FAMILY_V4);
     return "address";
-}
-
-static int family_bit(int af)
-{
-    if (af == AF_INET)
-        return HTTP_FAMILY_V4;
-    if (af == AF_INET6)
-        return HTTP_FAMILY_V6;
-    return 0;
 }
 
 /* Resolve host:port into conn->conn_addrs (the first
@@ -462,25 +428,10 @@ static void conn_target_detail(HttpConnection *conn, const char *stage,
     conn_set_err_detail(conn, "%s %s: %s", stage, target, reason);
 }
 
-/* The HTTP_FAMILY_* bit of attempt `idx` (0 when the index is out of the
- * walk or the address is of no family we judge) — the walk's own
- * vocabulary for the notice event. */
-static int attempt_family_bit(const HttpConnection *conn, int idx)
-{
-    if (idx < 0 || idx >= conn->conn_n_addrs)
-        return 0;
-    return family_bit(conn->conn_addrs[idx].ss_family);
-}
-
 /* Exhaustion report: every address in the walk failed or went silent.
  * The detail names the host, the number of attempts and EACH attempt's
- * address, family and cause (record_attempt_reason). The per-attempt
- * notices only reach the UI wire tap, so a tool worker's error text —
- * this string — must carry the whole walk on its own. A walk that
- * consisted ENTIRELY of the latch's fallback tail says so: "the host is
- * down" and "the host is reachable only over the family you told me to
- * skip" are different stories, and the second one is the user's own
- * setting talking. */
+ * address, family and cause (record_attempt_reason), so the error text
+ * carries the whole walk on its own. */
 static void walk_fail(HttpConnection *conn)
 {
     char target[300];
@@ -581,18 +532,10 @@ int http_socket_wait_ms(const HttpConnection *conn)
 }
 
 /* Advance from the attempt at conn_addr_idx to the next address.
- * Fires the connect-walk notice (the UI's "trying the next address"
- * line) exactly once per re-arm, naming the attempt that was
- * abandoned (0-based — walk_next is called before the index moves on)
- * AND its family, which the event carries so no reader has to look it
- * up in walk state. Returns 0 if a new attempt is in flight, -1 when
- * the walk is exhausted. */
+ * Returns 0 if a new attempt is in flight, -1 when the walk is
+ * exhausted. */
 static int walk_next(HttpConnection *conn)
 {
-    if (conn->conn_addr_idx + 1 < conn->conn_n_addrs)
-        http_wire_tap_connect_retry(conn, conn->tls_host, conn->port,
-                                    conn->conn_addr_idx, conn->conn_n_addrs,
-                                    attempt_family_bit(conn, conn->conn_addr_idx));
     conn->conn_addr_idx++;
     if (conn->conn_addr_idx >= conn->conn_n_addrs)
         return -1;
@@ -666,42 +609,6 @@ int http_socket_connect_walk(HttpConnection *conn)
             return -1;
         }
         return 0;
-    }
-}
-
-/* Wait for readiness in one direction with a deadline — the TLS
- * handshake's wait (the backends run on a non-blocking fd, so the
- * handshake's own loop is what turns "no bytes yet" into a budget).
- * ms <= 0 = no deadline (the `handshake_timeout = off` spelling).
- * EINTR is retried: a SIGWINCH (the TUI resizing mid-handshake) must
- * not read as a spent budget. */
-int http_socket_wait_ready_ms(int fd, int for_write, int ms)
-{
-    if (fd < 0)
-        return 0;
-    fd_set fds;
-    struct timeval tv;
-    struct timeval *tvp = NULL;
-    if (ms > 0) {
-        tv.tv_sec = ms / 1000;
-        tv.tv_usec = (ms % 1000) * 1000;
-        tvp = &tv;
-    }
-    for (;;) {
-        FD_ZERO(&fds);
-#ifdef _WIN32
-        FD_SET((SOCKET)fd, &fds);
-        int rc = for_write ? select(0, NULL, &fds, NULL, tvp)
-                           : select(0, &fds, NULL, NULL, tvp);
-#else
-        FD_SET(fd, &fds);
-        int rc = for_write ? select(fd + 1, NULL, &fds, NULL, tvp)
-                           : select(fd + 1, &fds, NULL, NULL, tvp);
-#endif
-        if (rc >= 0)
-            return rc > 0 ? 1 : 0;
-        if (errno != EINTR)
-            return 0;
     }
 }
 
@@ -950,7 +857,7 @@ enum
 
 static int parse_head(HttpConnection *conn);
 static int head_pump(HttpConnection *conn);
-static int conn_redial(HttpConnection *conn, const char *reason);
+static int conn_redial(HttpConnection *conn);
 
 /* Reset response state for a new exchange (called once the request
  * is queued — the head arrives through http_read_body steps; the head
@@ -998,47 +905,18 @@ static void reset_response_state(HttpConnection *conn)
  * before a response arrived" — a regression no fresh-dial-per-round
  * client has.
  *
- * Mechanism, IN PLACE on the same HttpConnection: the channel closes
- * (the TLS close is a write — guarded), a new conn_id is minted (a
- * redial IS a new TCP connection), xchg restarts at 1, the response
- * state and the send offset reset, and the dial begins again — the
- * retained req_buf (the request bytes, already serialized) drains
- * after the connect and handshake. Callers see only a would-block and
- * a changed http_connection_source; every step calls
- * http_connection_step first.
- *
- * The OLD id gets ONE error line, stage "redial", naming both ids
- * (fired BEFORE the id flips, so the line carries the old conn and
- * xchg); the request anchor is re-fired under the NEW ids from
- * req_buf — method and path off the request line, the body tail,
- * headers empty (the caller's header array is long gone by redial
- * time, and the full request bytes are already on the record under
- * the old id). No new hook kind.
- *
  * Returns 1 = a redial is in flight (the caller reports a would-block
  * and keeps stepping); 0 = the trigger does not apply (the caller
  * reports the failure as before); -1 = the redial itself failed (the
- * reason is stamped + tapped; the caller reports the failure). One
- * redial per exchange: the flag clears here, so a second failure is
- * final. */
-static int conn_redial(HttpConnection *conn, const char *reason)
+ * reason is stamped; the caller reports the failure). One redial per
+ * exchange: the flag clears here, so a second failure is final. */
+static int conn_redial(HttpConnection *conn)
 {
     if (!conn->redial_ok)
         return 0;
-    /* The trigger's second half: NO response byte landed. A byte in
-     * the scratch (a partial head) or a started body is a failure the
-     * redial must not paper over. */
     if (conn->body_started || conn->head_len > 0 || conn->scratch_len > 0)
         return 0;
     conn->redial_ok = 0; /* one redial per exchange */
-    long old_id = conn->conn_id;
-    long new_id = http_next_conn_id();
-    char detail[HTTP_ERR_DETAIL_MAX];
-    snprintf(detail, sizeof(detail),
-             "reused connection %ld was dead before a response byte (%s); "
-             "redialled as connection %ld",
-             old_id, reason ? reason : "no response byte", new_id);
-    http_wire_tap_error(conn, "redial", detail); /* the OLD ids */
     /* The channel closes. The TLS close is a write (a close_notify
      * record) and the peer may be gone: guarded, like
      * http_connection_close. */
@@ -1051,50 +929,12 @@ static int conn_redial(HttpConnection *conn, const char *reason)
     conn->tls_ctx = NULL;
     http_socket_shutdown(conn->fd);
     conn->fd = -1;
-    /* The new TCP connection: a new id, and this exchange is the
-     * first one on it. */
-    conn->conn_id = new_id;
-    conn->xchg = 1;
     reset_response_state(conn);
     conn->req_off = 0; /* the retained req_buf drains after the dial */
     if (begin_dial(conn) != 0) {
         conn->err = HTTP_ERR_SOCKET;
         conn->phase = HTTP_CONN_IDLE;
-        conn_tap_error(conn); /* stage "connect": nothing queued yet */
         return -1;
-    }
-    /* The request anchor under the NEW ids. */
-    size_t line_len = 0;
-    while (line_len < conn->req_len && conn->req_buf[line_len] != '\r' &&
-           conn->req_buf[line_len] != '\n')
-        line_len++;
-    const char *m1 = line_len ? memchr(conn->req_buf, ' ', line_len) : NULL;
-    const char *m2 =
-        m1 ? memchr(m1 + 1, ' ', line_len - (size_t)(m1 + 1 - conn->req_buf))
-           : NULL;
-    if (m1 && m2) {
-        char method[16];
-        char path[512];
-        size_t mlen = (size_t)(m1 - conn->req_buf);
-        size_t plen = (size_t)(m2 - (m1 + 1));
-        if (mlen < sizeof(method) && plen < sizeof(path)) {
-            memcpy(method, conn->req_buf, mlen);
-            method[mlen] = '\0';
-            memcpy(path, m1 + 1, plen);
-            path[plen] = '\0';
-            const char *body = NULL;
-            size_t body_len = 0;
-            for (size_t i = 0; i + 4 <= conn->req_len; i++) {
-                if (conn->req_buf[i] == '\r' && conn->req_buf[i + 1] == '\n' &&
-                    conn->req_buf[i + 2] == '\r' &&
-                    conn->req_buf[i + 3] == '\n') {
-                    body = conn->req_buf + i + 4;
-                    body_len = conn->req_len - (i + 4);
-                    break;
-                }
-            }
-            http_wire_tap_request(conn, method, path, NULL, 0, body, body_len);
-        }
     }
     return 1;
 }
@@ -1195,7 +1035,6 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
         if (n == 0) {
             conn->err = HTTP_ERR_SEND;
             conn_target_detail(conn, "send", "wrote 0 bytes");
-            conn_tap_error(conn);
             return HTTP_ERR_SEND;
         }
         /* n < 0: a would-block send (the fd is non-blocking and the
@@ -1218,7 +1057,7 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
 #endif
         }
         {
-            int rd = conn_redial(conn, http_sock_errstr());
+            int rd = conn_redial(conn);
             if (rd == 1)
                 return HTTP_PENDING; /* the dial is in flight */
             if (rd < 0)
@@ -1230,17 +1069,11 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
             snprintf(reason, sizeof(reason), "%s", http_sock_errstr());
             conn_target_detail(conn, "send", reason);
         }
-        conn_tap_error(conn);
         return HTTP_ERR_SEND;
     }
     conn->phase = HTTP_CONN_READING;
     conn->want = HTTP_IO_READ;
     return HTTP_OK;
-}
-
-int http_socket_fd(HttpConnection *conn)
-{
-    return conn ? conn->fd : -1;
 }
 
 /* ---------------------------------------------------------------- */
@@ -1558,36 +1391,9 @@ static int parse_head(HttpConnection *conn)
         conn->resp.content_len = 0;
 
     /* The head's retained headers are the first resp_hdr_n; anything
-     * the de-chunker adds later is a trailer (the wire recorder splits
-     * the two groups on this index). */
+     * the de-chunker adds later is a trailer (trailers are the ones
+     * after that index). */
     conn->resp_head_hdr_n = conn->resp_hdr_n;
-
-    /* response-head capture point: the head is fully parsed. Fires
-     * BEFORE the body-byte relocation below — head_len is cleared there
-     * and the status text is read from conn->head. The reason phrase is
-     * everything between the status code and the line end ("OK",
-     * "Not Found", ...). */
-    {
-        char status_text[64];
-        size_t rl = 0;
-        const char *rp = s + 13; /* past "HTTP/1.x NNN" */
-        const char *end = s + head_end;
-        while (rp < end && *rp != '\r' && *rp != '\n' && rl + 1 < sizeof(status_text))
-            status_text[rl++] = *rp++;
-        status_text[rl] = '\0';
-        /* Leading space of the reason phrase: skip it. */
-        char *st = status_text;
-        while (*st == ' ')
-            st++;
-        /* The head's real version, not a hard-coded "1.1": the minor
-         * decides the reuse verdict's default (an HTTP/1.0 answer
-         * needs an explicit keep-alive). */
-        char version[8];
-        snprintf(version, sizeof(version), "1.%d", conn->http_minor);
-        http_wire_tap_response_head(conn, conn->resp.status, st, version,
-                                    conn->resp.content_type, conn->resp.chunked,
-                                    conn->resp.content_len);
-    }
 
     /* The encoding verdict, inline with the head (the reuse verdict's
      * reason): identity passes through; gzip and deflate ARM the
@@ -1671,7 +1477,6 @@ static int head_pump(HttpConnection *conn)
              * fallback, not the overwrite. */
             if (!conn->err_detail[0])
                 conn_set_err_detail(conn, "malformed response head");
-            conn_tap_error(conn);
             return -1;
         }
         /* -1: need more bytes */
@@ -1679,14 +1484,12 @@ static int head_pump(HttpConnection *conn)
             conn->err = HTTP_ERR_PROTOCOL; /* oversized head */
             conn_set_err_detail(conn, "response head exceeds %u bytes",
                                 HTTP_RESPONSE_HEAD_MAX);
-            conn_tap_error(conn);
             return -1;
         }
         if (conn->head_len == conn->head_cap &&
             head_grow(conn, conn->head_len + 1) != 0) {
             conn->err = HTTP_ERR_NOMEM;
             conn_set_err_detail(conn, "response head buffer: out of memory");
-            conn_tap_error(conn);
             return -1;
         }
         /* Read at most sizeof(scratch) bytes per round: the leftover
@@ -1701,10 +1504,9 @@ static int head_pump(HttpConnection *conn)
             return 0;
         }
         if (n <= 0) {
-            const char *why = n == 0 ? "EOF" : http_sock_errstr();
             /* The redial first: a REUSED connection that died before a
              * response byte is repaired here, not reported. */
-            int rd = conn_redial(conn, why);
+            int rd = conn_redial(conn);
             if (rd == 1)
                 return 0; /* the dial is in flight: resume on the step */
             if (rd < 0)
@@ -1713,7 +1515,6 @@ static int head_pump(HttpConnection *conn)
             conn_target_detail(conn, "read",
                                "peer closed before the response "
                                "head completed");
-            conn_tap_error(conn);
             return -1;
         }
         conn->head_len += (size_t)n;
@@ -1735,7 +1536,6 @@ HttpStatus http_socket_head_step(HttpConnection *conn)
         conn->err = HTTP_ERR_PROTOCOL;
         conn_set_err_detail(conn,
                             "read_head before the request is on the wire");
-        conn_tap_error(conn);
         return HTTP_ERR_PROTOCOL;
     }
     int hp = head_pump(conn);
@@ -1836,7 +1636,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
             char reason[128];
             snprintf(reason, sizeof(reason), "%s", http_sock_errstr());
             conn_target_detail(conn, "read", reason);
-            conn_tap_error(conn);
             return -1;
         }
         if (n == 0) {
@@ -1848,7 +1647,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
             conn_set_err_detail(conn,
                                 "peer closed with %lld of %lld body bytes",
                                 conn->body_read, conn->resp.content_len);
-            conn_tap_error(conn);
             return -1;
         }
         conn->body_read += n;
@@ -1883,7 +1681,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                                         "%d chunk bytes undelivered",
                                         conn->chunk_remaining,
                                         conn->chunk_remaining + (int)conn->body_read);
-                    conn_tap_error(conn);
                     return -1;
                 }
                 conn->pending_len = (size_t)n;
@@ -1904,7 +1701,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                 conn->err = HTTP_ERR_PROTOCOL;
                 conn_set_err_detail(conn, "chunked decode: no room in "
                                           "caller buffer");
-                conn_tap_error(conn);
                 return -1;
             }
             memcpy(buf + out, conn->scratch, want);
@@ -1935,7 +1731,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                 conn->err = HTTP_ERR_CLOSED;
                 conn_set_err_detail(conn, "peer closed inside chunked "
                                           "framing");
-                conn_tap_error(conn);
                 return -1;
             }
             conn->pending_len = 1;
@@ -1971,7 +1766,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                     conn_set_err_detail(conn,
                                         "chunk size %d exceeds 512MB",
                                         conn->chunk_remaining);
-                    conn_tap_error(conn);
                     return -1;
                 }
             } else if (c == '\n') {
@@ -1982,7 +1776,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                                     "bad chunked framing: '0x%02x' in "
                                     "chunk size",
                                     (unsigned char)c);
-                conn_tap_error(conn);
                 return -1;
             }
             break;
@@ -2006,7 +1799,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                                 "missing CRLF after chunk data "
                                 "(got '0x%02x')",
                                 (unsigned char)c);
-            conn_tap_error(conn);
             return -1;
         case CHUNK_TRAILER:
             /* Lines until an empty one. trailer_line_empty tracks
@@ -2018,11 +1810,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
             if (c == '\n') {
                 if (conn->trailer_line_empty) {
                     conn->chunk_state = CHUNK_DONE;
-                    /* Trailers complete: the late headers are all
-                     * retained now. Fired only when at least one
-                     * trailer line was actually stored. */
-                    if (conn->resp_hdr_n > conn->resp_head_hdr_n)
-                        http_wire_tap_response_trailers(conn);
                     return (long)out; /* may be 0: stream complete */
                 }
                 resp_hdr_store(conn, conn->trailer_line, conn->trailer_len);
@@ -2039,7 +1826,6 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
         default:
             conn->err = HTTP_ERR_PROTOCOL;
             conn_set_err_detail(conn, "chunked decode: bad state");
-            conn_tap_error(conn);
             return -1;
         }
     }

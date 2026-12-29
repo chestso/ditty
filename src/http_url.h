@@ -46,14 +46,6 @@ extern "C" {
 int http_url_split(const char *url, char *host, size_t host_cap, int *port,
                    HttpTransportMode *mode, const char **path);
 
-/* Borrowed pointer to the path/query part of `url` (the first '/' after
- * the authority, or "" when none). For a base URL this is the prefix the
- * endpoint path appends to ("" or "/v1"). The caller keeps `url` alive. */
-const char *http_url_path_prefix(const char *url);
-
-/* 1 when `url` carries an http:// or https:// scheme (case-insensitive). */
-int http_url_http_scheme(const char *url);
-
 /* Resolve `ref` against `base` (NULL = ref must itself be absolute),
  * resetting `out` and appending the absolute http(s) URL (NUL-terminated).
  * 0 on success; -1 when the reference is not a representable http(s) URL

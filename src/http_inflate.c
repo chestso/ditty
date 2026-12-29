@@ -514,8 +514,6 @@ size_t http_inflate_history_cap(const HttpInflate *s)
     return s ? s->hist_cap : 0;
 }
 
-int http_inflate_done(const HttpInflate *s) { return s ? s->done : 0; }
-
 /* ---------------------------------------------------------------- */
 /* The gzip member header                                           */
 /* ---------------------------------------------------------------- */

@@ -34,6 +34,8 @@
  * caller's loop. */
 #define HTTP_STEP_MAX_READS 16
 
+#define HTTP_REQUEST_HEADERS_MAX 7u
+
 /* ---------------------------------------------------------------- */
 /* Client                                                            */
 /* ---------------------------------------------------------------- */
@@ -181,83 +183,6 @@ const char *http_tls_backend_name(void)
 {
     const HttpTlsBackend *b = http_tls_backend();
     return b ? b->name : NULL;
-}
-
-/* ---------------------------------------------------------------- */
-/* Request header builder                                            */
-/* ---------------------------------------------------------------- */
-
-static size_t fmt_sub_len(const char *fmt, const char *s)
-{
-    size_t n = 0;
-    for (const char *p = fmt; *p; p++) {
-        if (p[0] == '%' && p[1] == 's') {
-            n += strlen(s);
-            p++;
-        } else {
-            n++;
-        }
-    }
-    return n;
-}
-
-static void append_extra_headers(HttpRequestHeader *hdrs, size_t *nh,
-                                 const HttpRequestHeader *extra, size_t n_extra)
-{
-    if (!extra)
-        return;
-    if (n_extra > HTTP_EXTRA_HEADERS_MAX)
-        n_extra = HTTP_EXTRA_HEADERS_MAX;
-    for (size_t i = 0; i < n_extra; i++) {
-        if (!extra[i].name || !extra[i].value || !*extra[i].value)
-            continue;
-        hdrs[*nh].name = extra[i].name;
-        hdrs[*nh].value = extra[i].value;
-        hdrs[*nh].secret = extra[i].secret;
-        (*nh)++;
-    }
-}
-
-int http_request_headers_build(HttpRequestHeaders *hs,
-                               const HttpRequestHeaderOpts *opts)
-{
-    if (!hs || !opts)
-        return -1;
-    hs->n = 0;
-    hs->auth = NULL;
-    if (opts->json_content_type) {
-        hs->hdrs[hs->n].name = "Content-Type";
-        hs->hdrs[hs->n].value = "application/json";
-        hs->hdrs[hs->n].secret = 0;
-        hs->n++;
-    }
-    if (opts->auth_header && opts->api_key && *opts->api_key) {
-        size_t need = fmt_sub_len(opts->auth_header, opts->api_key);
-        char *auth = malloc(need + 1);
-        if (!auth)
-            return -1;
-        snprintf(auth, need + 1, opts->auth_header, opts->api_key);
-        hs->auth = auth;
-        hs->hdrs[hs->n].name = "Authorization";
-        hs->hdrs[hs->n].value = auth;
-        hs->hdrs[hs->n].secret = 1;
-        hs->n++;
-    }
-    append_extra_headers(hs->hdrs, &hs->n, opts->extra, opts->n_extra);
-    hs->hdrs[hs->n].name = "User-Agent";
-    hs->hdrs[hs->n].value =
-        opts->user_agent ? opts->user_agent : HTTP_USER_AGENT;
-    hs->hdrs[hs->n].secret = 0;
-    hs->n++;
-    return 0;
-}
-
-void http_request_headers_free(HttpRequestHeaders *hs)
-{
-    if (!hs)
-        return;
-    free(hs->auth);
-    memset(hs, 0, sizeof(*hs));
 }
 
 /* ---------------------------------------------------------------- */
