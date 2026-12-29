@@ -12,16 +12,8 @@ permissions:
 
 jobs:
   windows:
-    name: Windows (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: x86_64
-            runner: windows-latest
-            msystem: UCRT64
-            arch: ucrt-x86_64
-    runs-on: ${{ matrix.runner }}
+    name: Windows (x86_64)
+    runs-on: windows-latest
     defaults:
       run:
         shell: msys2 {0}
@@ -59,20 +51,20 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: ${{ matrix.msystem }}
+          msystem: UCRT64
           update: true
           install: >-
             base-devel
             git
-            mingw-w64-${{ matrix.arch }}-toolchain
+            mingw-w64-ucrt-x86_64-toolchain
             autoconf
             automake
             libtool
             make
             pkg-config
-            mingw-w64-${{ matrix.arch }}-gc
-            mingw-w64-${{ matrix.arch }}-pcre2
-            mingw-w64-${{ matrix.arch }}-mbedtls
+            mingw-w64-ucrt-x86_64-gc
+            mingw-w64-ucrt-x86_64-pcre2
+            mingw-w64-ucrt-x86_64-mbedtls
             zip
             p7zip
 
@@ -111,24 +103,18 @@ jobs:
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: ditty-windows-${{ matrix.label }}
+          name: ditty-windows-x86_64
           path: ditty-*-windows-*.zip
           if-no-files-found: error
           retention-days: 30
 
   macos:
-    name: macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            # macos-latest, not a pinned image: GitHub retired every macOS 14
-            # image on 2026-11-02 and a pinned label then cancels the job
-            # outright ("configuration ... is not supported"). macos-latest is
-            # currently the arm64 image this job assumes.
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+    name: macOS (arm64)
+    # macos-latest, not a pinned image: GitHub retired every macOS 14 image
+    # on 2026-11-02 and a pinned label then cancels the job outright
+    # ("configuration ... is not supported"). macos-latest is currently the
+    # arm64 image this job assumes.
+    runs-on: macos-latest
 
     steps:
       - name: Checkout ditty
@@ -236,14 +222,14 @@ jobs:
       - name: Upload portable .app
         uses: actions/upload-artifact@v7
         with:
-          name: ditty-macos-${{ matrix.arch }}
+          name: ditty-macos-arm64
           path: ditty-*-macos-*.zip
           if-no-files-found: error
           retention-days: 30
 
   linux:
-    name: Linux (x86_64, ASan+UBSan)
-    # The default build mode on Linux enables ASan, UBSan and
+    name: GNU/Linux (x86_64, ASan+UBSan)
+    # The default build mode on GNU/Linux enables ASan, UBSan and
     # float-cast-overflow with -fno-sanitize-recover, so any sanitizer
     # report fails the run. nacre is optional and not built here: the TUI
     # REPL paths are covered by the Windows and macOS jobs.
