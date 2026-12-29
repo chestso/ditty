@@ -119,8 +119,13 @@ static LispObject *builtin_eq_question(Lisp *L, LispObject *args, Environment *e
     LispObject *a = LISP_CAR(args);
     LispObject *b = LISP_CAR(LISP_CDR(args));
 
-    /* Pointer equality - same object in memory */
-    return (a == b) ? LISP_TRUE : NIL;
+    /* Pointer equality - same object in memory. Symbols compare by their
+     * original identity so macro-hygiene aliases match plain symbols. */
+    if (a == b)
+        return LISP_TRUE;
+    if (LISP_TYPE(a) == LISP_SYMBOL && LISP_TYPE(b) == LISP_SYMBOL && lisp_symbols_same(a, b))
+        return LISP_TRUE;
+    return NIL;
 }
 
 static LispObject *builtin_equal_question(Lisp *L, LispObject *args, Environment *env)

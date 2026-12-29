@@ -42,6 +42,8 @@
             LISP_CDR(tail) = _node;                      \
             (tail) = _node;                              \
         }                                                \
+        if (lisp_object_has_alias(item))                 \
+            lisp_mark_cons_chain(result);                \
     } while (0)
 
 /* Helper macro to register a builtin and set its symbol's docstring */

@@ -19,6 +19,7 @@ typedef struct CallStackFrame CallStackFrame;
 typedef struct EvalFrame EvalFrame;
 typedef struct Symbol Symbol;
 struct HandleNode;
+struct MacroExpansion; /* internal: active macro-expansion context (eval.c) */
 
 /* Symbol structure - interned with optional docstring.
  * For package-qualified symbols (read from `pkg:sym` syntax), `namespace`
@@ -30,6 +31,13 @@ struct Symbol
     char *name;
     char *namespace; /* NULL for unqualified symbols */
     char *docstring; /* Documentation string (CommonMark format) */
+    /* Macro-hygiene alias: an uninterned symbol created by backquote renaming
+     * inside a macro expansion. `base` is the symbol written in the template
+     * (which may itself be an alias) and `scope` is the environment where
+     * that template was written. Both NULL for ordinary symbols. */
+    LispObject *base;
+    Environment *scope;
+    int uninterned; /* gensym or alias: never in the intern table */
 };
 
 /* Call stack frame structure */
@@ -38,6 +46,7 @@ struct CallStackFrame
     char *function_name;
     CallStackFrame *parent;
     uint64_t entry_time_ns; /* Entry timestamp for profiling */
+    Environment *closure;   /* Definition environment (NULL for builtins) */
 };
 
 /* Profiling data structures */
@@ -215,10 +224,12 @@ typedef struct HashTableInfo
     size_t capacity;
 } HashTableInfo;
 
-/* Lisp object structure */
+/* Lisp object structure. `flags` uses the 4 bytes that would otherwise be
+ * padding after the enum; see LISP_FLAG_* in lisp_value.h. */
 struct LispObject
 {
     LispType type;
+    unsigned int flags;
     union
     {
         double number;
@@ -326,6 +337,8 @@ struct Lisp
      * this pointer by terminal-wait so core-only links stay socket-free. */
     LispObject *(*wait_handles)(Lisp *L, LispObject *handles,
                                 long long timeout_ms, const char *who);
+    struct MacroExpansion *macro_expansion; /* active macro rename stack */
+    unsigned long long gensym_counter;      /* per-interpreter gensym names */
     volatile sig_atomic_t interrupted;
 };
 
@@ -422,6 +435,14 @@ LispObject *lisp_make_string(const char *value);
 LispObject *lisp_make_symbol(Lisp *L, const char *name);
 LispObject *lisp_make_boolean(int value);
 LispObject *lisp_make_cons(LispObject *car, LispObject *cdr);
+/* Mark every cons in LIST's cdr chain as containing a macro-hygiene alias.
+ * Used when a list built by tail-appending gains an aliased element. */
+void lisp_mark_cons_chain(LispObject *list);
+/* Create an uninterned alias of BASE (a symbol object) for a template
+ * written in SCOPE. Used by backquote renaming during macro expansion. */
+LispObject *lisp_make_alias_symbol(Lisp *L, LispObject *base, Environment *scope);
+/* Create a fresh uninterned symbol named "<prefix><counter>". */
+LispObject *lisp_make_gensym(Lisp *L, const char *prefix);
 /* Pure constructor: builds an error object. No stack trace is captured and
  * nothing is signaled. Most callers want lisp_raise* instead. */
 LispObject *lisp_make_typed_error(LispObject *error_type, const char *message, LispObject *data);
@@ -590,6 +611,10 @@ size_t lisp_list_length(LispObject *list);
 Environment *env_create(Environment *parent);
 void env_define(Environment *env, Symbol *sym, LispObject *value, Symbol *package);
 LispObject *env_lookup(Environment *env, Symbol *sym);
+/* Like env_lookup/env_set, but an alias symbol falls back through its
+ * base/scope chain when no expansion-made binding exists. */
+LispObject *env_lookup_symbol(Environment *env, Symbol *sym);
+int env_set_symbol(Environment *env, Symbol *sym, LispObject *value);
 LispObject *env_lookup_in_package(Environment *env, Symbol *sym, Symbol *package);
 int env_set(Environment *env, Symbol *sym, LispObject *value);
 int env_set_in_package(Environment *env, Symbol *sym, Symbol *package, LispObject *value);
@@ -599,6 +624,9 @@ Symbol *env_current_package(Environment *env);
  * frame stack): it describes what is currently *active*, not what is
  * reachable. Frames snapshot it and restore it on a non-local exit. */
 void push_call_frame(Lisp *L, const char *function_name);
+/* Like push_call_frame, also recording the callable's definition environment
+ * so backquote renaming inside a macro/helper uses its own scope. */
+void push_call_frame_closure(Lisp *L, const char *function_name, Environment *closure);
 void pop_call_frame(Lisp *L);
 LispObject *capture_call_stack(Lisp *L);
 

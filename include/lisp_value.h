@@ -98,6 +98,56 @@ static inline long long lisp_int_val_inline(LispObject *v)
 #define LISP_STR_VAL(v) ((v)->value.string)
 #define LISP_SYM_VAL(v) ((v)->value.symbol)
 
+/* ---- Object flags (heap objects only; 4 bytes of padding after `type`) -- */
+#define LISP_OBJECT_FLAGS(v) ((v)->flags)
+/* Set on conses (and vectors) whose subtree contains a macro-hygiene alias.
+ * Quoting clean data can return it without walking. Sticky: mutations only
+ * ever add the bit. */
+#define LISP_FLAG_HAS_ALIAS 1u
+
+/* Follow an alias symbol's base chain back to the original symbol. */
+static inline Symbol *lisp_symbol_root(Symbol *sym)
+{
+    while (sym != NULL && sym->base != NULL && LISP_TYPE(sym->base) == LISP_SYMBOL)
+        sym = LISP_SYM_VAL(sym->base);
+    return sym;
+}
+
+/* The original interned/gensym symbol object for a (possibly alias) symbol. */
+static inline LispObject *lisp_symbol_original(LispObject *obj)
+{
+    while (obj != NULL && obj != NIL && LISP_TYPE(obj) == LISP_SYMBOL &&
+           LISP_SYM_VAL(obj)->base != NULL && LISP_TYPE(LISP_SYM_VAL(obj)->base) == LISP_SYMBOL)
+        obj = LISP_SYM_VAL(obj)->base;
+    return obj;
+}
+
+/* Compare two symbols by their original (alias-stripped) identity. */
+static inline int lisp_symbols_same(LispObject *a, LispObject *b)
+{
+    if (a == b)
+        return 1;
+    if (a == NULL || b == NULL || a == NIL || b == NIL)
+        return 0;
+    if (LISP_TYPE(a) != LISP_SYMBOL || LISP_TYPE(b) != LISP_SYMBOL)
+        return 0;
+    return lisp_symbol_root(LISP_SYM_VAL(a)) == lisp_symbol_root(LISP_SYM_VAL(b));
+}
+
+/* Does OBJ directly contain an alias (a symbol alias, or a compound whose
+ * HAS_ALIAS flag is set)? */
+static inline int lisp_object_has_alias(LispObject *obj)
+{
+    if (obj == NULL || obj == NIL)
+        return 0;
+    LispType t = LISP_TYPE(obj);
+    if (t == LISP_SYMBOL)
+        return LISP_SYM_VAL(obj)->base != NULL;
+    if (t == LISP_CONS || t == LISP_VECTOR)
+        return (LISP_OBJECT_FLAGS(obj) & LISP_FLAG_HAS_ALIAS) != 0;
+    return 0;
+}
+
 /* ---- Cons accessors (lvalues) ---- */
 #define LISP_CAR(v) ((v)->value.cons.car)
 #define LISP_CDR(v) ((v)->value.cons.cdr)

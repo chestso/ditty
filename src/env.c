@@ -134,6 +134,37 @@ LispObject *env_lookup(Environment *env, Symbol *sym)
     return NULL;
 }
 
+LispObject *env_lookup_symbol(Environment *env, Symbol *sym)
+{
+    while (sym != NULL) {
+        LispObject *value = env_lookup(env, sym);
+        if (value != NULL)
+            return value;
+        if (sym->base == NULL || LISP_TYPE(sym->base) != LISP_SYMBOL)
+            return NULL;
+        env = sym->scope;
+        if (env == NULL)
+            return NULL;
+        sym = LISP_SYM_VAL(sym->base);
+    }
+    return NULL;
+}
+
+int env_set_symbol(Environment *env, Symbol *sym, LispObject *value)
+{
+    while (sym != NULL) {
+        if (env_set(env, sym, value))
+            return 1;
+        if (sym->base == NULL || LISP_TYPE(sym->base) != LISP_SYMBOL)
+            return 0;
+        env = sym->scope;
+        if (env == NULL)
+            return 0;
+        sym = LISP_SYM_VAL(sym->base);
+    }
+    return 0;
+}
+
 LispObject *env_lookup_in_package(Environment *env, Symbol *sym, Symbol *package)
 {
     while (env != NULL) {
@@ -206,7 +237,7 @@ void env_free(Environment *env)
 
 /* Call stack functions. The call stack lives on the interpreter (L): it
  * describes what is currently active, not what env is reachable. */
-void push_call_frame(Lisp *L, const char *function_name)
+void push_call_frame_closure(Lisp *L, const char *function_name, Environment *closure)
 {
     CallStackFrame *frame;
     if (L->frame_free_list != NULL) {
@@ -218,12 +249,18 @@ void push_call_frame(Lisp *L, const char *function_name)
     frame->function_name = (char *)function_name;
     frame->parent = L->call_stack;
     frame->entry_time_ns = 0;
+    frame->closure = closure;
 
     if (L->profile.enabled) {
         frame->entry_time_ns = profile_get_time_ns();
     }
 
     L->call_stack = frame;
+}
+
+void push_call_frame(Lisp *L, const char *function_name)
+{
+    push_call_frame_closure(L, function_name, NULL);
 }
 
 void pop_call_frame(Lisp *L)

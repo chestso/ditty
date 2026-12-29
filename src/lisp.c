@@ -147,10 +147,14 @@ LispObject *lisp_intern(Lisp *L, const char *name)
     sym->name = GC_strdup(name);
     sym->namespace = NULL;
     sym->docstring = NULL;
+    sym->base = NULL;
+    sym->scope = NULL;
+    sym->uninterned = 0;
 
     /* Create LispObject wrapper */
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_SYMBOL;
+    obj->flags = 0;
     obj->value.symbol = sym;
 
     /* Add to intern table */
@@ -186,10 +190,14 @@ LispObject *lisp_intern_qualified(Lisp *L, const char *namespace, const char *na
     sym->name = GC_strdup(name);
     sym->namespace = GC_strdup(namespace);
     sym->docstring = NULL;
+    sym->base = NULL;
+    sym->scope = NULL;
+    sym->uninterned = 0;
 
     /* Create LispObject wrapper */
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_SYMBOL;
+    obj->flags = 0;
     obj->value.symbol = sym;
 
     /* Add to intern table under the full key */
@@ -207,6 +215,57 @@ void lisp_set_docstring(Lisp *L, const char *name, const char *docstring)
 LispObject *lisp_make_symbol(Lisp *L, const char *name)
 {
     return lisp_intern(L, name);
+}
+
+/* Build an uninterned symbol wrapper around NAME. */
+static LispObject *make_uninterned_symbol(const char *name)
+{
+    Symbol *sym = GC_malloc(sizeof(Symbol));
+    sym->name = GC_strdup(name);
+    sym->namespace = NULL;
+    sym->docstring = NULL;
+    sym->base = NULL;
+    sym->scope = NULL;
+    sym->uninterned = 1;
+
+    LispObject *obj = GC_malloc(sizeof(LispObject));
+    obj->type = LISP_SYMBOL;
+    obj->flags = 0;
+    obj->value.symbol = sym;
+    return obj;
+}
+
+LispObject *lisp_make_alias_symbol(Lisp *L, LispObject *base, Environment *scope)
+{
+    (void)L;
+    Symbol *base_sym = (base != NULL && LISP_TYPE(base) == LISP_SYMBOL) ? LISP_SYM_VAL(base) : NULL;
+    Symbol *sym = GC_malloc(sizeof(Symbol));
+    /* Alias names print as the original name; the chain keeps identity. */
+    sym->name = base_sym ? base_sym->name : "";
+    sym->namespace = NULL;
+    sym->docstring = NULL;
+    sym->base = base;
+    sym->scope = scope;
+    sym->uninterned = 1;
+
+    LispObject *obj = GC_malloc(sizeof(LispObject));
+    obj->type = LISP_SYMBOL;
+    obj->flags = 0;
+    obj->value.symbol = sym;
+    return obj;
+}
+
+LispObject *lisp_make_gensym(Lisp *L, const char *prefix)
+{
+    if (prefix == NULL)
+        prefix = "g";
+    L->gensym_counter++;
+    unsigned long long n = L->gensym_counter;
+    /* Decimal digits of n (max 20) + prefix + NUL. */
+    size_t len = strlen(prefix) + 24;
+    char *name = GC_malloc(len);
+    snprintf(name, len, "%s%llu", prefix, n);
+    return make_uninterned_symbol(name);
 }
 
 LispObject *lisp_make_keyword(Lisp *L, const char *name)
@@ -227,10 +286,14 @@ LispObject *lisp_make_keyword(Lisp *L, const char *name)
     sym->name = GC_strdup(name);
     sym->namespace = NULL;
     sym->docstring = NULL;
+    sym->base = NULL;
+    sym->scope = NULL;
+    sym->uninterned = 0;
 
     /* Create LispObject wrapper with LISP_KEYWORD type */
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_KEYWORD;
+    obj->flags = 0;
     obj->value.symbol = sym;
 
     /* Add to intern table */
@@ -243,9 +306,20 @@ LispObject *lisp_make_cons(LispObject *car, LispObject *cdr)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_CONS;
+    obj->flags = (lisp_object_has_alias(car) || lisp_object_has_alias(cdr))
+                     ? LISP_FLAG_HAS_ALIAS
+                     : 0;
     obj->value.cons.car = car;
     obj->value.cons.cdr = cdr;
     return obj;
+}
+
+void lisp_mark_cons_chain(LispObject *list)
+{
+    while (list != NULL && list != NIL && LISP_TYPE(list) == LISP_CONS) {
+        LISP_OBJECT_FLAGS(list) |= LISP_FLAG_HAS_ALIAS;
+        list = LISP_CDR(list);
+    }
 }
 
 /* Pure error constructor: builds the object only. No stack trace is
@@ -477,6 +551,7 @@ LispObject *lisp_make_vector(size_t capacity)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_VECTOR;
+    obj->flags = 0;
     obj->value.vector = GC_malloc(sizeof(VectorInfo));
     LISP_VECTOR_CAPACITY(obj) = capacity > 0 ? capacity : 8;
     LISP_VECTOR_SIZE(obj) = 0;
@@ -540,6 +615,21 @@ static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map
     case LISP_SYMBOL:
     {
         Symbol *sym = LISP_SYM_VAL(value);
+        if (sym->base != NULL) {
+            /* Aliases belong to code in their source interpreter; plain
+             * data crosses as the original symbol. */
+            return lisp_copy_value(dst, lisp_symbol_original(value), map);
+        }
+        if (sym->uninterned) {
+            /* Preserve gensym identity: do not intern the copied name, and
+             * keep repeated occurrences mapped to the same copied symbol. */
+            struct HashEntry *entry = hash_table_get_entry(map, value);
+            if (entry != NULL)
+                return entry->value;
+            LispObject *copy = make_uninterned_symbol(sym->name);
+            hash_table_set_entry(map, value, copy);
+            return copy;
+        }
         if (sym->namespace != NULL)
             return lisp_intern_qualified(dst, sym->namespace, sym->name);
         return lisp_intern(dst, sym->name);
@@ -648,6 +738,8 @@ LispObject *lisp_set_car(Lisp *L, LispObject *cell, LispObject *new_car)
     if (cell == NULL || cell == NIL || LISP_TYPE(cell) != LISP_CONS)
         return lisp_raise_typed(L, sym_type_error, "set-car: argument must be a cons cell");
     LISP_CAR(cell) = new_car;
+    if (lisp_object_has_alias(new_car))
+        LISP_OBJECT_FLAGS(cell) |= LISP_FLAG_HAS_ALIAS;
     return cell;
 }
 
@@ -656,6 +748,8 @@ LispObject *lisp_set_cdr(Lisp *L, LispObject *cell, LispObject *new_cdr)
     if (cell == NULL || cell == NIL || LISP_TYPE(cell) != LISP_CONS)
         return lisp_raise_typed(L, sym_type_error, "set-cdr: argument must be a cons cell");
     LISP_CDR(cell) = new_cdr;
+    if (lisp_object_has_alias(new_cdr))
+        LISP_OBJECT_FLAGS(cell) |= LISP_FLAG_HAS_ALIAS;
     return cell;
 }
 

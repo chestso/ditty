@@ -10,8 +10,28 @@ static LispObject *eval_define(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_lambda(Lisp *L, LispObject *args, Environment *env);
 static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env);
-static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level);
+static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level,
+                                   Environment *rename_scope, int in_quote);
 static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, Environment *env);
+
+/* One macro expansion's backquote rename table. Aliases created while this
+ * context is on L->macro_expansion remember the template environment they
+ * were written in; the table makes the same written symbol map to the same
+ * alias within one expansion. Stored on the C stack (Boehm scans it) and
+ * restored by EvalFrame unwind on a signal. */
+typedef struct RenameEntry
+{
+    LispObject *written; /* symbol written in the template (may be an alias) */
+    Environment *scope;  /* template environment it was written in */
+    LispObject *alias;   /* the alias symbol returned for it */
+    struct RenameEntry *next;
+} RenameEntry;
+
+typedef struct MacroExpansion
+{
+    struct MacroExpansion *parent;
+    RenameEntry *renames;
+} MacroExpansion;
 static LispObject *eval_let(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
 static LispObject *eval_let_star(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
 static LispObject *eval_progn(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
@@ -78,6 +98,110 @@ LispObject *lisp_call_3(Lisp *L, LispObject *func, LispObject *arg1, LispObject 
                       env);
 }
 
+/* Remove macro-hygiene aliases from a quoted datum so code and C hosts see
+ * ordinary interned symbols. Clean conses/vectors (the common case) return
+ * unchanged without walking: the HAS_ALIAS flag remembers whether a subtree
+ * ever received an alias. */
+static LispObject *strip_aliases_from_datum(LispObject *obj)
+{
+    if (obj == NULL || obj == NIL)
+        return obj;
+
+    switch (LISP_TYPE(obj)) {
+    case LISP_SYMBOL:
+        if (LISP_SYM_VAL(obj)->base != NULL)
+            return lisp_symbol_original(obj);
+        return obj;
+
+    case LISP_CONS:
+    {
+        if ((LISP_OBJECT_FLAGS(obj) & LISP_FLAG_HAS_ALIAS) == 0)
+            return obj;
+        LispObject *car = strip_aliases_from_datum(LISP_CAR(obj));
+        LispObject *cdr = strip_aliases_from_datum(LISP_CDR(obj));
+        if (car == LISP_CAR(obj) && cdr == LISP_CDR(obj))
+            return obj;
+        return lisp_make_cons(car, cdr);
+    }
+
+    case LISP_VECTOR:
+    {
+        if ((LISP_OBJECT_FLAGS(obj) & LISP_FLAG_HAS_ALIAS) == 0)
+            return obj;
+        size_t n = LISP_VECTOR_SIZE(obj);
+        LispObject *copy = NULL;
+        for (size_t i = 0; i < n; i++) {
+            LispObject *orig = LISP_VECTOR_ITEMS(obj)[i];
+            LispObject *clean = strip_aliases_from_datum(orig);
+            if (clean != orig && copy == NULL) {
+                copy = lisp_make_vector(n);
+                for (size_t j = 0; j < i; j++)
+                    LISP_VECTOR_ITEMS(copy)
+                    [j] = LISP_VECTOR_ITEMS(obj)[j];
+            }
+            if (copy != NULL)
+                LISP_VECTOR_ITEMS(copy)
+                [i] = clean;
+        }
+        if (copy == NULL)
+            return obj;
+        LISP_VECTOR_SIZE(copy) = n;
+        return copy;
+    }
+
+    default:
+        return obj;
+    }
+}
+
+/* Symbols that a backquote template never renames: special forms and the
+ * markers the evaluator/reader compare by identity, keywords (different
+ * type), qualified names, and already-uninterned gensyms. */
+static int should_rename_symbol(LispObject *obj)
+{
+    if (obj == NULL || obj == NIL || LISP_TYPE(obj) != LISP_SYMBOL)
+        return 0;
+    Symbol *sym = LISP_SYM_VAL(obj);
+    if (sym->namespace != NULL)
+        return 0;
+    if (sym->uninterned && sym->base == NULL)
+        return 0; /* gensym */
+    if (obj == sym_unquote || obj == sym_unquote_splicing || obj == sym_optional ||
+        obj == sym_rest || obj == sym_else)
+        return 0;
+    if (lisp_sf_kind(obj) >= 0)
+        return 0;
+    return 1;
+}
+
+/* Definition environment of the innermost active function/macro, i.e. where
+ * a backquote currently being evaluated was written. */
+static Environment *current_template_scope(Lisp *L)
+{
+    for (CallStackFrame *f = L->call_stack; f != NULL; f = f->parent) {
+        if (f->closure != NULL)
+            return f->closure;
+    }
+    return L->env;
+}
+
+/* Intern this expansion's alias for SYM written in SCOPE. */
+static LispObject *make_template_alias(Lisp *L, LispObject *sym, Environment *scope)
+{
+    MacroExpansion *ctx = (MacroExpansion *)L->macro_expansion;
+    for (RenameEntry *e = ctx->renames; e != NULL; e = e->next) {
+        if (e->written == sym && e->scope == scope)
+            return e->alias;
+    }
+    RenameEntry *e = GC_malloc(sizeof(RenameEntry));
+    e->written = sym;
+    e->scope = scope;
+    e->alias = lisp_make_alias_symbol(L, sym, scope);
+    e->next = ctx->renames;
+    ctx->renames = e;
+    return e->alias;
+}
+
 /* Internal eval function with tail position tracking */
 static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *env, int in_tail_position)
 {
@@ -136,7 +260,9 @@ static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *en
                                               LISP_SYM_VAL(lisp_intern(L, sym->namespace)));
             }
         } else {
-            value = env_lookup(env, sym);
+            /* Follows macro-hygiene aliases: expansion-made binding first,
+             * otherwise the original symbol in the template's scope. */
+            value = env_lookup_symbol(env, sym);
         }
         if (value == NULL) {
             char error[256];
@@ -179,7 +305,7 @@ static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in
             if (rest == NIL) {
                 return lisp_raise_typed(L, sym_program_error, "quote requires an argument");
             }
-            return lisp_car(rest);
+            return strip_aliases_from_datum(lisp_car(rest));
         }
 
         if (first == sym_quasiquote) {
@@ -187,7 +313,8 @@ static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in
             if (rest == NIL) {
                 return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
             }
-            return eval_quasiquote(L, lisp_car(rest), env, 1);
+            Environment *scope = (L->macro_expansion != NULL) ? current_template_scope(L) : NULL;
+            return eval_quasiquote(L, lisp_car(rest), env, 1, scope, 0);
         }
 
         if (first == sym_if) {
@@ -278,6 +405,8 @@ static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in
             LISP_CDR(tail) = new_cons;
             tail = new_cons;
         }
+        if (lisp_object_has_alias(evaled))
+            lisp_mark_cons_chain(evaled_args);
 
         args = lisp_cdr(args);
     }
@@ -405,7 +534,7 @@ static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env)
                                          value);
         }
     } else {
-        updated = env_set(env, sym, value);
+        updated = env_set_symbol(env, sym, value);
     }
 
     if (!updated) {
@@ -723,11 +852,21 @@ static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env)
 
 /* Evaluate a quasiquote template. LEVEL is the number of open backquotes
  * (1 for the outermost template). A nested quasiquote adds one level and an
- * unquote removes one; evaluation happens only when the level reaches zero. */
-static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level)
+ * unquote removes one; evaluation happens only when the level reaches zero.
+ *
+ * While a macro is expanding (RENAME_SCOPE != NULL), symbols written
+ * literally in the template become per-expansion aliases remembering
+ * RENAME_SCOPE. Unquoted values are inserted untouched. Inside (quote ...)
+ * literal symbols are not renamed (IN_QUOTE). */
+static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level,
+                                   Environment *rename_scope, int in_quote)
 {
-    /* Base cases: atoms are returned as-is */
+    int renaming = (L->macro_expansion != NULL && rename_scope != NULL);
+
+    /* Base cases: atoms are returned as-is (template symbols become aliases) */
     if (expr == NIL || LISP_TYPE(expr) != LISP_CONS) {
+        if (renaming && !in_quote && should_rename_symbol(expr))
+            return make_template_alias(L, expr, rename_scope);
         return expr;
     }
 
@@ -740,12 +879,13 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
             return lisp_raise_typed(L, sym_program_error, "unquote requires an argument");
         }
         if (level <= 1) {
-            /* Evaluate the unquoted expression */
+            /* Evaluate the unquoted expression; its value is not renamed. */
             return lisp_eval_internal(L, lisp_car(rest), env, 0);
         }
         /* Still inside an inner quasiquote: keep the unquote form, with its
          * argument processed one level down. */
-        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1,
+                                            rename_scope, in_quote);
         return lisp_make_cons(sym_unquote, lisp_make_cons(inner, NIL));
     }
 
@@ -755,7 +895,8 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
         if (rest == NIL) {
             return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
         }
-        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level + 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level + 1,
+                                            rename_scope, in_quote);
         return lisp_make_cons(sym_quasiquote, lisp_make_cons(inner, NIL));
     }
 
@@ -769,7 +910,8 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
             return lisp_raise_typed(L, sym_program_error,
                                     "unquote-splicing requires an argument");
         }
-        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1,
+                                            rename_scope, in_quote);
         return lisp_make_cons(sym_unquote_splicing, lisp_make_cons(inner, NIL));
     }
 
@@ -784,43 +926,40 @@ static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, 
             /* Evaluate the splice expression */
             LispObject *splice_value = lisp_eval_internal(L, lisp_car(splice_rest), env, 0);
             /* Append the rest of the quasiquoted list */
-            LispObject *rest_result = eval_quasiquote(L, lisp_cdr(expr), env, level);
-            /* Splice the evaluated list into the result */
-            if (splice_value == NIL) {
-                return rest_result;
-            }
-            /* Copy and append splice_value list to rest_result */
-            LispObject *result = NIL;
-            LispObject *tail = NULL;
+            LispObject *rest_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
+                                                      rename_scope, in_quote);
+            /* Copy the spliced elements into fresh cells ahead of the rest.
+             * Building forward from a reversed element list lets every new
+             * cons compute its HAS_ALIAS flag from its children. */
+            LispObject *reversed = NIL;
             LispObject *current = splice_value;
-
-            /* Copy each element from splice_value */
-            while (current != NIL && LISP_TYPE(current) == LISP_CONS) {
-                LispObject *new_cons = lisp_make_cons(lisp_car(current), NIL);
-                if (result == NIL) {
-                    result = new_cons;
-                    tail = new_cons;
-                } else {
-                    LISP_CDR(tail) = new_cons;
-                    tail = new_cons;
-                }
+            while (current != NIL && current != NULL && LISP_TYPE(current) == LISP_CONS) {
+                reversed = lisp_make_cons(lisp_car(current), reversed);
                 current = lisp_cdr(current);
             }
-
-            /* Append the rest */
-            if (tail != NULL) {
-                LISP_CDR(tail) = rest_result;
-            } else {
-                result = rest_result;
+            LispObject *result = rest_result;
+            while (reversed != NIL && reversed != NULL && LISP_TYPE(reversed) == LISP_CONS) {
+                result = lisp_make_cons(lisp_car(reversed), result);
+                reversed = lisp_cdr(reversed);
             }
             return result;
         }
     }
 
-    /* Recursively process the car and cdr */
-    LispObject *car_result = eval_quasiquote(L, first, env, level);
+    /* (quote ...) in a template: literal symbols inside stay plain, while
+     * unquotes are still processed normally. */
+    if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_quote) {
+        LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
+                                                 rename_scope, 1);
+        return lisp_make_cons(first, cdr_result);
+    }
 
-    LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level);
+    /* Recursively process the car and cdr */
+    LispObject *car_result = eval_quasiquote(L, first, env, level,
+                                             rename_scope, in_quote);
+
+    LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level,
+                                             rename_scope, in_quote);
 
     /* Rebuild the cons cell */
     return lisp_make_cons(car_result, cdr_result);
@@ -870,9 +1009,25 @@ static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, En
         return lisp_raise_typed(L, sym_program_error, "Too many arguments to macro");
     }
 
+    /* Evaluate the macro body inside a rename context. Backquotes evaluated
+     * here (including in helper functions the body calls) produce aliases.
+     * A signal that unwinds past here restores L->macro_expansion from the
+     * catching EvalFrame's snapshot; the normal path restores it below. */
+    MacroExpansion ctx;
+    ctx.parent = (MacroExpansion *)L->macro_expansion;
+    ctx.renames = NULL;
+    L->macro_expansion = &ctx;
+
+    const char *macro_name = LISP_MACRO_NAME(macro) ? LISP_MACRO_NAME(macro) : "macro";
+    push_call_frame_closure(L, macro_name, LISP_MACRO_CLOSURE(macro));
+
     /* Evaluate body (implicit progn) and return the result */
     /* This is the expansion, not the final result */
-    return eval_progn(L, LISP_MACRO_BODY(macro), new_env, 0);
+    LispObject *result = eval_progn(L, LISP_MACRO_BODY(macro), new_env, 0);
+
+    pop_call_frame(L);
+    L->macro_expansion = ctx.parent;
+    return result;
 }
 
 static LispObject *reverse_list(LispObject *list)
@@ -947,6 +1102,8 @@ static LispObject *eval_named_let(Lisp *L, LispObject *name, LispObject *binding
             LISP_CDR(args_tail) = lisp_make_cons(value, NIL);
             args_tail = LISP_CDR(args_tail);
         }
+        if (lisp_object_has_alias(value))
+            lisp_mark_cons_chain(args);
         init_exprs = lisp_cdr(init_exprs);
     }
 
@@ -1241,6 +1398,8 @@ static int case_value_equal(LispObject *a, LispObject *b)
     case LISP_STRING:
         return strcmp(LISP_STR_VAL(a), LISP_STR_VAL(b)) == 0;
     case LISP_SYMBOL:
+        /* Aliases compare as their original symbols. */
+        return lisp_symbols_same(a, b);
     case LISP_KEYWORD:
         return a == b;
     case LISP_BOOLEAN:
@@ -1419,7 +1578,7 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
         }
 
         /* Push call frame for lambda */
-        push_call_frame(L, frame_name);
+        push_call_frame_closure(L, frame_name, LISP_LAMBDA_CLOSURE(func));
 
         /* Bind parameters (with optional and rest support) */
         int required_count = LISP_LAMBDA_REQUIRED_COUNT(func);
@@ -1523,7 +1682,7 @@ static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environmen
             }
 
             /* Push call frame for tail-called lambda */
-            push_call_frame(L, tail_frame_name);
+            push_call_frame_closure(L, tail_frame_name, LISP_LAMBDA_CLOSURE(tail_func));
 
             /* Bind parameters (with optional and rest support) */
             int tail_required_count = LISP_LAMBDA_REQUIRED_COUNT(tail_func);

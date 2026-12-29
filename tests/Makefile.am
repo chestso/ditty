@@ -351,6 +351,7 @@ TESTS = \
     advanced/let_star.lisp \
     advanced/lisp-fmt.lisp \
     advanced/load.lisp \
+    advanced/macro_hygiene.lisp \
     advanced/macros.lisp \
     advanced/named_functions.lisp \
     advanced/optional-parameters.lisp \
@@ -489,6 +490,7 @@ EXTRA_DIST = \
     advanced/let_star.lisp \
     advanced/lisp-fmt.lisp \
     advanced/load.lisp \
+    advanced/macro_hygiene.lisp \
     advanced/macros.lisp \
     advanced/named_functions.lisp \
     advanced/optional-parameters.lisp \

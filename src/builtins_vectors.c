@@ -23,6 +23,8 @@ static LispObject *builtin_make_vector(Lisp *L, LispObject *args, Environment *e
         }
         /* Set the size to match the capacity when initializing */
         LISP_VECTOR_SIZE(vec) = size;
+        if (lisp_object_has_alias(init_val))
+            LISP_OBJECT_FLAGS(vec) |= LISP_FLAG_HAS_ALIAS;
     }
 
     return vec;
@@ -82,6 +84,8 @@ static LispObject *builtin_vector_set_bang(Lisp *L, LispObject *args, Environmen
     LispObject *value = lisp_car(lisp_cdr(lisp_cdr(args)));
     LISP_VECTOR_ITEMS(vec_obj)
     [idx] = value;
+    if (lisp_object_has_alias(value))
+        LISP_OBJECT_FLAGS(vec_obj) |= LISP_FLAG_HAS_ALIAS;
     return value;
 }
 
@@ -111,6 +115,8 @@ static LispObject *builtin_vector_push_bang(Lisp *L, LispObject *args, Environme
     [LISP_VECTOR_SIZE(vec_obj)] = value;
     LISP_VECTOR_SIZE(vec_obj)
     ++;
+    if (lisp_object_has_alias(value))
+        LISP_OBJECT_FLAGS(vec_obj) |= LISP_FLAG_HAS_ALIAS;
     return value;
 }
 

@@ -401,8 +401,10 @@ static LispObject *builtin_package_save(Lisp *L, LispObject *args, Environment *
         ENV_FOR_EACH_BINDING(e, binding)
         {
             if (binding->package == target_pkg) {
-                /* Skip *package* itself */
+                /* Skip *package* itself and macro-private alias bindings. */
                 if (binding->symbol == LISP_SYM_VAL(sym_star_package_star))
+                    continue;
+                if (binding->symbol->base != NULL || binding->symbol->uninterned)
                     continue;
                 LispObject *pair = lisp_make_cons(lisp_make_string(binding->symbol->name), binding->value);
                 bindings = lisp_make_cons(pair, bindings);
@@ -785,6 +787,8 @@ static LispObject *builtin_use_package(Lisp *L, LispObject *args, Environment *e
         ENV_FOR_EACH_BINDING(e, binding)
         {
             if (binding->package == src_pkg) {
+                if (binding->symbol->base != NULL || binding->symbol->uninterned)
+                    continue;
                 LispObject *sym = lisp_intern(L, binding->symbol->name);
                 if (is_symbol_exported(L, src_pkg->name, sym)) {
                     /* Only define if no binding exists yet (any package).
@@ -825,6 +829,8 @@ static LispObject *builtin_package_symbols(Lisp *L, LispObject *args, Environmen
         ENV_FOR_EACH_BINDING(e, binding)
         {
             if (binding->package == target_pkg) {
+                if (binding->symbol->base != NULL || binding->symbol->uninterned)
+                    continue;
                 LispObject *sym = lisp_intern(L, binding->symbol->name);
                 LispObject *pair = lisp_make_cons(sym, binding->value);
                 result = lisp_make_cons(pair, result);

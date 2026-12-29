@@ -268,6 +268,42 @@ static void test_interrupt_flag_checked_directly(void)
     lisp_free(L);
 }
 
+static void test_macro_hygiene_c_api(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    LispObject *out = NULL;
+
+    ASSERT_EQ(lisp_try_eval_string(L, "(defmacro hq-inner (x) `(quote ,x))", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(defmacro hq-outer () `(hq-inner probe))", &out), LISP_OK);
+
+    /* Quote strips aliases: the C host receives the ordinary interned symbol. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(hq-outer)", &out), LISP_OK);
+    ASSERT_EQ(LISP_TYPE(out), LISP_SYMBOL);
+    ASSERT_EQ(out, lisp_intern(L, "probe"));
+    ASSERT_TRUE(LISP_SYM_VAL(out)->base == NULL);
+    ASSERT_TRUE(LISP_SYM_VAL(out)->uninterned == 0);
+
+    /* Gensyms are distinct uninterned symbol objects. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(list (gensym) (gensym))", &out), LISP_OK);
+    LispObject *g1 = LISP_CAR(out);
+    LispObject *g2 = LISP_CAR(LISP_CDR(out));
+    ASSERT_EQ(LISP_TYPE(g1), LISP_SYMBOL);
+    ASSERT_EQ(LISP_TYPE(g2), LISP_SYMBOL);
+    ASSERT_TRUE(g1 != g2);
+    ASSERT_TRUE(LISP_SYM_VAL(g1)->base == NULL);
+    ASSERT_TRUE(LISP_SYM_VAL(g1)->uninterned == 1);
+    ASSERT_TRUE(LISP_SYM_VAL(g2)->uninterned == 1);
+
+    /* Quote keeps a gensym symbol as itself. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(let ((g (gensym))) (eval (list 'quote g)))", &out), LISP_OK);
+    ASSERT_EQ(LISP_TYPE(out), LISP_SYMBOL);
+    ASSERT_TRUE(LISP_SYM_VAL(out)->base == NULL);
+    ASSERT_TRUE(LISP_SYM_VAL(out)->uninterned == 1);
+
+    lisp_free(L);
+}
+
 int main(void)
 {
     RUN_TEST(test_two_interpreters_define_one_name_differently);
@@ -277,6 +313,7 @@ int main(void)
     RUN_TEST(test_lisp_free_after_explicit_close);
     RUN_TEST(test_interrupt_stops_endless_loop);
     RUN_TEST(test_interrupt_flag_checked_directly);
+    RUN_TEST(test_macro_hygiene_c_api);
     TEST_SUMMARY();
     return 0;
 }

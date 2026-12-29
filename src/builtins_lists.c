@@ -78,6 +78,8 @@ static LispObject *builtin_set_car_bang(Lisp *L, LispObject *args, Environment *
     }
 
     LISP_CAR(pair) = value;
+    if (lisp_object_has_alias(value))
+        LISP_OBJECT_FLAGS(pair) |= LISP_FLAG_HAS_ALIAS;
     return value;
 }
 
@@ -94,6 +96,8 @@ static LispObject *builtin_set_cdr_bang(Lisp *L, LispObject *args, Environment *
     }
 
     LISP_CDR(pair) = value;
+    if (lisp_object_has_alias(value))
+        LISP_OBJECT_FLAGS(pair) |= LISP_FLAG_HAS_ALIAS;
     return value;
 }
 
@@ -300,8 +304,9 @@ int objects_equal_recursive(LispObject *a, LispObject *b)
         return strcmp(LISP_STR_VAL(a), LISP_STR_VAL(b)) == 0;
 
     case LISP_SYMBOL:
-        /* Symbols are interned, so pointer equality should work, but compare names for safety */
-        return strcmp(LISP_SYM_VAL(a)->name, LISP_SYM_VAL(b)->name) == 0;
+        /* Symbols are interned (gensyms are not); compare original identities
+         * so macro-hygiene aliases match plain symbols. */
+        return lisp_symbols_same(a, b);
 
     case LISP_BOOLEAN:
         return LISP_BOOL_VAL(a) == LISP_BOOL_VAL(b);
@@ -364,7 +369,15 @@ int objects_equal_recursive(LispObject *a, LispObject *b)
     }
 }
 
-static int eq_pointer(LispObject *a, LispObject *b) { return a == b; }
+/* Identity equality where symbols (including aliases) match their originals. */
+static int eq_symbol_or_pointer(LispObject *a, LispObject *b)
+{
+    if (a == b)
+        return 1;
+    if (LISP_TYPE(a) == LISP_SYMBOL && LISP_TYPE(b) == LISP_SYMBOL)
+        return lisp_symbols_same(a, b);
+    return 0;
+}
 
 static LispObject *alist_find(Lisp *L, LispObject *key, LispObject *alist,
                               int (*eq)(LispObject *, LispObject *),
@@ -399,7 +412,7 @@ static LispObject *builtin_assq(Lisp *L, LispObject *args, Environment *env)
     (void)env;
     CHECK_ARGS_2("assq");
     return alist_find(L, lisp_car(args), lisp_car(lisp_cdr(args)),
-                      eq_pointer, "assq");
+                      eq_symbol_or_pointer, "assq");
 }
 
 static LispObject *builtin_assv(Lisp *L, LispObject *args, Environment *env)
@@ -488,7 +501,9 @@ static LispObject *builtin_memq(Lisp *L, LispObject *args, Environment *env)
         }
 
         LispObject *elem = lisp_car(list);
-        if (item == elem) {
+        if (item == elem ||
+            (LISP_TYPE(item) == LISP_SYMBOL && LISP_TYPE(elem) == LISP_SYMBOL &&
+             lisp_symbols_same(item, elem))) {
             return list;
         }
 
