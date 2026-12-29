@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_http $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -31,7 +31,8 @@ test_sf_kind_CPPFLAGS = \
 test_sf_kind_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_file_utils_SOURCES = test_file_utils.c
 test_file_utils_CPPFLAGS = \
@@ -43,7 +44,8 @@ test_file_utils_CPPFLAGS = \
 test_file_utils_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_utf16_SOURCES = test_utf16.c
 test_utf16_CPPFLAGS = \
@@ -55,7 +57,25 @@ test_utf16_CPPFLAGS = \
 test_utf16_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
+
+test_http_SOURCES = test_http.c
+test_http_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    -I$(top_builddir) \
+    -DHAVE_CONFIG_H \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)
+test_http_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 # Flare unit tests
 AM_FLARE_CPPFLAGS = \
@@ -68,7 +88,8 @@ AM_FLARE_CPPFLAGS = \
 AM_FLARE_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_token_type_SOURCES = test_token_type.c
 test_token_type_CPPFLAGS = $(AM_FLARE_CPPFLAGS)
@@ -116,7 +137,8 @@ test_repl_completeness_CPPFLAGS = \
 test_repl_completeness_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_auto_indent_SOURCES = test_auto_indent.c
 test_auto_indent_CPPFLAGS = \
@@ -128,7 +150,8 @@ test_auto_indent_CPPFLAGS = \
 test_auto_indent_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS)
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_history_SOURCES = test_history.c ../cli/history.c
 test_history_CPPFLAGS = \
@@ -143,7 +166,8 @@ test_history_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(NACRE_LIBS)
+    $(NACRE_LIBS) \
+    $(TLS_LIBS)
 
 test_repl_app_SOURCES = test_repl_app.c ../cli/repl_app.c
 test_repl_app_CPPFLAGS = \
@@ -158,7 +182,8 @@ test_repl_app_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(NACRE_LIBS)
+    $(NACRE_LIBS) \
+    $(TLS_LIBS)
 
 # Force ditty_version.h to exist before test objects compile
 $(test_sf_kind_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -166,6 +191,7 @@ $(test_repl_completeness_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_auto_indent_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_file_utils_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
 if HAVE_NACRE
 $(test_repl_app_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -261,6 +287,7 @@ TESTS = \
     test_auto_indent \
     test_file_utils \
     test_utf16 \
+    test_http \
     $(FLARE_TESTS) \
     $(NACRE_TESTS)
 if HOST_WINDOWS
@@ -288,6 +315,7 @@ EXTRA_DIST = \
     test_auto_indent.c \
     test_file_utils.c \
     test_utf16.c \
+    test_http.c \
     test_repl_app.c \
     flare_testkit.h \
     test-helpers.lisp \
@@ -384,5 +412,7 @@ EXTRA_DIST = \
     fixtures/terminal_write.lisp \
     fixtures/terminal_write_large.lisp \
     fixtures/win_conpty_app.lisp \
+    fixtures/http_test_cert.pem \
+    fixtures/http_test_key.pem \
     test_win_conpty.c \
     test_win_conpty.sh

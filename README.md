@@ -19,6 +19,7 @@ for testing and demonstration.
 - **Embeddable C library** — `libditty.a` has no dependency on the terminal UI and can be linked into any C project
 - **Lisp language** — Lexical scoping, tail call optimization, macros, packages, libraries, a condition system, and PCRE2 regexes
 - **Syntax highlighting** — Flare, a runtime-driven highlighting module with Lisp and CommonMark lexers, four built-in styles, and a `flare` CLI
+- **HTTP(S) client** — callback-driven, non-blocking HTTP/1.1 with gzip/deflate, redirects and mbedTLS (optional)
 - **Interactive REPL** — Inline terminal REPL with live highlighting, multi-line editing, auto-indent, history, and completion
 - **Emacs major mode** — `ditty-mode.el` for editing ditty source
 
@@ -51,6 +52,7 @@ Third-party libraries ditty builds against, all under permissive licenses:
 
 - [Boehm GC](https://github.com/ivmai/bdwgc) — conservative garbage collector used for automatic memory management
 - [PCRE2](https://github.com/PCRE2Project/pcre2) — regular expression engine
+- [mbedTLS](https://github.com/Mbed-TLS/mbedtls) — optional TLS backend for the HTTP client (all platforms)
 
 ## License
 
