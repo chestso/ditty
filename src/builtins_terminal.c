@@ -1,4 +1,7 @@
 #include "builtins_internal.h"
+#include "handle_wait.h"
+#include "ditty/net.h"
+#include "ditty_clock.h"
 
 #include <signal.h>
 
@@ -662,17 +665,195 @@ static LispObject *builtin_terminal_resized_p(Lisp *L, LispObject *args, Environ
     return NIL;
 }
 
-/* terminal-wait: block until input, a resize, or the timeout (ms). Returns
- * one of the symbols resize, input, timeout. */
+/* terminal-wait with handles: wait on stdin, resize, the timeout and every
+ * pollable handle together. Returns resize/input/timeout, or the list of
+ * ready handles. */
+#ifdef _WIN32
+#define WIN_HANDLE_WAIT_SLICE_MS 25
+
+static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
+                                         LispObject *handles)
+{
+    LispWaitHandle *ws = NULL;
+    (void)lisp_wait_prepare(L, handles, "terminal-wait", &ws);
+    if (!L->wait_handles)
+        return lisp_raise_typed(L, sym_type_error,
+                                "terminal-wait: no waitable handles are registered");
+    win_resolve_streams();
+    double deadline = 0.0;
+    if (timeout >= 0)
+        deadline = ditty_monotonic_seconds() + (double)timeout / 1000.0;
+    int waited = 0;
+    for (;;) {
+        if (L->interrupted) {
+            L->interrupted = 0;
+            return lisp_raise_error(L, "Interrupted");
+        }
+        if (stdin_is_file ||
+            (conin == INVALID_HANDLE_VALUE && stdin_pipe == INVALID_HANDLE_VALUE))
+            return lisp_intern(L, "input");
+        if (win_input_pending())
+            return lisp_intern(L, "input");
+        win_poll_size();
+        if (winch_flag) {
+            winch_flag = 0;
+            return lisp_intern(L, "resize");
+        }
+        int slice = WIN_HANDLE_WAIT_SLICE_MS;
+        if (timeout >= 0) {
+            int left = ditty_until_ms(deadline);
+            if (left <= 0 && waited)
+                return lisp_intern(L, "timeout");
+            if (left < 0)
+                left = 0;
+            if (left < slice)
+                slice = left;
+        }
+        LispObject *ready =
+            L->wait_handles(L, handles, slice, "terminal-wait");
+        waited = 1;
+        if (ready != NIL)
+            return ready;
+    }
+}
+#else
+static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
+                                         LispObject *handles)
+{
+    LispWaitHandle *ws = NULL;
+    int n = lisp_wait_prepare(L, handles, "terminal-wait", &ws);
+    int *ready = GC_malloc_atomic(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    struct pollfd *fds =
+        GC_malloc_atomic(sizeof(struct pollfd) * (size_t)(n + 2));
+    double deadline = 0.0;
+    if (timeout >= 0)
+        deadline = ditty_monotonic_seconds() + (double)timeout / 1000.0;
+    int waited = 0;
+    for (;;) {
+        if (L->interrupted) {
+            L->interrupted = 0;
+            return lisp_raise_error(L, "Interrupted");
+        }
+        ensure_winch_handler();
+        if (winch_flag) {
+            winch_flag = 0;
+            drain_winch_pipe();
+            return lisp_intern(L, "resize");
+        }
+        int any = 0;
+        int bound_ms = -1;
+        for (int i = 0; i < n; i++) {
+            ready[i] = 0;
+            if (lisp_wait_handle_ready(&ws[i])) {
+                ready[i] = 1;
+                any = 1;
+                continue;
+            }
+            if (ws[i].poll->wait_ms) {
+                int d = ws[i].poll->wait_ms(ws[i].ptr);
+                if (d > 0 && (bound_ms < 0 || d < bound_ms))
+                    bound_ms = d;
+            }
+        }
+        int ms;
+        if (any) {
+            /* A handle is already ready: still check stdin and resize with a
+             * zero timeout, so input keeps its usual priority over handles. */
+            ms = 0;
+        } else {
+            ms = -1;
+            if (timeout >= 0) {
+                ms = ditty_until_ms(deadline);
+                if (ms <= 0 && waited)
+                    return lisp_intern(L, "timeout");
+                if (ms < 0)
+                    ms = 0;
+            }
+            if (bound_ms >= 0 && (ms < 0 || bound_ms < ms))
+                ms = bound_ms;
+            /* Short slices keep interrupt checks responsive. */
+            if (ms < 0 || ms > 100)
+                ms = 100;
+        }
+        int nf = 0;
+        fds[nf].fd = STDIN_FILENO;
+        fds[nf].events = POLLIN;
+        fds[nf].revents = 0;
+        nf++;
+        int winch_idx = -1;
+        if (winch_pipe[0] >= 0) {
+            winch_idx = nf;
+            fds[nf].fd = winch_pipe[0];
+            fds[nf].events = POLLIN;
+            fds[nf].revents = 0;
+            nf++;
+        }
+        int hbase = nf;
+        for (int i = 0; i < n; i++) {
+            fds[hbase + i].fd = -1;
+            fds[hbase + i].events = 0;
+            fds[hbase + i].revents = 0;
+            if (!ws[i].poll->source)
+                continue;
+            unsigned interest = 0;
+            intptr_t sock = ws[i].poll->source(ws[i].ptr, &interest);
+            if (sock < 0 || !interest)
+                continue;
+            fds[hbase + i].fd = (int)sock;
+            if (interest & DITTY_IO_READ)
+                fds[hbase + i].events |= POLLIN;
+            if (interest & DITTY_IO_WRITE)
+                fds[hbase + i].events |= POLLOUT;
+        }
+        int rc = poll(fds, (nfds_t)(hbase + n), ms);
+        waited = 1;
+        if (rc < 0) {
+            if (errno == EINTR)
+                continue;
+            return lisp_raise_error(L, "terminal-wait: poll failed");
+        }
+        if (rc == 0) {
+            if (any)
+                return lisp_wait_ready_list(ws, ready, n);
+            continue;
+        }
+        if (winch_idx >= 0 && fds[winch_idx].revents != 0) {
+            winch_flag = 0;
+            drain_winch_pipe();
+            return lisp_intern(L, "resize");
+        }
+        if (fds[0].revents != 0)
+            return lisp_intern(L, "input");
+        for (int i = 0; i < n; i++) {
+            if (fds[hbase + i].fd >= 0 && fds[hbase + i].revents != 0)
+                ready[i] = 1;
+        }
+        for (int i = 0; i < n; i++) {
+            if (ready[i]) {
+                any = 1;
+                break;
+            }
+        }
+        if (any)
+            return lisp_wait_ready_list(ws, ready, n);
+    }
+}
+#endif
+
+/* terminal-wait: block until input, a resize, a waitable handle, or the
+ * timeout (ms). Without handles returns resize, input or timeout; with a
+ * handle list returns those symbols or the list of ready handles. */
 static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
 
     /* -1 means "no timeout". */
     long long timeout = -1;
+    LispObject *handles = NIL;
 
-    if (args != NIL) {
-        LispObject *arg = LISP_CAR(args);
+    LispObject *rest = args;
+    if (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
+        LispObject *arg = LISP_CAR(rest);
         if (arg != NIL) {
             if (LISP_TYPE(arg) != LISP_INTEGER)
                 return lisp_raise_typed(L, sym_type_error, "terminal-wait: timeout must be a non-negative integer, or nil");
@@ -680,7 +861,17 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
             if (timeout < 0)
                 return lisp_raise_typed(L, sym_type_error, "terminal-wait: timeout cannot be negative");
         }
+        rest = LISP_CDR(rest);
     }
+    if (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
+        handles = LISP_CAR(rest);
+        rest = LISP_CDR(rest);
+    }
+    if (rest != NIL)
+        return lisp_raise_typed(L, sym_program_error, "terminal-wait takes at most 2 arguments");
+
+    if (handles != NIL)
+        return terminal_wait_handles(L, timeout, handles);
 
 #ifdef _WIN32
     win_resolve_streams();
@@ -693,6 +884,10 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
 
     ULONGLONG start = GetTickCount64();
     for (;;) {
+        if (L->interrupted) {
+            L->interrupted = 0;
+            return lisp_raise_error(L, "Interrupted");
+        }
         if (win_input_pending())
             return lisp_intern(L, "input");
         win_poll_size();
@@ -722,6 +917,10 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
     ensure_winch_handler();
 
     for (;;) {
+        if (L->interrupted) {
+            L->interrupted = 0;
+            return lisp_raise_error(L, "Interrupted");
+        }
         if (winch_flag) {
             winch_flag = 0;
             drain_winch_pipe();

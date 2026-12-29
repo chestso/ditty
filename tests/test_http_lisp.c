@@ -760,6 +760,51 @@ static void test_http_redirect_and_secret_headers(void)
     lisp_free(L);
 }
 
+/* http streams are pollable handles: net:wait and terminal-wait accept
+ * them, and readiness covers buffered body data and the request socket. */
+static void test_http_stream_net_wait(void)
+{
+    const unsigned char body[] = "streamed";
+    unsigned char reply[512];
+    size_t rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK",
+                             "content-type: text/plain\r\n", body,
+                             sizeof(body) - 1);
+    Handler h;
+    memset(&h, 0, sizeof(h));
+    h.expect_method = "GET";
+    h.expect_path = "/wait";
+    h.reply = reply;
+    h.reply_len = rlen;
+    LoopServer srv = server_start(&h);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L);
+    lisp_register_net(L);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/wait", srv.port);
+    define_string(L, "url", url);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define s (http:open url)) "
+        "  (define ws (net:wait (list s) 3000)) "
+        "  (define ws-ok (and (= (length ws) 1) (eq? (car ws) s))) "
+        "  (define r (http:response s)) "
+        "  (define body (http:read s)) "
+        "  (define eof (http:read s)) "
+        "  (http:close s) "
+        "  (list ws-ok (alist-get 'status r) body eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 2)), "streamed");
+    ASSERT_EQ(nth(out, 3), NIL);
+
+    server_expect_ok(srv);
+    lisp_free(L);
+}
+
 #endif /* !_WIN32 */
 
 int main(void)
@@ -773,6 +818,7 @@ int main(void)
     RUN_TEST(test_http_stream_split_utf8);
     RUN_TEST(test_http_stream_early_close);
     RUN_TEST(test_http_redirect_and_secret_headers);
+    RUN_TEST(test_http_stream_net_wait);
 #endif
     TEST_SUMMARY();
 }

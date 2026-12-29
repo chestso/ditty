@@ -72,3 +72,16 @@
  "terminal-wait should reject a negative timeout")
 (assert-error (terminal-wait "x")
  "terminal-wait should reject a non-integer timeout")
+
+;; With a handle list, the return is still a symbol when no handle is ready,
+;; and bad handle lists are rejected before waiting.
+(assert-true
+ (or (eq? (terminal-wait 0 nil) 'timeout) (eq? (terminal-wait 0 nil) 'input)
+     (eq? (terminal-wait 0 nil) 'resize))
+ "terminal-wait nil handles behaves like no handle list")
+
+(assert-error (terminal-wait 0 42) "terminal-wait handles must be a list")
+(assert-error (terminal-wait 0 (list 42))
+ "terminal-wait handles must be waitable handles")
+(assert-error (terminal-wait 0 nil 0)
+ "terminal-wait takes at most 2 arguments")

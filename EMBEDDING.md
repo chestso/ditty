@@ -228,6 +228,7 @@ Defined in `<ditty/lisp_value.h>`. Required for correctness — see [Object repr
 | `LISP_ERROR_MESSAGE(v)`, etc.      | Error fields (follows the boxed-out `ErrorInfo *`)     |
 | `LISP_HANDLE_TYPE(v)`, `LISP_HANDLE_PTR(v)` | Generic handle fields (follows `HandleInfo *`) |
 | `LISP_HANDLE_CLOSED(v)`            | `1` after the handle's resource has been closed       |
+| `LISP_HANDLE_POLL(v)`              | `const LispHandlePoll *` wait interface, or `NULL`    |
 | `LISP_VECTOR_ITEMS(v)`, etc.       | Vector fields                                          |
 | `LISP_BYTEVECTOR_DATA(v)`          | `unsigned char *` bytevector payload                  |
 | `LISP_BYTEVECTOR_LEN(v)`           | `size_t` bytevector length                             |
@@ -296,14 +297,20 @@ shares the same cache.
 `ditty_net_recv()` shared by HTTP and the `net` module.
 
 `lisp_register_net(L)` grants the `net` module: `net:connect`, `net:write`,
-`net:read`, `net:read-line`, `net:start-tls`, `net:close`, `net:connection?`
-and `net:tls-backend`. Connections are generic `LISP_HANDLE` objects created
-with `lisp_make_handle(L, type, ptr, close_fn)`: the close function runs from
-`lisp_handle_close()`, `lisp_free()` or the GC finalizer, and must not allocate
-GC memory or call Lisp. Use after close signals. Each interpreter owns its
-default TLS trust config (`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp
-takes PEM text and uses `ditty_tls_config_new_pem()`, so the module never
-reads files.
+`net:read`, `net:read-line`, `net:wait`, `net:start-tls`, `net:close`,
+`net:connection?` and `net:tls-backend`. Connections are generic `LISP_HANDLE`
+objects created with `lisp_make_handle_poll(L, type, ptr, close_fn, poll)`:
+the close function runs from `lisp_handle_close()`, `lisp_free()` or the GC
+finalizer, and must not allocate GC memory or call Lisp. Use after close
+signals. The optional `LispHandlePoll` table makes a handle waitable by
+`net:wait` and `terminal-wait`: `ready(ptr)` reports data/EOF/buffered TLS
+plaintext, `source(ptr, &interest)` returns the socket and `DITTY_IO_*`
+interest bits, and `wait_ms(ptr)` reports a step deadline (-1 for none). The
+net and http grants also set `L->wait_handles`; `terminal-wait` calls it
+through that pointer so core-only links stay free of socket code on Windows.
+Each interpreter owns its default TLS trust config
+(`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp takes PEM text and uses
+`ditty_tls_config_new_pem()`, so the module never reads files.
 
 `lisp_register_http(L)` grants the `http` module: `http:request` (collect a
 response: an alist with `status`, `headers`, `url` and `body`) and the

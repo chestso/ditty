@@ -8,6 +8,7 @@
  */
 
 #include "builtins_internal.h"
+#include "handle_wait.h"
 #include "ditty/dns.h"
 #include "ditty/net.h"
 #include "ditty/tls.h"
@@ -37,7 +38,8 @@ typedef struct NetConn
     char server_name[NET_HOST_MAX];  /* default SNI / verification name */
     unsigned char buf[NET_BUF_SIZE]; /* shared read buffer */
     size_t buf_len, buf_off;
-    char *line; /* partial line kept across read-line timeouts */
+    unsigned read_interest; /* socket interest for the read path (TLS may want write) */
+    char *line;             /* partial line kept across read-line timeouts */
     size_t line_len, line_cap;
 } NetConn;
 
@@ -160,6 +162,47 @@ static void net_conn_close(void *ptr)
     c->line = NULL;
     free(c);
 }
+
+/* Wait interface: buffered data, decrypted TLS plaintext, EOF or the socket
+ * itself makes the connection ready for reading. */
+static int net_conn_poll_ready(void *ptr)
+{
+    NetConn *c = ptr;
+    if (!c)
+        return 0;
+    if (c->buf_off < c->buf_len)
+        return 1;
+    if (c->eof)
+        return 1;
+    if (c->tls && ditty_tls_pending(c->tls))
+        return 1;
+    return 0;
+}
+
+static intptr_t net_conn_poll_source(void *ptr, unsigned *interest)
+{
+    NetConn *c = ptr;
+    if (!c || c->sock < 0) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    if (interest)
+        *interest = c->read_interest ? c->read_interest : DITTY_IO_READ;
+    return c->sock;
+}
+
+static int net_conn_poll_wait_ms(void *ptr)
+{
+    (void)ptr;
+    return -1; /* net operations carry their own timeout budgets */
+}
+
+static const LispHandlePoll net_conn_poll = {
+    net_conn_poll_ready,
+    net_conn_poll_source,
+    net_conn_poll_wait_ms,
+};
 
 /* Wait for socket interest until DEADLINE. 1 = ready, 0 = deadline expired,
  * -1 = wait error, -2 = interrupted (flag cleared). */
@@ -285,14 +328,17 @@ static int conn_fill_buf(Lisp *L, NetConn *c, double deadline, char *err,
         if (r == 1) {
             c->buf_off = 0;
             c->buf_len = got;
+            c->read_interest = DITTY_IO_READ;
             return 1;
         }
         if (r == 0) {
             c->eof = 1;
+            c->read_interest = DITTY_IO_READ;
             return 0;
         }
         if (r == -1)
             return -1;
+        c->read_interest = interest;
         int w = wait_socket_until(L, c->sock, interest, deadline);
         if (w == -2)
             return -3;
@@ -551,9 +597,11 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
     c->tls_cfg = cfg;
     c->tls_cfg_owned = cfg_owned;
     c->is_tls = use_tls;
+    c->read_interest = DITTY_IO_READ;
     snprintf(c->host, sizeof(c->host), "%s", host);
     snprintf(c->server_name, sizeof(c->server_name), "%s", server_name);
-    return lisp_make_handle(L, NET_CONNECTION_TYPE, c, net_conn_close);
+    return lisp_make_handle_poll(L, NET_CONNECTION_TYPE, c, net_conn_close,
+                                 &net_conn_poll);
 }
 
 /* ---- net:write ---- */
@@ -947,6 +995,36 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
     return handle;
 }
 
+/* ---- net:wait ---- */
+
+static LispObject *builtin_net_wait(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    if (args == NIL)
+        return lisp_raise_typed(L, sym_program_error,
+                                "net:wait requires a list of handles");
+    LispObject *handles = lisp_car(args);
+    long long timeout_ms = -1;
+    LispObject *rest = lisp_cdr(args);
+    if (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
+        LispObject *value = lisp_car(rest);
+        if (value != NIL) {
+            if (LISP_TYPE(value) != LISP_INTEGER)
+                return lisp_raise_typed(L, sym_type_error,
+                                        "net:wait: timeout must be a non-negative integer, or nil");
+            timeout_ms = LISP_INT_VAL(value);
+            if (timeout_ms < 0)
+                return lisp_raise_typed(L, sym_program_error,
+                                        "net:wait: timeout cannot be negative");
+        }
+        rest = lisp_cdr(rest);
+    }
+    if (rest != NIL)
+        return lisp_raise_typed(L, sym_program_error,
+                                "net:wait takes at most 2 arguments");
+    return lisp_wait_handles(L, handles, timeout_ms, "net:wait");
+}
+
 /* ---- net:close / net:connection? / net:tls-backend ---- */
 
 static LispObject *builtin_net_close(Lisp *L, LispObject *args, Environment *env)
@@ -1010,6 +1088,8 @@ static const LispExport net_exports[] = {
       "Read up to :max bytes; returns a bytevector, 'timeout, or nil at EOF." },
     { "read-line", builtin_net_read_line,
       "Read a CR/LF-stripped line; returns a string, 'timeout, or nil at EOF." },
+    { "wait", builtin_net_wait,
+      "Wait until any handle is ready; returns the ready handles or nil on timeout." },
     { "start-tls", builtin_net_start_tls,
       "Upgrade a plain connection to TLS; signals if plaintext is buffered." },
     { "close", builtin_net_close, "Close a net connection." },
@@ -1024,5 +1104,6 @@ void lisp_register_net(Lisp *L)
 {
     if (!L)
         return;
+    L->wait_handles = lisp_wait_handles;
     lisp_define_module(L, "net", net_exports);
 }

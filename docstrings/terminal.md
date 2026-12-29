@@ -28,8 +28,9 @@ so it can be loaded with `require`:
 ### Design rules
 
 - **No blocking waits, no polling.** The loop blocks in exactly one place,
-  `terminal-wait`, which wakes on input, resize, or the next timer deadline.
-  It never calls `sleep` and never spins on `terminal-input-available-p`.
+  `terminal-wait`, which wakes on input, resize, a ready handle, or the next
+  timer deadline. It never calls `sleep` and never spins on
+  `terminal-input-available-p`.
 - **Escape is not guessed with a timeout.** A lone Escape is detected because
   no continuation byte is already available, and the kitty keyboard protocol
   (flag 1, "disambiguate") makes Escape arrive as `ESC [ 27 u`. No timer is
@@ -81,6 +82,7 @@ Every event is an alist. The `type` field decides the shape:
 | `tick`         | -                                                                                                       |
 | `resize`       | `rows`, `cols`                                                                                          |
 | `capabilities` | `caps` (the alist from `terminal-capabilities-from-replies`)                                            |
+| `handle-ready` | `handle` (ready net connection, HTTP stream, or other waitable handle, from `:handles`)                 |
 | `unknown`      | `data` (the raw list of code points)                                                                    |
 
 Key events always carry `mods` and `event`; legacy input reports `0` and
@@ -172,8 +174,14 @@ and returns `nil` after a clean stop or stdin EOF, or the error object.
 - `:probe` (default `#t`) sends the capability probe at start.
 - `:keyboard` (default `#t`) pushes kitty keyboard flags 1 once the probe
   shows support, and pops them during cleanup.
+- `:handles` is a thunk returning a list of waitable handles (net connections,
+  HTTP streams) to wait on alongside stdin. It is called before every wait, so
+  the handler or `:on-idle` can open and close connections. Each ready handle
+  is delivered as a `handle-ready` event with the handle in its `handle`
+  field, one event per ready handle, in input order.
 - `:wait-fn`, `:read-byte-fn`, `:available-fn`, `:tty-p` are test/embedding
-  seams that default to the builtins.
+  seams that default to the builtins. `:wait-fn` is called with the timeout
+  alone when there are no handles, and with `(timeout handles)` otherwise.
 
 When the probe is enabled, the handler receives exactly one `capabilities`
 event (built from the environment alone when stdin is not a terminal),
@@ -357,29 +365,41 @@ a file would corrupt it.
 
 ## `terminal-wait`
 
-Block until input arrives, the terminal is resized, or a timeout expires.
+Block until input arrives, the terminal is resized, a waitable handle becomes
+ready, or a timeout expires.
 
 This is the single blocking point of an event loop: it never polls and never
 sleeps, so the process uses no CPU while idle and reacts to input immediately.
 It does not read any byte itself; after it returns `input`, call `read-byte`.
+It also accepts net connections and HTTP streams (any waitable handle), so a
+terminal event loop can wait on the network and the keyboard together.
 
 ### Parameters
 
 - `timeout-ms` - Optional non-negative integer maximum wait in milliseconds.
   Omitted or `nil` waits forever.
+- `handles` - Optional list of waitable handles (net connections, HTTP
+  streams). An empty or `nil` list behaves as if no handles were given.
 
 ### Returns
 
-One of the symbols:
+Without handles, one of the symbols:
 
 - `resize` - the terminal was resized (pending resize flag cleared)
 - `input` - stdin is readable; this includes end-of-file, which the following
   `read-byte` reports as `nil`
 - `timeout` - the timeout expired with nothing to report
 
-On Windows the wait sleeps in bounded slices of 250 ms even without a
-timeout, re-checking the console size in between: hosts that do not deliver a
-resize event still produce a `resize` wake-up within a slice.
+With a non-empty handle list, a resize or stdin input still returns `resize`
+or `input` as without handles, an expired timeout with nothing ready returns
+`timeout`, and otherwise the result is a non-empty list of the ready handles
+in input order. Readiness includes buffered connection data, decrypted TLS
+plaintext, end of file, readable sockets, and HTTP streams that have a chunk,
+finished, or need their next step.
+
+On Windows the wait sleeps in bounded slices even without a timeout,
+re-checking the console size in between: hosts that do not deliver a resize
+event still produce a `resize` wake-up within a slice.
 
 ### Examples
 
@@ -394,11 +414,17 @@ resize event still produce a `resize` wake-up within a slice.
              (when b (handle-byte b))))
           (#t nil))
     (loop)))
+
+;; Wait for stdin, resize, and a connection together.
+(define ready (terminal-wait 1000 (list conn)))
 ```
 
 ### Errors
 
-Returns an error if the argument is neither a non-negative integer nor `nil`.
+Returns an error if the timeout is neither a non-negative integer nor `nil`,
+or if `handles` is not a list of waitable handles (a closed handle signals
+`network-error` `:closed`). An interpreter interrupt raises an error and
+clears the interrupt flag.
 
 ## `terminal-input-available-p`
 

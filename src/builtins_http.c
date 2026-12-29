@@ -8,6 +8,7 @@
  */
 
 #include "builtins_internal.h"
+#include "handle_wait.h"
 #include "ditty/http.h"
 #include "ditty/dns.h"
 #include "ditty/tls.h"
@@ -712,6 +713,60 @@ static _Noreturn LispObject *stream_raise(Lisp *L, HttpStream *s)
     raise_status(L, s->final_status, s->final_detail);
 }
 
+/* Wait interface: buffered body bytes (at a UTF-8 boundary for text),
+ * a finished request, a step due now, or the request's socket. */
+static int http_stream_poll_ready(void *ptr)
+{
+    HttpStream *s = ptr;
+    if (!s)
+        return 0;
+    if (s->done)
+        return 1;
+    if (s->pending.len > 0) {
+        if (s->binary)
+            return 1;
+        if (utf8_complete_prefix((const unsigned char *)s->pending.p,
+                                 s->pending.len) > 0)
+            return 1;
+    }
+    if (s->req && http_request_wait_ms(s->req) == 0)
+        return 1;
+    return 0;
+}
+
+static intptr_t http_stream_poll_source(void *ptr, unsigned *interest)
+{
+    HttpStream *s = ptr;
+    if (!s || !s->req) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    HttpSource src;
+    if (!http_request_source(s->req, &src) || src.handle < 0 || !src.flags) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    if (interest)
+        *interest = src.flags;
+    return src.handle;
+}
+
+static int http_stream_poll_wait_ms(void *ptr)
+{
+    HttpStream *s = ptr;
+    if (!s || !s->req || s->done)
+        return -1;
+    return http_request_wait_ms(s->req);
+}
+
+static const LispHandlePoll http_stream_poll = {
+    http_stream_poll_ready,
+    http_stream_poll_source,
+    http_stream_poll_wait_ms,
+};
+
 static LispObject *builtin_http_open(Lisp *L, LispObject *args,
                                      Environment *env)
 {
@@ -766,7 +821,8 @@ static LispObject *builtin_http_open(Lisp *L, LispObject *args,
         free(s);
         raise_status(L, early, detail);
     }
-    return lisp_make_handle(L, HTTP_LISP_STREAM_TYPE, s, http_stream_close);
+    return lisp_make_handle_poll(L, HTTP_LISP_STREAM_TYPE, s, http_stream_close,
+                                 &http_stream_poll);
 }
 
 static LispObject *builtin_http_response(Lisp *L, LispObject *args,
@@ -918,5 +974,6 @@ void lisp_register_http(Lisp *L)
 {
     if (!L)
         return;
+    L->wait_handles = lisp_wait_handles;
     lisp_define_module(L, "http", http_exports);
 }

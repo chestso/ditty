@@ -933,12 +933,20 @@ static void handle_finalizer(void *obj, void *cd)
 LispObject *lisp_make_handle(Lisp *L, const char *type, void *ptr,
                              void (*close_fn)(void *))
 {
+    return lisp_make_handle_poll(L, type, ptr, close_fn, NULL);
+}
+
+LispObject *lisp_make_handle_poll(Lisp *L, const char *type, void *ptr,
+                                  void (*close_fn)(void *),
+                                  const LispHandlePoll *poll)
+{
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_HANDLE;
     HandleInfo *info = GC_malloc(sizeof(HandleInfo));
     info->type = GC_strdup(type && *type ? type : "handle");
     info->ptr = ptr;
     info->close_fn = close_fn;
+    info->poll = poll;
     info->node = NULL;
     obj->value.handle = info;
     GC_register_finalizer(obj, handle_finalizer, NULL, NULL, NULL);
