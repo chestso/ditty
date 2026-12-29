@@ -17,22 +17,24 @@ Use the issue trackers on [GitHub](https://github.com/chestso/ditty/issues) or [
 **Linux (Debian/Ubuntu):**
 
 ```bash
-sudo apt-get install libgc-dev libpcre2-dev autoconf automake
+sudo apt-get install libgc-dev libpcre2-dev libmbedtls-dev autoconf automake
 ```
 
 **Linux (Fedora 41+):**
 
 ```bash
-sudo dnf install gc-devel pcre2-devel autoconf automake
+sudo dnf install gc-devel pcre2-devel mbedtls-devel autoconf automake
 ```
 
 **macOS:**
 
 ```bash
-brew install bdw-gc pcre2 autoconf automake
+brew install bdw-gc pcre2 mbedtls autoconf automake
 ```
 
-**Windows (MSYS2 UCRT64):** Same dependencies via `pacman`; ASan is auto-disabled since MinGW lacks libasan. `scripts/build-ucrt64.sh` is available.
+**Windows (MSYS2 UCRT64):** Same dependencies via `pacman` (add `mingw-w64-ucrt-x86_64-mbedtls` for HTTPS); ASan is auto-disabled since MinGW lacks libasan. `scripts/build-ucrt64.sh` is available.
+
+mbedTLS is the only TLS backend on all platforms; when it is not found configure warns and builds plain HTTP (`--with-tls=none` forces that).
 
 ### Build
 

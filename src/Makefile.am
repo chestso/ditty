@@ -10,7 +10,19 @@ lib_LIBRARIES = libditty.a
 BUILT_SOURCES = docstrings.gen.h ditty_version.h
 CLEANFILES = docstrings.gen.h ditty_version.h
 nodist_libditty_a_SOURCES = docstrings.gen.h ditty_version.h
-EXTRA_DIST = builtins_internal.h condition_internal.h
+EXTRA_DIST = \
+    builtins_internal.h \
+    condition_internal.h \
+    http_internal.h \
+    http_connection.h \
+    http_inflate.h \
+    http_idna.h \
+    http_url.h \
+    http_sse.h \
+    http_addr_cache.h \
+    http_addr_policy.h \
+    http_sigpipe.h \
+    http_clock.h
 
 .PHONY: ditty_version_force
 ditty_version.h: ditty_version_force
@@ -54,6 +66,11 @@ DOC_FILES = \
 
 docstrings.gen.h: $(top_srcdir)/scripts/gen-docstrings.sh $(DOC_FILES)
 	$(top_srcdir)/scripts/gen-docstrings.sh $(top_srcdir)/docstrings > docstrings.gen.h.tmp && mv docstrings.gen.h.tmp $@
+
+# TLS backend: mbedTLS, compiled when configure finds it.
+if TLS_MBEDTLS
+TLS_SOURCE = http_tls_mbedtls.c
+endif
 
 # Main lisp library
 libditty_a_SOURCES = \
@@ -105,9 +122,22 @@ libditty_a_SOURCES = \
     flare_source.c \
     flare_writer.c \
     flare_token_source.c \
-    flare_iterator_reflow.c
+    flare_iterator_reflow.c \
+    http_client.c \
+    http_buf.c \
+    http_transport.c \
+    http_socket.c \
+    http_clock.c \
+    http_inflate.c \
+    http_idna.c \
+    http_url.c \
+    http_sse.c \
+    http_addr_cache.c \
+    http_addr_policy.c \
+    $(TLS_SOURCE)
 
 libditty_a_CPPFLAGS = \
     -I$(top_srcdir)/include \
     $(GC_CFLAGS) \
-    $(PCRE2_CFLAGS)
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)

@@ -21,6 +21,7 @@ EXTRA_DIST = \
     ditty.pc.in \
     ditty.desktop.in \
     README.md \
+    HTTP_STACK.md \
     LANGUAGE_GUIDE.md \
     USAGE.md \
     COPYING \

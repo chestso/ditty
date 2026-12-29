@@ -228,6 +228,80 @@ There's one of these per (type, field) pair for boxed-out variants and one per s
 | `env_set(env, sym, value)`                 | Update existing variable             |
 | `env_current_package(env)`                 | Get current package symbol           |
 
+## HTTP(S) client (async, callback-driven)
+
+The HTTP stack is compiled into `libditty.a` and exposed through
+`<ditty/http.h>`. It is a callback-driven, non-blocking HTTP/1.1 client:
+plain HTTP over BSD sockets / Winsock, chunked framing, gzip/deflate
+decoding, redirects and TLS through **mbedTLS on every platform**.
+
+```c
+#include <ditty/http.h>
+
+static void on_headers(void *ud, HttpRequest *req, const HttpHead *head)
+{
+    printf("status %d\n", head->status);
+}
+
+static int on_body(void *ud, HttpRequest *req, const char *data, size_t len)
+{
+    fwrite(data, 1, len, stdout);
+    return 0; /* non-zero aborts with HTTP_ERR_ABORTED */
+}
+
+static void on_done(void *ud, HttpRequest *req, HttpStatus status,
+                    const char *detail)
+{
+    printf("done: %d %s\n", (int)status, detail);
+}
+
+void fetch(const char *url)
+{
+    HttpClientConfig cfg = { .keepalive = 1 };
+    HttpClient *client = http_client_new(&cfg);
+    HttpCallbacks cb = { NULL, on_headers, on_body, on_done };
+    HttpRequestOptions opts = { .url = url, .timeout_ms = 5000 };
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    http_request_run(req); /* blocking convenience; see below for async */
+    http_request_free(req);
+    http_client_free(client);
+}
+```
+
+**The event-loop contract.** Requests never block inside
+`http_request_step()`. A caller with its own event loop drives a request
+with three calls:
+
+- `http_request_step(req)` makes progress and returns `HTTP_PENDING`, or
+  the terminal `HTTP_OK` / `HTTP_ERR_*` status.
+- `http_request_source(req, &src)` reports the socket and interest
+  (`HTTP_IO_READ` / `HTTP_IO_WRITE`, kind `HTTP_SRC_FD` or
+  `HTTP_SRC_SOCKET`) to wait on.
+- `http_request_wait_ms(req)` reports `-1` (purely readiness-driven),
+  `0` (step now) or a positive deadline in milliseconds (connect walk,
+  TLS handshake, or the request's inactivity timeout).
+
+Callbacks fire only from `step()` (or the blocking `http_request_run()`):
+`on_headers` when the response head is parsed (not for intermediate
+redirect hops), `on_body` per decoded body chunk, and `on_done` exactly
+once at the terminal state. This is the seam a future ditty asyncio can
+own; the stack itself invents no event loop or scheduler.
+
+**Memory reuse.** Each `HttpClient` owns a fixed-size idle-connection
+pool and a free list of request objects. Connection request/response-head
+buffers grow geometrically and keep their capacity across exchanges;
+response headers, scratch windows and content-type storage are fixed
+fields; request header sets are copied into a reusable arena. Nothing is
+allocated per read, per chunk or per header. The structs that hold
+callback userdata are `GC_malloc`-allocated, so Boehm GC sees
+`LispObject *` userdata held across an asynchronous request.
+
+**TLS.** mbedTLS is the single TLS backend on Linux, macOS and Windows
+(system trust anchors from the usual PEM bundles on Unix and the Windows
+ROOT certificate store). Set `DITTY_TLS_CA_FILE` to add a private CA or
+self-signed test certificate. Configure with `--with-tls=none` to build
+plain HTTP only; `http_tls_backend_name()` reports the compiled backend.
+
 ## Flare syntax highlighting
 
 Flare is a built-in syntax highlighting module (compiled into `libditty.a`)

@@ -88,6 +88,48 @@ PKG_CHECK_MODULES([GC], [bdw-gc], [],
 PKG_CHECK_MODULES([PCRE2], [libpcre2-8], [],
     [AC_MSG_ERROR([PCRE2 is required. Install with: apt install libpcre2-dev (Debian/Ubuntu), dnf install pcre2-devel (Fedora), or brew install pcre2 (macOS)])])
 
+dnl ------------------------------------------------------------------
+dnl TLS backend: mbedTLS on every platform (one code path).
+dnl
+dnl mbedTLS is optional so the HTTP stack still builds as plain HTTP
+dnl when it is absent: --with-tls=mbedtls makes it required,
+dnl --with-tls=none disables HTTPS; the default tries mbedTLS and
+dnl falls back to plain HTTP with a warning.
+dnl ------------------------------------------------------------------
+AC_ARG_WITH([tls],
+  [AS_HELP_STRING([--with-tls=BACKEND],
+    [TLS backend for HTTPS: mbedtls or none (default: mbedtls when found)])],
+  [with_tls=$withval],
+  [with_tls=auto])
+
+tls_backend=none
+TLS_LIBS=""
+TLS_CFLAGS=""
+if test "x$host_windows" = "xyes"; then
+  TLS_LIBS="-lws2_32"
+fi
+if test "x$with_tls" != "xnone"; then
+  PKG_CHECK_MODULES([MBEDTLS], [mbedtls >= 2.28 mbedx509 mbedcrypto],
+    [tls_backend=mbedtls
+     AC_DEFINE([DITTY_TLS_MBEDTLS], [1], [TLS backend: mbedTLS])
+     TLS_LIBS="$MBEDTLS_LIBS $TLS_LIBS"
+     TLS_CFLAGS="$MBEDTLS_CFLAGS"
+     if test "x$host_windows" = "xyes"; then
+       TLS_LIBS="$TLS_LIBS -lcrypt32"
+     fi
+     AC_MSG_NOTICE([TLS backend: mbedTLS])],
+    [AS_IF([test "x$with_tls" = "xmbedtls"],
+       [AC_MSG_ERROR([--with-tls=mbedtls requested but mbedTLS >= 2.28 not found])],
+       [AC_MSG_WARN([mbedTLS not found — HTTPS disabled, plain HTTP only])])])
+fi
+if test "x$tls_backend" = "xnone" && test "x$with_tls" = "xnone"; then
+  AC_MSG_NOTICE([TLS disabled (--with-tls=none): plain HTTP only])
+fi
+AC_SUBST([TLS_LIBS])
+AC_SUBST([TLS_CFLAGS])
+AM_CONDITIONAL([TLS_MBEDTLS], [test "x$tls_backend" = "xmbedtls"])
+AM_CONDITIONAL([TLS_NONE], [test "x$tls_backend" = "xnone"])
+
 # nacre is optional (enables TUI REPL when available).
 # The floor here and CI's checkout tag move together: this is the release the
 # REPL is built and tested against. The name floor is 0.12.0 - the first
@@ -138,7 +180,7 @@ fi
 AC_SUBST([MATH_LIBS])
 
 # Checks for header files
-AC_CHECK_HEADERS([stdlib.h string.h unistd.h termios.h sys/ioctl.h])
+AC_CHECK_HEADERS([stdlib.h string.h unistd.h termios.h sys/ioctl.h sys/socket.h netdb.h netinet/in.h fcntl.h sys/select.h])
 
 # Checks for typedefs, structures, and compiler characteristics
 AC_TYPE_SIZE_T
