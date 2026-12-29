@@ -31,8 +31,7 @@ test_sf_kind_CPPFLAGS = \
 test_sf_kind_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_file_utils_SOURCES = test_file_utils.c
 test_file_utils_CPPFLAGS = \
@@ -44,8 +43,7 @@ test_file_utils_CPPFLAGS = \
 test_file_utils_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_utf16_SOURCES = test_utf16.c
 test_utf16_CPPFLAGS = \
@@ -57,8 +55,7 @@ test_utf16_CPPFLAGS = \
 test_utf16_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_http_SOURCES = test_http.c
 test_http_CPPFLAGS = \
@@ -111,8 +108,7 @@ AM_FLARE_CPPFLAGS = \
 AM_FLARE_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_token_type_SOURCES = test_token_type.c
 test_token_type_CPPFLAGS = $(AM_FLARE_CPPFLAGS)
@@ -160,8 +156,7 @@ test_repl_completeness_CPPFLAGS = \
 test_repl_completeness_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_auto_indent_SOURCES = test_auto_indent.c
 test_auto_indent_CPPFLAGS = \
@@ -173,8 +168,7 @@ test_auto_indent_CPPFLAGS = \
 test_auto_indent_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 test_history_SOURCES = test_history.c ../cli/history.c
 test_history_CPPFLAGS = \
@@ -189,8 +183,7 @@ test_history_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(NACRE_LIBS) \
-    $(TLS_LIBS)
+    $(NACRE_LIBS)
 
 test_repl_app_SOURCES = test_repl_app.c ../cli/repl_app.c
 test_repl_app_CPPFLAGS = \
@@ -205,8 +198,7 @@ test_repl_app_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS) \
-    $(NACRE_LIBS) \
-    $(TLS_LIBS)
+    $(NACRE_LIBS)
 
 # Force ditty_version.h to exist before test objects compile
 $(test_sf_kind_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -312,6 +304,7 @@ TESTS = \
     test_utf16 \
     test_http \
     $(HTTP_UNIT_TESTS) \
+    test_http_regress \
     $(FLARE_TESTS) \
     $(NACRE_TESTS)
 if HOST_WINDOWS

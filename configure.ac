@@ -178,7 +178,7 @@ fi
 AC_SUBST([MATH_LIBS])
 
 # Checks for header files
-AC_CHECK_HEADERS([stdlib.h string.h unistd.h termios.h sys/ioctl.h sys/socket.h netdb.h netinet/in.h fcntl.h sys/select.h])
+AC_CHECK_HEADERS([stdlib.h string.h unistd.h termios.h sys/ioctl.h])
 
 # Checks for typedefs, structures, and compiler characteristics
 AC_TYPE_SIZE_T

@@ -20,8 +20,7 @@ $(top_builddir)/src/ditty_version.h:
 flare_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
-    $(PCRE2_LIBS) \
-    $(TLS_LIBS)
+    $(PCRE2_LIBS)
 
 flare_DEPENDENCIES = \
     $(top_builddir)/src/libditty.a
