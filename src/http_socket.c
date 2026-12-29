@@ -246,6 +246,7 @@ HttpConnection *http_socket_connect_async(HttpPool *pool, const char *host,
 enum
 {
     CHUNK_SIZE,      /* reading hex size (extensions skipped to EOL) */
+    CHUNK_SIZE_WS,   /* whitespace after the chunk size */
     CHUNK_SIZE_EXT,  /* after ';' in the size line: eat to EOL */
     CHUNK_DATA,      /* streaming chunk_remaining body bytes */
     CHUNK_DATA_CRLF, /* CR LF after the chunk data */
@@ -263,16 +264,20 @@ static int conn_redial(HttpConnection *conn);
 static void reset_response_state(HttpConnection *conn)
 {
     conn->body_started = 0;
-    conn->head_len = 0;
+    http_buf_reset(&conn->head);
+    http_buf_reset(&conn->hdrs);
+    http_buf_reset(&conn->trailer);
+    conn->n_hdrs = 0;
+    conn->framing_bytes = 0;
+    conn->chunk_digits = 0;
+    conn->n_interim = 0;
+    conn->no_body = 0;
     conn->scratch_len = 0;
     conn->pending_len = 0;
     conn->body_read = 0;
     conn->chunk_state = CHUNK_SIZE;
     conn->chunk_remaining = 0;
     conn->trailer_line_empty = 1;
-    conn->trailer_len = 0;
-    conn->resp_hdr_n = 0;
-    conn->resp_head_hdr_n = 0;
     conn->http_minor = 1;
     conn->content_encoding[0] = '\0';
     /* The armed decoder belongs to THIS exchange only: a pooled
@@ -285,7 +290,6 @@ static void reset_response_state(HttpConnection *conn)
     conn->ka_hint_s = 0;
     conn->err = HTTP_OK;
     conn->err_detail[0] = '\0';
-    conn->resp.content_type[0] = '\0';
     conn->resp.status = 0;
     conn->resp.http_minor = 1;
     conn->resp.chunked = 0;
@@ -312,7 +316,7 @@ static int conn_redial(HttpConnection *conn)
 {
     if (!conn->redial_ok)
         return 0;
-    if (conn->body_started || conn->head_len > 0 || conn->scratch_len > 0)
+    if (conn->body_started || conn->head.len > 0 || conn->scratch_len > 0)
         return 0;
     conn->redial_ok = 0; /* one redial per exchange */
     http_connection_close_channel(conn);
@@ -406,6 +410,7 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
     http_buf_add(out, body, body_len);
     if (!http_buf_ok(out))
         return HTTP_ERR_NOMEM;
+    conn->is_head = strcmp(method, "HEAD") == 0;
     reset_response_state(conn);
 
     /* Phase: a connected socket goes straight to draining; an
@@ -477,17 +482,12 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
 /* Response head parsing + body streaming                           */
 /* ---------------------------------------------------------------- */
 
-/* Store one response header line ("Name: value") into the retained
- * set, trimmed, bounded. Used by BOTH the head parser (from its line
- * buffer) and the chunked trailer scanner (from trailer_line), so a
- * trailer is retained exactly like a head header and http_response_header
- * reads either. Silently drops the header when the name is empty or
- * too long, or when the store is full (the cap bounds a verbose peer;
- * the retention contract in transport.h says the first N win). */
+/* Store one response header line ("Name: value"), trimmed. Used by
+ * BOTH the head parser and the chunked trailer scanner, so a trailer is
+ * retained exactly like a head header and http_response_header reads
+ * either. */
 static void resp_hdr_store(HttpConnection *conn, const char *line, size_t llen)
 {
-    if (conn->resp_hdr_n >= HTTP_RESPONSE_HEADERS_MAX)
-        return;
     const char *colon = memchr(line, ':', llen);
     if (!colon)
         return; /* not a header line */
@@ -502,16 +502,13 @@ static void resp_hdr_store(HttpConnection *conn, const char *line, size_t llen)
     }
     while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t'))
         vlen--;
-    if (nlen == 0 || nlen >= HTTP_RESPONSE_HEADER_NAME_MAX)
+    if (memchr(line, '\0', llen) || nlen == 0)
         return;
-    HttpResponseHeader *h = &conn->resp_hdrs[conn->resp_hdr_n];
-    memcpy(h->name, line, nlen);
-    h->name[nlen] = '\0';
-    if (vlen >= HTTP_RESPONSE_HEADER_VALUE_MAX)
-        vlen = HTTP_RESPONSE_HEADER_VALUE_MAX - 1;
-    memcpy(h->value, v, vlen);
-    h->value[vlen] = '\0';
-    conn->resp_hdr_n++;
+    http_buf_add(&conn->hdrs, line, nlen);
+    http_buf_putc(&conn->hdrs, '\0');
+    http_buf_add(&conn->hdrs, v, vlen);
+    http_buf_putc(&conn->hdrs, '\0');
+    conn->n_hdrs++;
 }
 
 /* Is `token` one of a header's comma-separated values (the value
@@ -544,46 +541,19 @@ static int hdr_value_is(const char *line, size_t llen, size_t name_len,
     return 0;
 }
 
-/* Grow the connection's response-head accumulator to hold at least
- * `need` bytes, capped at HTTP_RESPONSE_HEAD_MAX. First allocation is
- * 4096; growth doubles (capacity is reused across exchanges on a pooled
- * connection, like the request buffer). Returns 0, or -1 on OOM. */
-static int head_grow(HttpConnection *conn, size_t need)
-{
-    if (need <= conn->head_cap)
-        return 0;
-    size_t cap = conn->head_cap ? conn->head_cap : 4096;
-    while (cap < need && cap < HTTP_RESPONSE_HEAD_MAX) {
-        if (cap > HTTP_RESPONSE_HEAD_MAX / 2) {
-            cap = HTTP_RESPONSE_HEAD_MAX;
-            break;
-        }
-        cap *= 2;
-    }
-    if (cap > HTTP_RESPONSE_HEAD_MAX)
-        cap = HTTP_RESPONSE_HEAD_MAX;
-    if (cap < need)
-        return -1;
-    char *p = realloc(conn->head, cap);
-    if (!p)
-        return -1;
-    conn->head = p;
-    conn->head_cap = cap;
-    return 0;
-}
-
 /* Parse the response head from conn->head once the blank line is
  * present. Character-level, case-insensitive header names we care
  * about; everything else is skipped. Returns:
  *   0  head parsed, body bytes (if any) moved to scratch
  *   -1 need more bytes (head incomplete)
  *   -2 malformed head
- * Side effects: fills conn->resp (status, content_type, chunked,
- * content_len), sets http_minor, advances head-parsing state. */
+ *   -3 an interim 1xx head was skipped; parse the next head
+ * Side effects: fills conn->resp (status, chunked, content_len), sets
+ * http_minor, advances head-parsing state. */
 static int parse_head(HttpConnection *conn)
 {
-    char *s = conn->head;
-    size_t n = conn->head_len;
+    char *s = conn->head.p;
+    size_t n = conn->head.len;
 
     /* Find the blank line: \r\n\r\n (or tolerant \n\n). Scan
      * character-level; remember: scratch is NUL-safe but not
@@ -612,11 +582,24 @@ static int parse_head(HttpConnection *conn)
         return -2;
     if (s[7] < '0' || s[7] > '9')
         return -2;
+    if (s[9] < '0' || s[9] > '9' || s[10] < '0' || s[10] > '9' ||
+        s[11] < '0' || s[11] > '9')
+        return -2;
     conn->http_minor = s[7] - '0';
     conn->resp.http_minor = conn->http_minor;
     conn->resp.status = (s[9] - '0') * 100 + (s[10] - '0') * 10 + (s[11] - '0');
     if (conn->resp.status < 100 || conn->resp.status > 599)
         return -2;
+    if (conn->resp.status < 200) {
+        if (conn->resp.status == 101 || ++conn->n_interim > 8) {
+            conn_set_err_detail(conn, "unexpected response %d",
+                                conn->resp.status);
+            return -2;
+        }
+        memmove(conn->head.p, conn->head.p + head_end, n - head_end);
+        conn->head.len = n - head_end;
+        return -3; /* parse the next head */
+    }
     /* The verdict's default: HTTP/1.1 is persistent, HTTP/1.0 is not
      * (an explicit `Connection: keep-alive` flips it back). */
     conn->reuse_ok = conn->http_minor >= 1 ? 1 : 0;
@@ -624,7 +607,6 @@ static int parse_head(HttpConnection *conn)
     /* Headers: walk line by line to head_end. */
     conn->resp.chunked = 0;
     conn->resp.content_len = -1;
-    conn->resp.content_type[0] = '\0';
 
     size_t i = 0;
     /* skip the status line */
@@ -632,31 +614,19 @@ static int parse_head(HttpConnection *conn)
         i++;
     i++; /* past \n */
 
-    char line[1024];
     long long cl_seen = 0;
     int have_cl = 0;
     while (i < head_end) {
+        const char *line = s + i;
         size_t llen = 0;
-        int overlong = 0;
         while (i < head_end && s[i] != '\n') {
-            if (llen + 1 < sizeof(line))
-                line[llen++] = s[i++];
-            else {
-                /* Skip the tail WHOLE: a line longer than the line
-                 * buffer used to be split, and the remainder parsed
-                 * as a phantom second header. Nothing a peer sends
-                 * past 1 KiB is a header this client parses; skipping
-                 * it is bounded and cannot desync the framing. */
-                i++;
-                overlong = 1;
-            }
+            i++;
+            llen++;
         }
         i++; /* past \n */
-        /* strip trailing CR */
-        while (llen > 0 && (line[llen - 1] == '\r' || line[llen - 1] == ' ' || line[llen - 1] == '\t'))
+        while (llen > 0 && (line[llen - 1] == '\r' || line[llen - 1] == ' ' ||
+                            line[llen - 1] == '\t'))
             llen--;
-        if (overlong)
-            continue; /* the tail was skipped; there is nothing left */
         if (llen == 0)
             break; /* blank line: end of headers */
 
@@ -713,8 +683,8 @@ static int parse_head(HttpConnection *conn)
                     conn_set_err_detail(conn, "duplicate Content-Encoding");
                     return -2;
                 }
-                if (vlen > HTTP_RESPONSE_HEADER_VALUE_MAX)
-                    vlen = HTTP_RESPONSE_HEADER_VALUE_MAX;
+                if (vlen > sizeof(conn->content_encoding) - 1)
+                    vlen = sizeof(conn->content_encoding) - 1;
                 memcpy(conn->content_encoding, line + j, vlen);
                 conn->content_encoding[vlen] = '\0';
             }
@@ -767,42 +737,24 @@ static int parse_head(HttpConnection *conn)
                 }
                 j++;
             }
-        } else if (llen > 13 && strncasecmp(line, "Content-Type:", 13) == 0) {
-            size_t j = 13;
-            while (j < llen && (line[j] == ' ' || line[j] == '\t'))
-                j++;
-            size_t ctl = llen - j;
-            if (ctl >= sizeof(conn->resp.content_type))
-                ctl = sizeof(conn->resp.content_type) - 1;
-            memcpy(conn->resp.content_type, line + j, ctl);
-            conn->resp.content_type[ctl] = '\0';
         }
         /* every other header: skipped */
     }
+    if (!http_buf_ok(&conn->hdrs)) {
+        conn_set_err_detail(conn, "out of memory");
+        return -2;
+    }
 
-    /* 204/304 carry no body by definition (and HEAD has no caller to
-     * assume otherwise): a persistent peer's body-less answer must
-     * not wait for an EOF that never comes. A kept-alive socket makes
-     * the old -1 framing hang; 0 completes at the framing end. */
-    if (conn->resp.status == 204 || conn->resp.status == 304)
-        conn->resp.content_len = 0;
-
-    /* The head's retained headers are the first resp_hdr_n; anything
-     * the de-chunker adds later is a trailer (trailers are the ones
-     * after that index). */
-    conn->resp_head_hdr_n = conn->resp_hdr_n;
+    conn->no_body = conn->is_head || conn->resp.status == 204 ||
+                    conn->resp.status == 304;
 
     /* The encoding verdict, inline with the head (the reuse verdict's
      * reason): identity passes through; gzip and deflate ARM the
      * exchange's decoder (http_read_body decodes transparently below it);
-     * anything else is REFUSED BY NAME and never delivered as bytes —
-     * this client asks for gzip and deflate only, so any other answer is
-     * a peer misbehaving, and a JSON parser handed opaque bytes produces
-     * one silent error where this produces a named refusal. 204/304 carry
-     * no body by definition (the clamp above zeroed their lengths), so
-     * their headers claim nothing and must not trip the negotiation. */
-    if (conn->resp.status != 204 && conn->resp.status != 304 &&
-        conn->content_encoding[0]) {
+     * anything else is REFUSED BY NAME and never delivered as bytes.
+     * HEAD/204/304 carry no body, so their headers claim nothing and
+     * must not trip the negotiation. */
+    if (!conn->no_body && conn->content_encoding[0]) {
         const char *enc = conn->content_encoding;
         size_t elen = strlen(enc);
         int plain = (elen == 8 && strncasecmp(enc, "identity", 8) == 0);
@@ -847,7 +799,7 @@ static int parse_head(HttpConnection *conn)
         memcpy(conn->scratch, s + head_end, pending);
     conn->scratch_len = conn->pending_len;
     conn->body_started = 1;
-    conn->head_len = 0; /* capacity reused by the next head */
+    http_buf_reset(&conn->head);
     return 0;
 }
 
@@ -865,6 +817,8 @@ static int head_pump(HttpConnection *conn)
 {
     for (;;) {
         int r = parse_head(conn);
+        if (r == -3)
+            continue;
         if (r == 0)
             return 1;
         if (r == -2) {
@@ -877,24 +831,24 @@ static int head_pump(HttpConnection *conn)
             return -1;
         }
         /* -1: need more bytes */
-        if (conn->head_len >= HTTP_RESPONSE_HEAD_MAX) {
+        size_t have = conn->head.len;
+        if (have >= HTTP_RESPONSE_HEAD_MAX) {
             conn->err = HTTP_ERR_PROTOCOL; /* oversized head */
             conn_set_err_detail(conn, "response head exceeds %u bytes",
                                 HTTP_RESPONSE_HEAD_MAX);
             return -1;
         }
-        if (conn->head_len == conn->head_cap &&
-            head_grow(conn, conn->head_len + 1) != 0) {
+        size_t want = HTTP_RESPONSE_HEAD_MAX - have;
+        if (want > sizeof(conn->scratch))
+            want = sizeof(conn->scratch);
+        if (http_buf_grow(&conn->head, want) != 0) {
             conn->err = HTTP_ERR_NOMEM;
             conn_set_err_detail(conn, "response head buffer: out of memory");
             return -1;
         }
         /* Read at most sizeof(scratch) bytes per round: the leftover
          * body past a blank line found in this chunk must fit scratch. */
-        size_t want = conn->head_cap - conn->head_len;
-        if (want > sizeof(conn->scratch))
-            want = sizeof(conn->scratch);
-        long n = http_conn_read(conn, conn->head + conn->head_len, want);
+        long n = http_conn_read(conn, conn->head.p + have, want);
         if (n == HTTP_READ_WOULD_BLOCK) {
             /* Head incomplete, no bytes pending. The partial head
              * stays in conn->head; resume on the next call. */
@@ -915,7 +869,8 @@ static int head_pump(HttpConnection *conn)
                                       : conn_io_error(conn));
             return -1;
         }
-        conn->head_len += (size_t)n;
+        conn->head.len += (size_t)n;
+        conn->head.p[conn->head.len] = '\0';
         conn->redial_ok = 0; /* a response byte landed: failures are final */
     }
 }
@@ -956,6 +911,8 @@ int http_socket_body_framing_end(const HttpConnection *conn)
 {
     if (!conn || !conn->body_started)
         return 0;
+    if (conn->no_body)
+        return 1;
     if (conn->resp.chunked)
         return conn->chunk_state == CHUNK_DONE;
     return conn->resp.content_len >= 0 &&
@@ -972,7 +929,8 @@ static void chunk_size_line_end(HttpConnection *conn)
     conn->chunk_state =
         conn->chunk_remaining == 0 ? CHUNK_TRAILER : CHUNK_DATA;
     conn->trailer_line_empty = 1;
-    conn->trailer_len = 0;
+    conn->chunk_digits = 0;
+    conn->framing_bytes = 0;
 }
 
 long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
@@ -996,6 +954,8 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
              * no fd event left to wake a caller that returned to its loop). */
             return HTTP_READ_WOULD_BLOCK;
     }
+    if (conn->no_body)
+        return 0;
 
     /* -------- plain (content-length or EOF-delimited) -------- */
     if (!conn->resp.chunked) {
@@ -1073,19 +1033,20 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                 if (n <= 0) {
                     conn->err = HTTP_ERR_CLOSED;
                     conn_set_err_detail(conn,
-                                        "peer closed mid-chunk with %d of "
-                                        "%d chunk bytes undelivered",
+                                        "peer closed mid-chunk with %lld of "
+                                        "%lld chunk bytes undelivered",
                                         conn->chunk_remaining,
-                                        conn->chunk_remaining + (int)conn->body_read);
+                                        conn->chunk_remaining +
+                                            (long long)conn->body_read);
                     return -1;
                 }
                 conn->pending_len = (size_t)n;
                 conn->scratch_len = conn->pending_len;
                 continue;
             }
-            size_t want = (size_t)conn->chunk_remaining < buf_len - out
-                              ? (size_t)conn->chunk_remaining
-                              : buf_len - out;
+            size_t want = buf_len - out;
+            if (conn->chunk_remaining < (long long)want)
+                want = (size_t)conn->chunk_remaining;
             if (want > conn->pending_len)
                 want = conn->pending_len;
             if (want == 0 && out > 0)
@@ -1105,7 +1066,7 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
                 memmove(conn->scratch, conn->scratch + want, conn->pending_len);
             conn->scratch_len = conn->pending_len;
             out += want;
-            conn->chunk_remaining -= (int)want;
+            conn->chunk_remaining -= (long long)want;
             if (conn->chunk_remaining == 0)
                 conn->chunk_state = CHUNK_DATA_CRLF;
             if (out == buf_len)
@@ -1139,39 +1100,55 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
             memmove(conn->scratch, conn->scratch + 1, conn->pending_len);
         conn->scratch_len = conn->pending_len;
 
+        if (++conn->framing_bytes > HTTP_RESPONSE_HEAD_MAX) {
+            conn->err = HTTP_ERR_PROTOCOL;
+            conn_set_err_detail(conn, "chunk framing too long");
+            return -1;
+        }
         switch (conn->chunk_state) {
         case CHUNK_SIZE:
+        case CHUNK_SIZE_WS:
         {
-            int v;
-            if (c >= '0' && c <= '9')
-                v = c - '0';
-            else if (c >= 'a' && c <= 'f')
-                v = c - 'a' + 10;
-            else if (c >= 'A' && c <= 'F')
-                v = c - 'A' + 10;
-            else if (c == ';') {
-                conn->chunk_state = CHUNK_SIZE_EXT;
-                break;
-            } else
-                v = -1;
+            int v = -1;
+            const char *bad = NULL;
+            if (conn->chunk_state == CHUNK_SIZE) {
+                if (c >= '0' && c <= '9')
+                    v = c - '0';
+                else if (c >= 'a' && c <= 'f')
+                    v = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F')
+                    v = c - 'A' + 10;
+            }
             if (v >= 0) {
-                conn->chunk_remaining = conn->chunk_remaining * 16 + v;
-                /* overflow guard: > 512MB chunk = protocol error */
-                if (conn->chunk_remaining > 512 * 1024 * 1024) {
-                    conn->err = HTTP_ERR_PROTOCOL;
-                    conn_set_err_detail(conn,
-                                        "chunk size %d exceeds 512MB",
-                                        conn->chunk_remaining);
-                    return -1;
+                if (conn->chunk_remaining > (LLONG_MAX >> 4))
+                    bad = "chunk size overflow";
+                else {
+                    conn->chunk_remaining = conn->chunk_remaining * 16 + v;
+                    if (conn->chunk_remaining > 512LL * 1024 * 1024) {
+                        conn->err = HTTP_ERR_PROTOCOL;
+                        conn_set_err_detail(conn,
+                                            "chunk size %lld exceeds 512MB",
+                                            conn->chunk_remaining);
+                        return -1;
+                    }
+                    conn->chunk_digits++;
                 }
+            } else if (c == '\r') {
+                break;
+            } else if (conn->chunk_digits == 0) {
+                bad = "chunk size line without a size";
+            } else if (c == ';') {
+                conn->chunk_state = CHUNK_SIZE_EXT;
+            } else if (c == ' ' || c == '\t') {
+                conn->chunk_state = CHUNK_SIZE_WS;
             } else if (c == '\n') {
                 chunk_size_line_end(conn);
-            } else if (c != '\r') {
+            } else {
+                bad = "bad character in chunk size";
+            }
+            if (bad) {
                 conn->err = HTTP_ERR_PROTOCOL;
-                conn_set_err_detail(conn,
-                                    "bad chunked framing: '0x%02x' in "
-                                    "chunk size",
-                                    (unsigned char)c);
+                conn_set_err_detail(conn, "%s", bad);
                 return -1;
             }
             break;
@@ -1199,24 +1176,23 @@ long http_socket_read_body(HttpConnection *conn, char *buf, size_t buf_len)
         case CHUNK_TRAILER:
             /* Lines until an empty one. trailer_line_empty tracks
              * whether only CR has been seen on this line so far; the
-             * line's bytes accumulate in trailer_line and are stored
-             * as a response header when the line ends — a trailer is
-             * retained exactly like a head header, so
+             * line's bytes accumulate in the trailer buffer and are
+             * stored as a response header when the line ends — a
+             * trailer is retained exactly like a head header, so
              * http_response_header reads either. */
             if (c == '\n') {
                 if (conn->trailer_line_empty) {
                     conn->chunk_state = CHUNK_DONE;
                     return (long)out; /* may be 0: stream complete */
                 }
-                resp_hdr_store(conn, conn->trailer_line, conn->trailer_len);
+                resp_hdr_store(conn, conn->trailer.p, conn->trailer.len);
                 conn->trailer_line_empty = 1; /* new line, empty so far */
-                conn->trailer_len = 0;
+                http_buf_reset(&conn->trailer);
             } else if (c == '\r') {
                 /* stays; an LF next on an empty line terminates */
             } else {
                 conn->trailer_line_empty = 0;
-                if (conn->trailer_len + 1 < sizeof(conn->trailer_line))
-                    conn->trailer_line[conn->trailer_len++] = c;
+                http_buf_putc(&conn->trailer, c);
             }
             break;
         default:

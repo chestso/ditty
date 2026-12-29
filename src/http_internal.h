@@ -61,13 +61,11 @@ typedef struct HttpConnectInfo
 #define HTTP_READ_WOULD_BLOCK  (-2)
 #define HTTP_WRITE_WOULD_BLOCK (-3)
 
-/* Response head facts on the connection. content_type is fixed-size
- * (memory-reuse: no per-response malloc). */
+/* Response head facts on the connection. */
 typedef struct HttpResponse
 {
     int status;
     int http_minor;
-    char content_type[HTTP_RESPONSE_HEADER_VALUE_MAX];
     int chunked;
     long long content_len; /* -1 if absent */
 } HttpResponse;
@@ -128,12 +126,12 @@ HttpStatus http_request_queue(HttpConnection *conn, const char *method,
                               size_t body_len);
 const HttpResponse *http_response(const HttpConnection *conn);
 const char *http_response_header(const HttpConnection *conn, const char *name);
+const HttpBuf *http_response_headers(const HttpConnection *conn, size_t *n);
+const char *http_header_find(const HttpBuf *h, const char *name);
 long http_read_body(HttpConnection *conn, char *buf, size_t buf_len);
 HttpStatus http_connection_read_head(HttpConnection *conn);
 int http_connection_wait_ms(const HttpConnection *conn);
 int http_connection_reusable(const HttpConnection *conn);
-size_t http_response_headers_copy(const HttpConnection *conn,
-                                  HttpResponseHeader *out, size_t cap);
 void http_connection_close(HttpConnection *conn);
 
 HttpConnection *http_connect_async_policy(const char *host, int port,

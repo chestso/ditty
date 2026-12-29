@@ -106,19 +106,6 @@ typedef struct HttpSource
  * subset); 0 = unrestricted. */
 #define HTTP_CONNECT_POLICY_PUBLIC_ONLY 0x1u
 
-/* Bounded response-header retention. Head headers and chunked trailers
- * are stored in fixed-size slots; headers past the cap are dropped and
- * over-long values are truncated. */
-#define HTTP_RESPONSE_HEADERS_MAX      24
-#define HTTP_RESPONSE_HEADER_NAME_MAX  48
-#define HTTP_RESPONSE_HEADER_VALUE_MAX 192
-
-typedef struct HttpResponseHeader
-{
-    char name[HTTP_RESPONSE_HEADER_NAME_MAX];
-    char value[HTTP_RESPONSE_HEADER_VALUE_MAX];
-} HttpResponseHeader;
-
 /* ---------------------------------------------------------------- */
 /* Reusable growable byte buffer                                     */
 /* ---------------------------------------------------------------- */
@@ -201,8 +188,6 @@ typedef struct HttpHead
     long long content_length; /* -1 when absent */
     int chunked;
     const char *content_type; /* NULL when absent */
-    const HttpResponseHeader *headers;
-    size_t n_headers;
 } HttpHead;
 
 /* Callbacks. All fire from inside http_request_step()/http_request_run(),
@@ -298,6 +283,10 @@ const char *http_request_error(const HttpRequest *req); /* "" when none */
 int http_request_http_status(const HttpRequest *req);
 const HttpHead *http_request_head(const HttpRequest *req);
 const char *http_request_header(const HttpRequest *req, const char *name);
+/* All response headers, then chunked trailers, in wire order. */
+size_t http_request_header_count(const HttpRequest *req);
+int http_request_header_at(const HttpRequest *req, size_t i,
+                           const char **name, const char **value);
 const HttpBuf *http_request_body(const HttpRequest *req);
 int http_request_body_truncated(const HttpRequest *req);
 const char *http_request_final_url(const HttpRequest *req);

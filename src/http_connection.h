@@ -52,7 +52,7 @@ struct HttpConnection
      * there could miss the header past the cap. A second Content-Encoding
      * header is refused at capture — two claims are one claim this client
      * cannot honour truthfully. Reset per exchange. */
-    char content_encoding[HTTP_RESPONSE_HEADER_VALUE_MAX + 1];
+    char content_encoding[192 + 1];
 
     /* Gzip-exchange state: when the head's verdict armed one, `gz` is
      * THIS exchange's decoder — http_read_body feeds the untouched inner
@@ -136,9 +136,15 @@ struct HttpConnection
      * bytes that arrived with it are moved here. head_pump reads at most
      * sizeof(scratch) bytes per round, so those pending bytes always fit
      * scratch. */
-    char *head;
-    size_t head_len; /* bytes accumulated (before parse) */
-    size_t head_cap; /* allocated capacity, kept across exchanges */
+    HttpBuf head;    /* response head being accumulated */
+    HttpBuf hdrs;    /* "name\0value\0..." head headers, then trailers */
+    size_t n_hdrs;
+    HttpBuf trailer; /* trailer line being assembled */
+    size_t framing_bytes;
+    int chunk_digits;
+    int n_interim; /* 1xx heads skipped */
+    int is_head;   /* set at queue; NOT cleared by reset_response_state */
+    int no_body;   /* HEAD, 204, 304 */
     char scratch[4096];
     size_t scratch_len; /* bytes in scratch (pending body after the head) */
     size_t pending_len; /* body bytes buffered in scratch (after) */
@@ -157,27 +163,12 @@ struct HttpConnection
 
     /* chunked-transfer dechunk state machine (byte-at-a-time so the
      * phase-4 event loop can feed it the same way tests do) */
-    int chunk_remaining; /* bytes left in the current chunk */
+    long long chunk_remaining; /* bytes left in the current chunk */
     int chunk_state;
     /* Trailer scan state: whether the current trailer line has been
      * empty so far (only CRLF so far). The final CRLF of the chunked
      * body is an empty trailer line. */
     int trailer_line_empty;
-
-    /* Retained response headers (head + chunked trailers) for
-     * http_response_header. resp_head_hdr_n is how many were captured
-     * from the HEAD (trailers are the ones after that index).
-     * Fixed-size, in the connection (memory-reuse: nothing allocated
-     * per header). */
-    HttpResponseHeader resp_hdrs[HTTP_RESPONSE_HEADERS_MAX];
-    size_t resp_hdr_n;
-    size_t resp_head_hdr_n;
-
-    /* Trailer-line assembly: the de-chunker's CHUNK_TRAILER state
-     * accumulates one trailer line here (bounded) and stores it as a
-     * response header when the line ends. */
-    char trailer_line[HTTP_RESPONSE_HEADER_NAME_MAX + HTTP_RESPONSE_HEADER_VALUE_MAX + 4];
-    size_t trailer_len;
 };
 
 #endif /* HTTP_TRANSPORT_LAYOUT_HERE */

@@ -771,7 +771,7 @@ static void test_chunked_gzip_trailers(void)
     ASSERT_MEM_EQ(l.seen_body.p, HELLO_PLAIN, strlen(HELLO_PLAIN));
     ASSERT_EQ(http_request_body(req)->len, 0); /* streaming: not collected */
     ASSERT_STR_EQ(http_request_header(req, "x-trailer"), "done");
-    ASSERT_EQ(http_request_head(req)->n_headers, 5);
+    ASSERT_EQ((int)http_request_header_count(req), 5);
     http_request_free(req);
     http_buf_free(&l.seen_body);
     http_client_free(client);

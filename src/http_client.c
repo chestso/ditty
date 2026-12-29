@@ -91,9 +91,8 @@ struct HttpRequest
     int http_minor;
     long long content_length;
     int resp_chunked;
-    char content_type[HTTP_RESPONSE_HEADER_VALUE_MAX];
-    HttpResponseHeader hdrs[HTTP_RESPONSE_HEADERS_MAX];
-    size_t n_hdrs;
+    HttpBuf resp_hdrs;
+    size_t n_resp_hdrs;
     HttpHead head;
 };
 
@@ -117,6 +116,7 @@ static void request_free_buffers(HttpRequest *req)
     http_buf_free(&req->url_tmp);
     http_buf_free(&req->hdr_store);
     http_buf_free(&req->own_body);
+    http_buf_free(&req->resp_hdrs);
 }
 
 void http_request_cancel(HttpRequest *req)
@@ -202,6 +202,7 @@ static void request_reset(HttpRequest *req)
     HttpBuf url_tmp = req->url_tmp;
     HttpBuf hdr_store = req->hdr_store;
     HttpBuf own_body = req->own_body;
+    HttpBuf resp_hdrs = req->resp_hdrs;
     HttpClient *client = req->client;
     HttpRequest *next_all = req->next_all;
     HttpRequest *next_free = req->next_free;
@@ -217,11 +218,14 @@ static void request_reset(HttpRequest *req)
     req->url_tmp = url_tmp;
     req->hdr_store = hdr_store;
     req->own_body = own_body;
+    req->resp_hdrs = resp_hdrs;
     http_buf_reset(&req->path);
     http_buf_reset(&req->cur_url);
     http_buf_reset(&req->url_tmp);
     http_buf_reset(&req->hdr_store);
     http_buf_reset(&req->own_body);
+    http_buf_reset(&req->resp_hdrs);
+    req->n_resp_hdrs = 0;
     req->status = HTTP_PENDING;
     req->active = 1;
     req->http_status = 0;
@@ -281,17 +285,18 @@ static void snapshot_response(HttpRequest *req, const HttpConnection *conn)
     req->http_minor = resp->http_minor;
     req->content_length = resp->content_len;
     req->resp_chunked = resp->chunked;
-    snprintf(req->content_type, sizeof(req->content_type), "%s",
-             resp->content_type);
-    req->n_hdrs = http_response_headers_copy(conn, req->hdrs,
-                                             HTTP_RESPONSE_HEADERS_MAX);
+    size_t n = 0;
+    const HttpBuf *hb = http_response_headers(conn, &n);
+    http_buf_reset(&req->resp_hdrs);
+    if (hb && hb->len)
+        http_buf_add(&req->resp_hdrs, hb->p, hb->len);
+    req->n_resp_hdrs = n;
     req->head.status = req->http_status;
     req->head.http_minor = req->http_minor;
     req->head.content_length = req->content_length;
     req->head.chunked = req->resp_chunked;
-    req->head.content_type = req->content_type[0] ? req->content_type : NULL;
-    req->head.headers = req->hdrs;
-    req->head.n_headers = req->n_hdrs;
+    req->head.content_type =
+        http_header_find(&req->resp_hdrs, "content-type");
     req->head_ready = 1;
 }
 
@@ -516,7 +521,8 @@ static HttpStatus request_follow_redirect(HttpRequest *req, const char *loc)
     req->head_done = 0;
     req->head_ready = 0;
     req->http_status = 0;
-    req->n_hdrs = 0;
+    http_buf_reset(&req->resp_hdrs);
+    req->n_resp_hdrs = 0;
     req->deadline = 0;
 
     HttpConnectInfo ci;
@@ -768,10 +774,27 @@ const char *http_request_header(const HttpRequest *req, const char *name)
 {
     if (!req || !name)
         return NULL;
-    for (size_t i = 0; i < req->n_hdrs; i++)
-        if (http_name_eq(req->hdrs[i].name, name))
-            return req->hdrs[i].value;
-    return NULL;
+    return http_header_find(&req->resp_hdrs, name);
+}
+
+size_t http_request_header_count(const HttpRequest *req)
+{
+    return req ? req->n_resp_hdrs : 0;
+}
+
+int http_request_header_at(const HttpRequest *req, size_t i,
+                           const char **name, const char **value)
+{
+    if (!req || i >= req->n_resp_hdrs)
+        return 0;
+    const char *p = req->resp_hdrs.p;
+    for (; i > 0; i--) {
+        p += strlen(p) + 1;
+        p += strlen(p) + 1;
+    }
+    *name = p;
+    *value = p + strlen(p) + 1;
+    return 1;
 }
 
 const HttpBuf *http_request_body(const HttpRequest *req)
