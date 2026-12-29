@@ -78,6 +78,7 @@ typedef enum
     LISP_ERROR,
     LISP_FILE_STREAM,
     LISP_VECTOR,
+    LISP_BYTEVECTOR,
     LISP_HASH_TABLE,
     LISP_TAIL_CALL,
     LISP_STRING_PORT,
@@ -184,7 +185,12 @@ struct LispObject
              * Lisp-style transparent EOL handling). */
             char eol[4];
         } file;
-        VectorInfo *vector;          /* Boxed out — stable pointer */
+        VectorInfo *vector; /* Boxed out — stable pointer */
+        struct
+        {
+            unsigned char *data; /* GC_malloc_atomic payload */
+            size_t len;
+        } bytevector;
         HashTableInfo *hash_table;   /* Boxed out — stable pointer */
         ErrorInfo *error_with_stack; /* Boxed out — stable pointer */
         struct
@@ -351,6 +357,7 @@ LispObject *lisp_make_file_stream(Lisp *L, FILE *file);
 void lisp_handle_register(Lisp *L, LispObject *handle);
 void lisp_handle_unregister(Lisp *L, LispObject *handle);
 LispObject *lisp_make_vector(size_t capacity);
+LispObject *lisp_make_bytevector(size_t length);
 LispObject *lisp_make_hash_table(void);
 LispObject *lisp_make_tail_call(LispObject *func, LispObject *args);
 LispObject *lisp_make_string_port(const char *str);

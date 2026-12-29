@@ -144,6 +144,7 @@ A builtin function has type
 | `lisp_make_lambda_ext(...)`                     | Create lambda with optional/rest params      |
 | `lisp_make_macro(params, body, closure, name)`  | Create macro                                 |
 | `lisp_make_vector(capacity)`                    | Create vector                                |
+| `lisp_make_bytevector(length)`                  | Create bytevector (`GC_malloc_atomic` data)  |
 | `lisp_make_hash_table()`                        | Create hash table                            |
 | `lisp_make_typed_error(type, msg, data)`        | Pure error constructor (no raise, no trace)  |
 | `lisp_make_builtin(func, name)`                 | Create builtin function                      |
@@ -217,6 +218,8 @@ Defined in `<ditty/lisp_value.h>`. Required for correctness — see [Object repr
 | `LISP_LAMBDA_NAME(v)`, etc.        | Lambda fields (follows the boxed-out `LambdaInfo *`)   |
 | `LISP_ERROR_MESSAGE(v)`, etc.      | Error fields (follows the boxed-out `ErrorInfo *`)     |
 | `LISP_VECTOR_ITEMS(v)`, etc.       | Vector fields                                          |
+| `LISP_BYTEVECTOR_DATA(v)`          | `unsigned char *` bytevector payload                  |
+| `LISP_BYTEVECTOR_LEN(v)`           | `size_t` bytevector length                             |
 | `LISP_HT_BUCKETS(v)`, etc.         | Hash-table fields                                      |
 | `LISP_REGEX_CODE(v)`               | `pcre2_code *` for `LISP_REGEX`                        |
 | `LISP_STRING_PORT_BUFFER(v)`, etc. | String port fields                                     |

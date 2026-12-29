@@ -1,5 +1,9 @@
 #include "builtins_internal.h"
 #include "condition_internal.h"
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 /* Helper function to create a file stream object. EOL state starts as
  * LF ("\n"); read-mode opens subsequently run detect_eol_from_file to
@@ -292,6 +296,82 @@ static LispObject *builtin_write_string(Lisp *L, LispObject *args, Environment *
     fflush(file);
 
     return text_obj;
+}
+
+/* On Windows, switch a standard-I/O stream to binary mode so read-bytes and
+ * write-bytes never get CRLF or Ctrl-Z translation. */
+static void stream_set_binary(FILE *file)
+{
+#ifdef _WIN32
+    _setmode(_fileno(file), _O_BINARY);
+#else
+    (void)file;
+#endif
+}
+
+static LispObject *builtin_read_bytes(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_2("read-bytes");
+
+    LispObject *stream_obj = lisp_car(args);
+    LispObject *count_obj = lisp_car(lisp_cdr(args));
+    if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM)
+        return lisp_raise_typed(L, sym_type_error, "read-bytes requires a file stream");
+    if (LISP_TYPE(count_obj) != LISP_INTEGER)
+        return lisp_raise_typed(L, sym_type_error, "read-bytes: count must be an integer");
+
+    long long count_ll = LISP_INT_VAL(count_obj);
+    if (count_ll < 0)
+        return lisp_raise_typed(L, sym_type_error, "read-bytes: count must be non-negative");
+    if ((unsigned long long)count_ll > (unsigned long long)SIZE_MAX ||
+        (long long)(size_t)count_ll != count_ll)
+        return lisp_raise_typed(L, sym_type_error, "read-bytes: count too large");
+
+    FILE *file = LISP_FILE_FP(stream_obj);
+    if (file == NULL)
+        return lisp_raise_typed(L, sym_stream_error, "read-bytes: file is closed");
+    if (count_ll == 0)
+        return lisp_make_bytevector(0);
+
+    size_t count = (size_t)count_ll;
+    stream_set_binary(file);
+    LispObject *bv = lisp_make_bytevector(count);
+    size_t got = fread(LISP_BYTEVECTOR_DATA(bv), 1, count, file);
+    if (got == 0) {
+        if (ferror(file))
+            return lisp_raise_typed(L, sym_stream_error, "read-bytes: read failed");
+        return NIL; /* EOF */
+    }
+    LISP_BYTEVECTOR_LEN(bv) = got;
+    return bv;
+}
+
+static LispObject *builtin_write_bytes(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_2("write-bytes");
+
+    LispObject *stream_obj = lisp_car(args);
+    LispObject *bv = lisp_car(lisp_cdr(args));
+    if (LISP_TYPE(stream_obj) != LISP_FILE_STREAM)
+        return lisp_raise_typed(L, sym_type_error, "write-bytes requires a file stream");
+    if (LISP_TYPE(bv) != LISP_BYTEVECTOR)
+        return lisp_raise_typed(L, sym_type_error, "write-bytes requires a bytevector");
+
+    FILE *file = LISP_FILE_FP(stream_obj);
+    if (file == NULL)
+        return lisp_raise_typed(L, sym_stream_error, "write-bytes: file is closed");
+
+    size_t len = LISP_BYTEVECTOR_LEN(bv);
+    if (len > 0) {
+        stream_set_binary(file);
+        size_t written = fwrite(LISP_BYTEVECTOR_DATA(bv), 1, len, file);
+        if (written != len)
+            return lisp_raise_typed(L, sym_stream_error, "write-bytes: write failed");
+        fflush(file);
+    }
+    return bv;
 }
 
 static LispObject *builtin_stream_eol(Lisp *L, LispObject *args, Environment *env)
@@ -757,6 +837,8 @@ void register_file_io_builtins(Lisp *L, Environment *env)
     REGISTER("read-line", builtin_read_line);
     REGISTER("write-line", builtin_write_line);
     REGISTER("write-string", builtin_write_string);
+    REGISTER("read-bytes", builtin_read_bytes);
+    REGISTER("write-bytes", builtin_write_bytes);
     REGISTER("stream-eol", builtin_stream_eol);
     REGISTER("read-sexp", builtin_read_sexp);
     REGISTER("read-from-string", builtin_read_from_string);

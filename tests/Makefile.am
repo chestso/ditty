@@ -251,6 +251,7 @@ TESTS = \
     basic/assert_error.lisp \
     basic/and_or_list.lisp \
     basic/bitwise.lisp \
+    basic/bytevectors.lisp \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/error-types.lisp \
@@ -375,6 +376,7 @@ EXTRA_DIST = \
     basic/assert_error.lisp \
     basic/and_or_list.lisp \
     basic/bitwise.lisp \
+    basic/bytevectors.lisp \
     basic/characters.lisp \
     basic/define_shorthand.lisp \
     basic/error-types.lisp \
