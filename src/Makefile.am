@@ -18,7 +18,6 @@ EXTRA_DIST = \
     http_inflate.h \
     http_idna.h \
     http_url.h \
-    http_addr_cache.h \
     http_addr_policy.h \
     http_sigpipe.h \
     ditty_clock.h
@@ -127,10 +126,10 @@ libditty_a_SOURCES = \
     http_transport.c \
     http_socket.c \
     ditty_clock.c \
+    net.c \
     http_inflate.c \
     http_idna.c \
     http_url.c \
-    http_addr_cache.c \
     http_addr_policy.c \
     $(TLS_SOURCE)
 

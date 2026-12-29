@@ -18,30 +18,15 @@
 #ifdef HTTP_TRANSPORT_LAYOUT_HERE
 
 #include "http_internal.h" /* HTTP_ERR_DETAIL_MAX */
+#include "ditty/net.h"
 
 /* The armed gzip decoder (opaque here; inflate.h defines it in the two
  * translation units that create/free/drive it). */
 struct HttpInflate;
 
-/* sockaddr_storage for the async-connect target (guarded: the
- * includer's platform headers define it; MSVC/MinGW via winsock2,
- * POSIX via sys/socket.h — both already included by the two .c
- * files before this header). */
-#ifndef _WIN32
-#include <sys/socket.h>
-#else
-#include <winsock2.h>
-#endif
-
 /* Connection phase: HttpConnPhase is the internal enum (http_internal.h);
  * the connection's `phase` field is one of its values (IDLE -> CONNECTING
  * -> HANDSHAKE -> SENDING -> READING). */
-
-/* How many addresses of one hostname the connect walk will hold. A
- * name resolving to more than this is walked up to the cap (the tail
- * is unreachable anyway once an earlier address answers). Fixed, in
- * the connection — no per-connect allocation (memory-reuse). */
-#define HTTP_CONNECT_MAX_ADDRS 8
 
 /* Response-head protocol bound (status line + headers). The growable
  * head buffer is capped here; a peer past it is refused by name. */
@@ -125,25 +110,9 @@ struct HttpConnection
     int body_started;          /* response head fully parsed */
     int phase;                 /* HTTP_CONN_* — see the enum above */
 
-    /* Connect walk (the bounded address walk in http_socket.c). A
-     * hostname resolves to a list; the connect dials them one at a
-     * time and moves on when one goes silent for the per-address
-     * budget (connect_timeout_ms), so a dead IPv6 address on an
-     * IPv4-only network costs a second instead of the OS's two-minute
-     * timeout. addr_len is the current attempt's sockaddr length and
-     * doubles as the "connect in progress / completion probe target"
-     * flag the step reads (0 = not connecting). */
-    struct sockaddr_storage conn_addrs[HTTP_CONNECT_MAX_ADDRS];
-    unsigned conn_addr_lens[HTTP_CONNECT_MAX_ADDRS];
-    int conn_n_addrs;
-    int conn_addr_idx;      /* current attempt index */
-    unsigned addr_len;      /* current attempt's sockaddr length; 0 = none */
-    double conn_attempt_t0; /* monotonic start of the current attempt */
-    /* One failure line per walk address, filled as the walk abandons that
-     * attempt (slot = the address index), so the exhaustion summary names
-     * EVERY attempt and its address. Reset with the rest of the walk
-     * state at resolve. */
-    char conn_attempt_reason[HTTP_CONNECT_MAX_ADDRS][96];
+    /* Bounded connect walk. While the connect runs, the socket is
+     * dial.sock and fd is -1. */
+    DittyDial dial;
 
     /* Owned request buffer (memory-reuse principle: one allocation
      * per connection, grown geometrically, reused across request
