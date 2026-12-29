@@ -99,6 +99,21 @@
 ;; Case without else returns NIL
 (assert-nil (case 99 ((1 2 3) "match")) "case without else returns nil")
 
+;; Case values are literal (not evaluated) and match every scalar type
+(assert-equal 1 (case 'b ((b) 1) (else 2))
+ "case matches a symbol without evaluating it")
+(assert-equal 1 (case 'no-such-variable ((no-such-variable) 1) (else 2))
+ "case symbol value names no variable")
+(assert-equal 1 (case :b ((:b) 1) (else 2)) "case matches a keyword")
+(assert-equal 1 (case #\b ((#\b) 1) (else 2)) "case matches a character")
+(assert-equal 1 (case 3 ((1 2 3) 1) (else 2)) "case matches an integer")
+(assert-equal 1 (case 1.5 ((1.5) 1) (else 2)) "case matches a number")
+(assert-equal 1 (case "x" (("x") 1) (else 2)) "case matches a string")
+(assert-equal 1 (case #t ((#t) 1) (else 2)) "case matches true")
+(assert-equal 1 (case #f ((#f) 1) (else 2)) "case matches false")
+(assert-error (case 'b (('b) 1) (else 2))
+ "case signals on a quoted (list) value")
+
 ;; ===========================================
 ;; Nested conditionals
 ;; ===========================================

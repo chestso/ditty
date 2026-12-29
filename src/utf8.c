@@ -51,18 +51,8 @@ const char *utf8_char_at(const char *str, size_t char_index)
     size_t count = 0;
     const char *ptr = str;
     while (*ptr && count < char_index) {
-        /* Advance to next character */
-        if ((*ptr & 0x80) == 0) {
-            ptr++;
-        } else if ((*ptr & 0xE0) == 0xC0) {
-            ptr += 2;
-        } else if ((*ptr & 0xF0) == 0xE0) {
-            ptr += 3;
-        } else if ((*ptr & 0xF8) == 0xF0) {
-            ptr += 4;
-        } else {
-            ptr++;
-        }
+        int bytes = utf8_char_bytes(ptr);
+        ptr += bytes > 0 ? bytes : 1;
         count++;
     }
 
@@ -75,16 +65,8 @@ const char *utf8_next_char(const char *ptr)
     if (ptr == NULL || *ptr == '\0')
         return NULL;
 
-    if ((*ptr & 0x80) == 0) {
-        return ptr + 1; /* ASCII */
-    } else if ((*ptr & 0xE0) == 0xC0) {
-        return ptr + 2; /* 2-byte */
-    } else if ((*ptr & 0xF0) == 0xE0) {
-        return ptr + 3; /* 3-byte */
-    } else if ((*ptr & 0xF8) == 0xF0) {
-        return ptr + 4; /* 4-byte */
-    }
-    return ptr + 1; /* Invalid, advance by 1 */
+    int bytes = utf8_char_bytes(ptr);
+    return ptr + (bytes > 0 ? bytes : 1);
 }
 
 /* Move pointer to previous UTF-8 character */
@@ -210,22 +192,32 @@ size_t utf8_grapheme_bytes(const char *ptr)
     return total_bytes;
 }
 
-/* Count bytes in UTF-8 character at ptr */
+/* Count bytes in UTF-8 character at ptr.
+ * Stops at the first byte that is not a continuation byte, including the
+ * terminating NUL, so a truncated sequence never reads past the string. */
 int utf8_char_bytes(const char *ptr)
 {
     if (ptr == NULL || *ptr == '\0')
         return 0;
 
-    if ((*ptr & 0x80) == 0) {
+    unsigned char lead = (unsigned char)*ptr;
+    int need;
+    if ((lead & 0x80) == 0) {
         return 1; /* ASCII */
-    } else if ((*ptr & 0xE0) == 0xC0) {
-        return 2; /* 2-byte */
-    } else if ((*ptr & 0xF0) == 0xE0) {
-        return 3; /* 3-byte */
-    } else if ((*ptr & 0xF8) == 0xF0) {
-        return 4; /* 4-byte */
+    } else if ((lead & 0xE0) == 0xC0) {
+        need = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+        need = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+        need = 4;
+    } else {
+        return 1; /* Invalid lead byte, treat as 1 byte */
     }
-    return 1; /* Invalid, treat as 1 byte */
+
+    int bytes = 1;
+    while (bytes < need && ((unsigned char)ptr[bytes] & 0xC0) == 0x80)
+        bytes++;
+    return bytes;
 }
 
 /* Get Unicode codepoint from UTF-8 character */
@@ -234,14 +226,37 @@ int utf8_get_codepoint(const char *ptr)
     if (ptr == NULL || *ptr == '\0')
         return -1;
 
-    if ((*ptr & 0x80) == 0) {
-        return (unsigned char)*ptr; /* ASCII */
-    } else if ((*ptr & 0xE0) == 0xC0) {
-        return ((ptr[0] & 0x1F) << 6) | (ptr[1] & 0x3F);
-    } else if ((*ptr & 0xF0) == 0xE0) {
-        return ((ptr[0] & 0x0F) << 12) | ((ptr[1] & 0x3F) << 6) | (ptr[2] & 0x3F);
-    } else if ((*ptr & 0xF8) == 0xF0) {
-        return ((ptr[0] & 0x07) << 18) | ((ptr[1] & 0x3F) << 12) | ((ptr[2] & 0x3F) << 6) | (ptr[3] & 0x3F);
+    unsigned char lead = (unsigned char)*ptr;
+    if ((lead & 0x80) == 0)
+        return lead; /* ASCII */
+
+    if ((lead & 0xE0) == 0xC0) {
+        unsigned char c1 = (unsigned char)ptr[1];
+        if ((c1 & 0xC0) != 0x80)
+            return -1;
+        return ((lead & 0x1F) << 6) | (c1 & 0x3F);
+    }
+    if ((lead & 0xF0) == 0xE0) {
+        unsigned char c1 = (unsigned char)ptr[1];
+        if ((c1 & 0xC0) != 0x80)
+            return -1;
+        unsigned char c2 = (unsigned char)ptr[2];
+        if ((c2 & 0xC0) != 0x80)
+            return -1;
+        return ((lead & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+    }
+    if ((lead & 0xF8) == 0xF0) {
+        unsigned char c1 = (unsigned char)ptr[1];
+        if ((c1 & 0xC0) != 0x80)
+            return -1;
+        unsigned char c2 = (unsigned char)ptr[2];
+        if ((c2 & 0xC0) != 0x80)
+            return -1;
+        unsigned char c3 = (unsigned char)ptr[3];
+        if ((c3 & 0xC0) != 0x80)
+            return -1;
+        return ((lead & 0x07) << 18) | ((c1 & 0x3F) << 12) |
+               ((c2 & 0x3F) << 6) | (c3 & 0x3F);
     }
     return -1; /* Invalid */
 }

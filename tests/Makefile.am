@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_http $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_http $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -53,6 +53,18 @@ test_utf16_CPPFLAGS = \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
 test_utf16_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS)
+
+test_utf8_SOURCES = test_utf8.c
+test_utf8_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS)
+test_utf8_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
@@ -206,6 +218,7 @@ $(test_repl_completeness_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_auto_indent_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_file_utils_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_utf8_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_history_OBJECTS): $(top_builddir)/src/ditty_version.h
 if HAVE_NACRE
@@ -302,6 +315,7 @@ TESTS = \
     test_auto_indent \
     test_file_utils \
     test_utf16 \
+    test_utf8 \
     test_http \
     $(HTTP_UNIT_TESTS) \
     test_http_regress \
@@ -332,6 +346,7 @@ EXTRA_DIST = \
     test_auto_indent.c \
     test_file_utils.c \
     test_utf16.c \
+    test_utf8.c \
     test_http.c \
     test_http_url.c \
     test_http_idna.c \

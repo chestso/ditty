@@ -40,3 +40,35 @@
 
 (assert-equal '(lambda (x) (+ x 5)) (make-adder 5)
  "building code with quasiquote")
+
+;; Test 11: Nested backquote adds a level; unquotes belong to the inner form
+(define x 42)
+(assert-equal '(a (quasiquote (b (unquote x)))) `(a `(b ,x))
+ "nested backquote keeps the inner unquote")
+(assert-equal '(b 42) (eval (car (cdr `(a `(b ,x)))))
+ "inner quasiquote evaluates when the produced form is evaluated")
+
+;; Test 12: Unquote-splicing at both levels
+(define xs '(1 2))
+(assert-equal '(a 1 2) `(a ,@xs) "outer-level unquote-splicing")
+(assert-equal (list 'a (list 'quasiquote (list 'b (list 'unquote-splicing 'xs))))
+              `(a `(b ,@xs))
+ "nested backquote keeps the inner unquote-splicing")
+(assert-equal '(b 1 2) (eval (car (cdr `(a `(b ,@xs)))))
+ "inner unquote-splicing works when the produced form is evaluated")
+
+;; Test 13: An unquote inside an inner splice operand evaluates at the
+;; outer level.
+(define y 7)
+(assert-equal (list 'a (list 'quasiquote
+                             (list 'b (list 'unquote-splicing (list 'list 7)))))
+              `(a `(b ,@(list ,y)))
+ "nested splice operand processes inner unquotes one level down")
+(assert-equal '(b 7) (eval (car (cdr `(a `(b ,@(list ,y))))))
+ "the produced nested splice evaluates to the spliced value")
+
+;; Test 14: A macro that writes a macro (nested backquote through expansion)
+(defmacro mk (name) `(defmacro ,name (x) `(list ,x ,,name)))
+(mk zz)
+(assert-true (macro? zz) "nested-backquote macro defines a macro")
+(assert-equal 5 (car (zz 5)) "macro written by a macro expands correctly")

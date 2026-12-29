@@ -769,6 +769,11 @@ void lisp_cleanup(void)
     }
 }
 
+int lisp_is_initialized(void)
+{
+    return global_env != NULL;
+}
+
 /* Evaluate every expression in BUFFER. A reader failure is raised; the
  * first raising form aborts the load. */
 static LispObject *eval_all_forms(const char *buffer, Environment *env)
