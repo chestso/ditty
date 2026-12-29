@@ -116,7 +116,7 @@ void lisp_register_dns(Lisp *L);
 struct DittyTlsConfig;
 struct DittyTlsConfig *lisp_tls_config(Lisp *L, char *err, size_t errcap);
 /* Grant the `net` module: net:connect, net:write, net:read, net:read-line,
- * net:start-tls, net:close, net:connection?, net:tls-backend. */
+ * net:start-tls, net:close, net:connection?, net:tls-backend, net:wait. */
 void lisp_register_net(Lisp *L);
 
 /* Per-interpreter HTTP client (created on first use; uses the interpreter's
@@ -161,6 +161,22 @@ typedef struct ErrorInfo
     LispObject *stack_trace; /* List of function names, captured at the signal point */
 } ErrorInfo;
 
+/* Optional wait support for a generic handle (used by net:wait and
+ * terminal-wait). Callbacks are plain C: no GC allocation and no Lisp calls.
+ * All three members may be NULL except the table itself.
+ *   ready(ptr):    1 when the handle can be used without waiting (buffered
+ *                  data, TLS plaintext already decrypted, EOF, step due).
+ *   source(ptr, &interest): the socket to poll and its DITTY_IO_* interest
+ *                  bits, or -1 when there is no socket to wait on now.
+ *   wait_ms(ptr):  milliseconds until the handle needs stepping without a
+ *                  socket becoming ready; -1 = none, 0 = now. */
+typedef struct LispHandlePoll
+{
+    int (*ready)(void *ptr);
+    intptr_t (*source)(void *ptr, unsigned *interest);
+    int (*wait_ms)(void *ptr);
+} LispHandlePoll;
+
 /* Generic handle: an owned C resource with a type name, a close function and
  * a GC finalizer. The close function runs from lisp_handle_close(), lisp_free()
  * or the GC finalizer once; it must not allocate GC memory or call Lisp. */
@@ -169,6 +185,7 @@ typedef struct HandleInfo
     char *type;                  /* e.g. "net-connection" */
     void *ptr;                   /* owned resource; NULL after close */
     void (*close_fn)(void *ptr); /* non-GC cleanup */
+    const LispHandlePoll *poll;  /* optional wait interface; NULL = not waitable */
     struct HandleNode *node;     /* open-handle registry link (internal) */
 } HandleInfo;
 
@@ -305,6 +322,10 @@ struct Lisp
     void (*tls_config_destroy)(void *);  /* frees it; keeps core from linking tls.o */
     struct HttpClient *http_client;      /* HTTP client (lazy; owned by Lisp) */
     void (*http_client_destroy)(void *); /* frees it; keeps core from linking http */
+    /* Wait for pollable handles; set by the net/http grants, called through
+     * this pointer by terminal-wait so core-only links stay socket-free. */
+    LispObject *(*wait_handles)(Lisp *L, LispObject *handles,
+                                long long timeout_ms, const char *who);
     volatile sig_atomic_t interrupted;
 };
 
@@ -417,6 +438,11 @@ void lisp_handle_unregister(Lisp *L, LispObject *handle);
 /* Create a generic handle (registered with the finalizer and lisp_free). */
 LispObject *lisp_make_handle(Lisp *L, const char *type, void *ptr,
                              void (*close_fn)(void *));
+/* Like lisp_make_handle() but the handle can be passed to net:wait and
+ * terminal-wait. `poll` must outlive the handle (a static table). */
+LispObject *lisp_make_handle_poll(Lisp *L, const char *type, void *ptr,
+                                  void (*close_fn)(void *),
+                                  const LispHandlePoll *poll);
 /* Close a handle (idempotent). Returns 1 if it was open. */
 int lisp_handle_close(LispObject *handle);
 LispObject *lisp_make_vector(size_t capacity);

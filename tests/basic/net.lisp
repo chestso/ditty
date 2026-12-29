@@ -7,6 +7,7 @@
 (assert-true (bound? 'net:write) "net:write is bound")
 (assert-true (bound? 'net:read) "net:read is bound")
 (assert-true (bound? 'net:read-line) "net:read-line is bound")
+(assert-true (bound? 'net:wait) "net:wait is bound")
 (assert-true (bound? 'net:start-tls) "net:start-tls is bound")
 (assert-true (bound? 'net:close) "net:close is bound")
 (assert-true (bound? 'net:connection?) "net:connection? is bound")
@@ -16,6 +17,8 @@
 
 (assert-true (string? (documentation 'net:connect))
  "net:connect has a docstring")
+(assert-true (string? (documentation 'net:wait))
+ "net:wait has a docstring")
 
 ;; tls-backend reports "mbedtls" or nil when built without TLS.
 (define backend (net:tls-backend))
@@ -49,6 +52,16 @@
 (assert-error (net:read-line 42) "net:read-line requires a net connection")
 (assert-error (net:write 42 "x") "net:write requires a net connection")
 (assert-error (net:start-tls 42) "net:start-tls requires a net connection")
+
+;; net:wait validation and the empty-list timeout.
+(assert-error (net:wait) "net:wait requires a list of handles")
+(assert-error (net:wait 42 0) "handles must be a list")
+(assert-error (net:wait (list 42) 0) "handles must be handles")
+(assert-error (net:wait nil -1) "negative timeout signals")
+(assert-error (net:wait nil "x") "non-integer timeout signals")
+(assert-error (net:wait nil 0 0) "too many arguments signals")
+
+(assert-nil (net:wait nil 0) "net:wait with no handles times out")
 
 ;; Network errors carry a kind keyword in error-data.
 (define net-err nil)

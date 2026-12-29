@@ -21,7 +21,8 @@ EXTRA_DIST = \
     http_addr_policy.h \
     dns_internal.h \
     addr_cache.h \
-    ditty_clock.h
+    ditty_clock.h \
+    handle_wait.h
 
 .PHONY: ditty_version_force
 ditty_version.h: ditty_version_force
@@ -103,6 +104,8 @@ libditty_a_SOURCES = \
     builtins_dns.c \
     builtins_net.c \
     builtins_http.c \
+    handle_poll.c \
+    handle_wait.c \
     utf8.c \
     regex.c \
     hash_table.c \

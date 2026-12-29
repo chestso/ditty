@@ -162,6 +162,44 @@ static void test_net_closed_handle_signals(void)
     lisp_free(L);
 }
 
+static void test_net_wait_validation(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L);
+
+    ASSERT_EQ(eval_ok(L, "(bound? 'net:wait)"), LISP_TRUE);
+    ASSERT_EQ(eval_ok(L, "(string? (documentation 'net:wait))"), LISP_TRUE);
+
+    int payload = 1;
+    LispObject *plain = lisp_make_handle(L, "plain", &payload, NULL);
+    env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "plain")), plain,
+               pkg_user);
+
+    /* Empty handle list just times out. */
+    ASSERT_EQ(eval_ok(L, "(net:wait nil 0)"), NIL);
+    ASSERT_EQ(eval_ok(L, "(net:wait nil 10)"), NIL);
+
+    static const char *const cases[] = {
+        "(net:wait)",
+        "(net:wait 42 0)",
+        "(net:wait (list 42) 0)",
+        "(net:wait plain 0)",
+        "(net:wait (list plain) 0)",
+        "(net:wait (cons plain 42) 0)",
+        "(net:wait nil -1)",
+        "(net:wait nil \"x\")",
+        "(net:wait nil 0 0)",
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        char code[256];
+        snprintf(code, sizeof(code),
+                 "(condition-case e %s (error 'caught))", cases[i]);
+        ASSERT_EQ(eval_ok(L, code), lisp_intern(L, "caught"));
+    }
+    lisp_free(L);
+}
+
 static void test_net_grant_and_tls_config(void)
 {
     Lisp *plain = lisp_new();
@@ -363,7 +401,9 @@ static void test_plain_loopback(void)
         "  (net:close c) "
         "  (define closed (condition-case e (net:read c) "
         "                  (network-error (error-data e)))) "
-        "  (list w1 line1 b1 b2 w2 line2 eof is-conn closed))");
+        "  (define closed-wait (condition-case e (net:wait (list c) 0) "
+        "                        (network-error (error-data e)))) "
+        "  (list w1 line1 b1 b2 w2 line2 eof is-conn closed closed-wait))");
 
     ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 5);
     ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "pong");
@@ -385,7 +425,175 @@ static void test_plain_loopback(void)
     ASSERT_EQ(nth(out, 6), NIL);       /* EOF */
     ASSERT_EQ(nth(out, 7), LISP_TRUE); /* still a connection handle */
     ASSERT_EQ(nth(out, 8), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 9), lisp_make_keyword(L, ":closed"));
 
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
+static int drain_until_eof(int fd)
+{
+    char buf[64];
+    while (recv(fd, buf, sizeof(buf), 0) > 0) {
+    }
+    return 0;
+}
+
+/* Server A: waits for "1", replies "A1\n"; waits for "2", replies "A2\n". */
+static int handler_wait_a(int fd)
+{
+    char b;
+    if (read_exact(fd, &b, 1) != 0 || b != '1')
+        return 1;
+    if (write_all(fd, "A1\n", 3) != 0)
+        return 1;
+    if (read_exact(fd, &b, 1) != 0 || b != '2')
+        return 1;
+    if (write_all(fd, "A2\n", 3) != 0)
+        return 1;
+    return drain_until_eof(fd);
+}
+
+/* Server B: sends "B1\n" at once; waits for "2", replies "B2\n". */
+static int handler_wait_b(int fd)
+{
+    if (write_all(fd, "B1\n", 3) != 0)
+        return 1;
+    char b;
+    if (read_exact(fd, &b, 1) != 0 || b != '2')
+        return 1;
+    if (write_all(fd, "B2\n", 3) != 0)
+        return 1;
+    return drain_until_eof(fd);
+}
+
+static void test_net_wait_two_connections(void)
+{
+    Server sa = server_start(handler_wait_a);
+    Server sb = server_start(handler_wait_b);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L);
+    define_int(L, "porta", sa.port);
+    define_int(L, "portb", sb.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c1 (net:connect \"127.0.0.1\" porta :timeout 2000)) "
+        "  (define c2 (net:connect \"127.0.0.1\" portb :timeout 2000)) "
+        "  (define r1 (net:wait (list c1 c2) 2000)) "
+        "  (define b1 (net:read-line c2 :timeout 2000)) "
+        "  (net:write c1 \"1\" :timeout 2000) "
+        "  (define r2 (net:wait (list c1 c2) 2000)) "
+        "  (define a1 (net:read-line c1 :timeout 2000)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define r3 (net:wait (list c1 c2) 60)) "
+        "  (define elapsed (- (current-time-ms) t0)) "
+        "  (net:write c1 \"2\" :timeout 2000) "
+        "  (net:write c2 \"2\" :timeout 2000) "
+        "  (define got (let loop ((ready nil)) "
+        "    (if (= (length ready) 2) ready "
+        "        (loop (append ready "
+        "          (net:wait (filter (lambda (h) (not (memq h ready))) "
+        "                            (list c1 c2)) 2000)))))) "
+        "  (define both (net:wait (list c1 c2) 0)) "
+        "  (define a2 (net:read-line c1 :timeout 2000)) "
+        "  (define b2 (net:read-line c2 :timeout 2000)) "
+        "  (net:close c1) (net:close c2) "
+        "  (list (length r1) (eq? (car r1) c2) b1 "
+        "        (length r2) (eq? (car r2) c1) a1 "
+        "        r3 elapsed "
+        "        (length got) "
+        "        (length both) "
+        "        (eq? (car both) c1) (eq? (cadr both) c2) "
+        "        a2 b2))");
+
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 1);
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 2)), "B1");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 1);
+    ASSERT_EQ(nth(out, 4), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 5)), "A1");
+    ASSERT_EQ(nth(out, 6), NIL); /* timeout with nothing ready */
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 7)) >= 50);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 8)), 2);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 9)), 2);
+    ASSERT_EQ(nth(out, 10), LISP_TRUE);
+    ASSERT_EQ(nth(out, 11), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 12)), "A2");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 13)), "B2");
+
+    server_wait_ok(sa);
+    server_wait_ok(sb);
+    lisp_free(L);
+}
+
+/* The server replies only after the client's key handler sends "GO", so a
+ * loop that blocked on the socket alone would never deliver the key. */
+static int handler_key_gated(int fd)
+{
+    char go[2];
+    if (read_exact(fd, go, 2) != 0)
+        return 1;
+    if (memcmp(go, "GO", 2) != 0)
+        return 1;
+    if (write_all(fd, "reply\n", 6) != 0)
+        return 1;
+    return drain_until_eof(fd);
+}
+
+static void test_terminal_loop_key_during_slow_response(void)
+{
+    Server srv = server_start(handler_key_gated);
+
+    int saved_stdin = dup(STDIN_FILENO);
+    ASSERT_TRUE(saved_stdin >= 0);
+    int pfd[2];
+    ASSERT_EQ(pipe(pfd), 0);
+    ASSERT_EQ(dup2(pfd[0], STDIN_FILENO), STDIN_FILENO);
+    close(pfd[0]);
+    ASSERT_EQ(write(pfd[1], "k", 1), 1);
+    /* Keep the write end open: a closed pipe would report EOF forever. */
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L);
+    define_int(L, "port", srv.port);
+    char code[4096];
+    snprintf(code, sizeof(code),
+             "(progn "
+             "  (load \"%s/lisp/terminal.lisp\") "
+             "  (use-package 'terminal) "
+             "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+             "  (define events nil) "
+             "  (define reply nil) "
+             "  (terminal-event-loop "
+             "    (lambda (ev) "
+             "      (cond "
+             "        ((terminal-key-event? ev) "
+             "         (set! events (cons (terminal-key-name ev) events)) "
+             "         (net:write c \"GO\" :timeout 2000) nil) "
+             "        ((equal? (cdr (assoc 'type ev)) 'handle-ready) "
+             "         (set! events (cons 'ready events)) "
+             "         (set! reply (net:read-line c :timeout 2000)) 'stop) "
+             "        (#t nil))) "
+             "    (list (cons :probe #f) (cons :tty-p #f) "
+             "          (cons :handles (lambda () (list c))))) "
+             "  (net:close c) "
+             "  (set! events (reverse events)) "
+             "  (list (length events) (car events) (cadr events) reply))",
+             DITTY_TEST_SRCDIR);
+    LispObject *out = eval_ok(L, code);
+
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 2);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "k");
+    ASSERT_EQ(nth(out, 2), lisp_intern(L, "ready"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "reply");
+
+    close(pfd[1]);
+    ASSERT_EQ(dup2(saved_stdin, STDIN_FILENO), STDIN_FILENO);
+    close(saved_stdin);
     server_wait_ok(srv);
     lisp_free(L);
 }
@@ -706,12 +914,15 @@ static void test_net_tls_connect_and_starttls(void)
         "(progn "
         "  (define c (net:connect \"localhost\" port :tls #t :ca ca-pem "
         "                        :timeout 5000)) "
+        "  (define rw (net:wait (list c) 5000)) "
+        "  (define rw-ok (and (= (length rw) 1) (eq? (car rw) c))) "
         "  (define line (net:read-line c :timeout 5000)) "
         "  (define eof (net:read c :max 10 :timeout 2000)) "
         "  (net:close c) "
-        "  (list line eof))");
-    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 0)), "secure");
-    ASSERT_EQ(nth(out, 1), NIL);
+        "  (list rw-ok line eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "secure");
+    ASSERT_EQ(nth(out, 2), NIL);
     tls_server_wait_ok(srv);
 
     /* Without :ca the self-signed certificate is refused. */
@@ -733,12 +944,15 @@ static void test_net_tls_connect_and_starttls(void)
         "(progn "
         "  (define s (net:connect \"localhost\" port :timeout 5000)) "
         "  (net:start-tls s :ca ca-pem :timeout 5000) "
+        "  (define rw (net:wait (list s) 5000)) "
+        "  (define rw-ok (and (= (length rw) 1) (eq? (car rw) s))) "
         "  (define line (net:read-line s :timeout 5000)) "
         "  (define eof (net:read s :max 10 :timeout 2000)) "
         "  (net:close s) "
-        "  (list line eof))");
-    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 0)), "upgraded");
-    ASSERT_EQ(nth(out, 1), NIL);
+        "  (list rw-ok line eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "upgraded");
+    ASSERT_EQ(nth(out, 2), NIL);
     tls_server_wait_ok(srv);
 
     free(pem);
@@ -754,12 +968,15 @@ int main(void)
     RUN_TEST(test_handle_close_and_free);
     RUN_TEST(test_handle_gc_finalizer_closes);
     RUN_TEST(test_net_closed_handle_signals);
+    RUN_TEST(test_net_wait_validation);
     RUN_TEST(test_net_grant_and_tls_config);
 #ifndef _WIN32
     RUN_TEST(test_plain_loopback);
     RUN_TEST(test_connection_gc_finalizer);
     RUN_TEST(test_read_timeouts);
     RUN_TEST(test_starttls_injection_guards);
+    RUN_TEST(test_net_wait_two_connections);
+    RUN_TEST(test_terminal_loop_key_during_slow_response);
 #if defined(DITTY_TLS_MBEDTLS)
     RUN_TEST(test_net_tls_connect_and_starttls);
 #endif

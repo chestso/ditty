@@ -99,7 +99,9 @@ Start a streaming request. The response head and body are pulled lazily with
 
 ### Returns
 
-An http stream handle.
+An http stream handle. It is a waitable handle: `net:wait` and
+`terminal-wait` accept it and report it ready when a body chunk is buffered,
+the stream finished, or the request needs its next step.
 
 ### Errors
 

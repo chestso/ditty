@@ -149,6 +149,7 @@ static inline long long lisp_int_val_inline(LispObject *v)
 #define LISP_HANDLE_TYPE(v)     ((v)->value.handle->type)
 #define LISP_HANDLE_PTR(v)      ((v)->value.handle->ptr)
 #define LISP_HANDLE_CLOSE_FN(v) ((v)->value.handle->close_fn)
+#define LISP_HANDLE_POLL(v)     ((v)->value.handle->poll)
 #define LISP_HANDLE_CLOSED(v)   ((v)->value.handle->ptr == NULL)
 
 /* ---- Vector (boxed out — pointer indirection) ---- */

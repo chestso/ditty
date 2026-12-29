@@ -468,3 +468,65 @@
 (assert-equal (map terminal-key-name malformed-events)
  (map terminal-key-name split-malformed-events)
  "a split before the exposing byte gives the same events")
+
+;; ---------------------------------------------------------------------------
+;; :handles: ready handles become handle-ready events alongside input.
+;; ---------------------------------------------------------------------------
+(define handle-seen nil)
+
+(define handle-wait-args nil)
+
+(terminal-event-loop
+ (lambda (ev) (set! handle-seen (cons ev handle-seen))
+   (when (>= (length handle-seen) 2) 'stop))
+ (list (cons :probe nil) (cons :tty-p nil)
+  (cons :handles (lambda () (list 'h1 'h2)))
+  (cons :wait-fn
+   (lambda (timeout handles) (set! handle-wait-args (list timeout handles))
+     (list 'h1 'h2)))
+  (cons :read-byte-fn (lambda () nil))
+  (cons :available-fn (lambda () nil))))
+
+(assert-equal '(h1 h2) (cadr handle-wait-args)
+ "wait-fn receives the handle list")
+(assert-equal '(handle-ready handle-ready)
+ (map (lambda (ev) (cdr (assoc 'type ev))) (reverse handle-seen))
+ "each ready handle is one handle-ready event")
+(assert-equal '(h1 h2)
+ (map (lambda (ev) (cdr (assoc 'handle ev))) (reverse handle-seen))
+ "handle-ready carries the handle")
+
+;; The thunk runs before every wait; an empty list uses the one-argument form.
+(define handle-calls 0)
+
+(terminal-event-loop
+ (lambda (ev) (when (equal? (cdr (assoc 'type ev)) 'handle-ready) 'stop))
+ (list (cons :probe nil) (cons :tty-p nil)
+  (cons :handles
+   (lambda () (set! handle-calls (+ handle-calls 1))
+     (if (= handle-calls 1) nil (list 'h))))
+  (cons :wait-fn
+   (lambda (timeout &optional handles) (if (null? handles) 'timeout (list 'h))))
+  (cons :read-byte-fn (lambda () nil))
+  (cons :available-fn (lambda () nil))))
+
+(assert-equal 2 handle-calls "the :handles thunk runs before every wait")
+
+;; A key event and a handle-ready event are delivered by the same loop.
+(define mixed-input (fake-input '(107)))
+
+(define mixed-seen nil)
+
+(terminal-event-loop
+ (lambda (ev) (set! mixed-seen (cons ev mixed-seen))
+   (when (equal? (cdr (assoc 'type ev)) 'handle-ready) 'stop))
+ (list (cons :probe nil) (cons :tty-p nil)
+  (cons :handles (lambda () (list 'h)))
+  (cons :wait-fn
+   (lambda (timeout handles) (if (null? mixed-seen) 'input (list 'h))))
+  (cons :read-byte-fn (car mixed-input))
+  (cons :available-fn (cadr mixed-input))))
+
+(assert-equal '(key handle-ready)
+ (map (lambda (ev) (cdr (assoc 'type ev))) (reverse mixed-seen))
+ "a key event and a handle-ready event are delivered by one loop")

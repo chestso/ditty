@@ -932,6 +932,9 @@
                 after `*terminal-probe-deadline-ms*`
    :keyboard    #t (default) to push kitty keyboard flags 1 once the probe
                 shows support (needs :probe, which is on by default)
+   :handles     thunk returning a list of waitable handles (net connections,
+                HTTP streams) to wait on alongside stdin. Each ready handle
+                is delivered as a ((type . handle-ready) (handle . H)) event
    :wait-fn     override for `terminal-wait`
    :read-byte-fn, :available-fn, :tty-p   test/embedding seams
 
@@ -943,6 +946,7 @@
          (on-idle (terminal-opt-value opts :on-idle nil))
          (probe (terminal-opt-value opts :probe #t))
          (keyboard (terminal-opt-value opts :keyboard #t))
+         (handles-fn (terminal-opt-value opts :handles nil))
          (wait-fn (terminal-opt-value opts :wait-fn terminal-wait))
          (read-byte-fn (terminal-opt-value opts :read-byte-fn read-byte))
          (available-fn
@@ -1035,17 +1039,31 @@
           (#t nil))))
     ;; The loop is about to block: every event of the last wake-up has been
     ;; delivered.  The timeout is computed after this, so a slow thunk does
-    ;; not delay the next tick.
+    ;; not delay the next tick.  The handle list is recomputed here too, so
+    ;; a handler or idle thunk can open and close connections.
     (define (idle) (when (not (null? on-idle)) (on-idle)))
+    (define (current-handles)
+      (let ((hs (if (null? handles-fn) nil (handles-fn))))
+        (if (null? hs) nil hs)))
+    (define (deliver-ready hs)
+      (when (not (null? hs))
+        (deliver (list (cons 'type 'handle-ready) (cons 'handle (car hs))))
+        (when (not stop) (deliver-ready (cdr hs)))))
     (define (loop)
       (if stop
         nil
         (progn (idle)
-          (let ((why (wait-fn (next-timeout))))
+          (let* ((handles (current-handles))
+                 (why
+                  (if (null? handles)
+                    (wait-fn (next-timeout))
+                    (wait-fn (next-timeout) handles))))
             (cond
               ((equal? why 'resize) (deliver-resize) (deliver-maybe-tick))
               ((equal? why 'timeout) (deliver-maybe-tick))
               ((equal? why 'input) (drain-input))
+              ((pair? why) (deliver-ready why)
+               (when (not stop) (deliver-maybe-tick)))
               (#t nil))
             (when (and (not stop) (probe-overdue?)) (finish-probe))
             (when (and (not stop) (not eof)) (loop))))))

@@ -93,6 +93,37 @@ before the timeout, or `nil` at end of file.
 (net:read c :max 4096 :timeout 0)
 ```
 
+## `net:wait`
+
+Wait until at least one waitable handle is ready, or a timeout expires.
+
+### Parameters
+
+- `handles` - List of handles: net connections and HTTP streams.
+- `timeout-ms` (optional) - Maximum wait in milliseconds (integer ≥ 0), or
+  `nil` / omitted to wait forever. `0` polls without waiting.
+
+### Returns
+
+A list of the ready handles, in the order they appeared in `handles`, or
+`nil` when the timeout expires first. A connection is ready when it has
+buffered data, already-decrypted TLS plaintext (`ditty_tls_pending()`), end of
+file, or a readable socket. An HTTP stream is ready when it has a body chunk,
+has finished, needs its next step, or its request deadline is due.
+
+### Errors
+
+Signals `type-error` for a non-list or a value that is not a waitable handle.
+A closed handle signals `network-error` with `error-data` `:closed`. An
+interpreter interrupt raises an error and clears the interrupt flag.
+
+### Examples
+
+```lisp
+(define ready (net:wait (list c1 c2) 5000))
+(if (null? ready) "idle" (net:read-line (car ready)))
+```
+
 ## `net:read-line`
 
 Read one line from a connection.
