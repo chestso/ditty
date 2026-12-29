@@ -1,19 +1,16 @@
-/* transport_socket.c - Winsock/BSD socket layer + HTTP/1.1 framing
+/* http_socket.c - socket I/O + request serialization + HTTP/1.1 framing
  *
  * Portable across Linux/macOS/Windows; socket setup and connect live in
- * net.c. HTTP/1.1 + chunked decoding is written by hand — no regex,
- * character-level parsing.
+ * net.c. HTTP/1.1 + chunked decoding is written by hand.
  *
  * Memory model (memory-reuse principle): every buffer lives in the
  * HttpConnection for the connection's lifetime. The head-scan scratch
- * (scratch) and the dechunk window are state fields, not locals —
- * nothing is allocated per read, per chunk, or per event.
+ * and the dechunk window are state fields, not locals.
  *
- * Event-driven shape (phase-4 constraint): http_socket_read_body is a
- * pure "pull some decoded bytes" step — the phase-1 ask driver calls
- * it in a loop, but the loop lives in the caller, never in here.
- * The dechunker is a byte-at-a-time state machine so a future nacre
- * readable-callback can feed it the same way tests do.
+ * Event-driven shape: http_socket_read_body is a pure "pull some decoded
+ * bytes" step; the loop lives in the caller. The dechunker is a
+ * byte-at-a-time state machine so any caller can feed it the same way
+ * tests do.
  */
 
 #include <stdarg.h>
@@ -65,7 +62,7 @@
 /* ---------------------------------------------------------------- */
 
 /* errno text for diagnostics ("" when errno is not set). Shared with
- * transport.c via transport_internal.h. */
+ * http_transport.c via http_internal.h. */
 const char *http_sock_errstr(void)
 {
 #ifdef _WIN32
@@ -80,9 +77,7 @@ const char *http_sock_errstr(void)
 #endif
 }
 
-/* Full definition lives in transport.c — this file needs field access,
- * so pull it in via the shared connection layout. */
-#define HTTP_TRANSPORT_LAYOUT_HERE
+/* Shared connection layout; this file needs field access. */
 #include "http_connection.h"
 
 static const char *conn_io_error(const HttpConnection *conn)
@@ -148,7 +143,7 @@ static void conn_target_detail(HttpConnection *conn, const char *stage,
     conn_set_err_detail(conn, "%s %s: %s", stage, conn->tls_host, reason);
 }
 
-/* See http_connection_wait_ms (transport.h). Two phases have an
+/* See http_connection_wait_ms in http_internal.h. Two phases have an
  * interest-less wait to hand the loop: the connect walk's CONNECTING (a
  * black-holed address never signals, so the per-address budget has to
  * arrive as a deadline) and the TLS HANDSHAKE (a peer that completes the
@@ -681,8 +676,7 @@ static int parse_head(HttpConnection *conn)
              * the layout note): `close` forbids reuse and wins over
              * anything else on the list; a 1.0 answer needs an
              * explicit keep-alive; anything else on 1.1 stays
-             * persistent (the ollama.com case measured in the Phase 0
-             * evidence: no Connection field at all = reusable). */
+             * persistent (no Connection field at all = reusable). */
             if (hdr_value_is(line, llen, 11, "close"))
                 conn->reuse_ok = 0;
             else if (conn->http_minor == 0 &&

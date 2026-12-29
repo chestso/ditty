@@ -1,7 +1,6 @@
 /* http_client.c - HttpClient + callback-driven HttpRequest engine
  *
- * This is the ditty port of nevermore's request/exchange engine, reshaped
- * for callbacks and embedded use:
+ * The request/exchange engine, shaped for callbacks and embedded use:
  *
  *   - no global state: each HttpClient owns a fixed-size keep-alive pool
  *     and a free list of request objects whose growable buffers are
@@ -816,5 +815,3 @@ const char *http_request_final_url(const HttpRequest *req)
 {
     return req && req->cur_url.p ? req->cur_url.p : "";
 }
-
-/* Quiet unused helper in builds where no warnings? (kept for symmetry) */

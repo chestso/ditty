@@ -107,7 +107,7 @@ void http_pool_release(HttpPool *pool, HttpConnection *conn);
 void http_pool_flush(HttpPool *pool);
 void http_pool_destroy(HttpPool *pool);
 
-/* Connection allocation/recycling (transport.c). Recycle closes the
+/* Connection allocation/recycling (http_transport.c). Recycle closes the
  * channel, frees per-exchange state and pushes the connection onto the
  * pool's free list; its retained request/head buffers keep capacity. */
 HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,

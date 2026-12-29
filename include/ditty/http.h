@@ -1,9 +1,8 @@
 /* http.h - callback-driven async HTTP(S) client for ditty
  *
- * This is the ditty port of nevermore's HTTP/1.1 stack: a hand-rolled
- * HTTP/1.1 client over BSD sockets / Winsock with gzip/deflate decoding,
- * chunked framing, redirects and optional TLS through mbedTLS on every
- * platform (configure --with-tls=mbedtls|none).
+ * A hand-rolled HTTP/1.1 client over BSD sockets / Winsock with
+ * gzip/deflate decoding, chunked framing, redirects and optional TLS
+ * through mbedTLS on every platform (configure --with-tls=mbedtls|none).
  *
  * The stack is asynchronous at its core. Nothing in a request blocks:
  * the caller drives it with http_request_step(), waits on the source
@@ -13,12 +12,11 @@
  * loop. http_request_run() is a small blocking convenience built on the
  * same contract.
  *
- * Memory model (memory reuse): a connection owns its request buffer,
- * response-head buffer and fixed scratch windows once and reuses their
- * capacities across exchanges; response headers live in fixed-size
- * storage; a client keeps a fixed-size idle-connection pool and a free
- * list of request objects whose growable buffers are also reused. No
- * allocation happens per read, per chunk or per header.
+ * Memory model: a connection owns its request buffer, response-head
+ * buffer and fixed scratch windows once and reuses their capacities
+ * across exchanges; a client keeps a fixed-size idle-connection pool
+ * and a free list of request objects whose growable buffers are also
+ * reused.
  */
 
 #ifndef DITTY_HTTP_H

@@ -49,7 +49,7 @@ static void test_idna_refusals(void)
     ASSERT_EQ(http_idna_host(".example.com", 12, out, sizeof(out)), -1);
     ASSERT_EQ(http_idna_host("a..b", 4, out, sizeof(out)), -1);
     ASSERT_EQ(http_idna_host("bücher..de", strlen("bücher..de"), out,
-                           sizeof(out)),
+                             sizeof(out)),
               -1);
     /* Malformed UTF-8 in a label: a lone continuation byte, a truncated
      * two-byte sequence, a NUL. */
@@ -87,10 +87,10 @@ static void test_idna_refusals(void)
     ASSERT_EQ(http_idna_host(host, off, out, sizeof(out)), -1);
     /* The output buffer is respected: one byte short of the result. */
     ASSERT_EQ(http_idna_host("bücher.de", strlen("bücher.de"), out,
-                           strlen("xn--bcher-kva.de")),
+                             strlen("xn--bcher-kva.de")),
               -1);
     ASSERT_EQ(http_idna_host("bücher.de", strlen("bücher.de"), out,
-                           strlen("xn--bcher-kva.de") + 1),
+                             strlen("xn--bcher-kva.de") + 1),
               0);
 }
 
