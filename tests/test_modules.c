@@ -1,0 +1,168 @@
+/* test_modules.c - host module registration, the dns grant, and the
+ * per-interpreter name-resolution cache.
+ */
+
+#include "flare_testkit.h"
+#include "../include/lisp.h"
+#include "../include/ditty/dns.h"
+#include "../include/ditty/net.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static LispObject *builtin_mud_send(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)L;
+    (void)args;
+    (void)env;
+    return lisp_make_string("sent");
+}
+
+static const LispExport mud_exports[] = {
+    { "send", builtin_mud_send, "Send a line to the server." },
+    { NULL, NULL, NULL },
+};
+
+static void test_define_module_binds_qualified_only(void)
+{
+    Lisp *a = lisp_new();
+    Lisp *b = lisp_new();
+    ASSERT_NOT_NULL(a);
+    ASSERT_NOT_NULL(b);
+    lisp_define_module(a, "mud", mud_exports);
+
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(a, "(mud:send)", &out), LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "sent");
+    ASSERT_EQ(lisp_try_eval_string(a, "(bound? 'mud:send)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(a, "(bound? 'send)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(a, "(documentation 'mud:send)", &out),
+              LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "Send a line to the server.");
+    ASSERT_EQ(lisp_try_eval_string(a, "(function-name mud:send)", &out),
+              LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "mud:send");
+
+    /* Pre-namespaces, use-package does not import a module's names. */
+    ASSERT_EQ(lisp_try_eval_string(a,
+                                   "(progn (use-package 'mud) (bound? 'send))",
+                                   &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+
+    /* Another interpreter did not grant the module. */
+    ASSERT_EQ(lisp_try_eval_string(b, "(bound? 'mud:send)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(b, "(mud:send)", &out), LISP_SIGNALED);
+    ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
+
+    lisp_free(a);
+    lisp_free(b);
+}
+
+static void test_dns_grant_and_network_error(void)
+{
+    Lisp *L = lisp_new();
+    Lisp *plain = lisp_new();
+    ASSERT_NOT_NULL(L);
+    ASSERT_NOT_NULL(plain);
+    lisp_register_dns(L);
+
+    ASSERT_TRUE(lisp_dns(L) != NULL);
+    ASSERT_EQ(lisp_dns(L), lisp_dns(L));
+
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(L, "(bound? 'dns:resolve)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(L, "(bound? 'resolve)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+
+    ASSERT_EQ(lisp_try_eval_string(L, "(dns:public? \"8.8.8.8\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(L, "(dns:public? \"10.0.0.1\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(L, "(dns:public? \"::1\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+
+    /* Numeric resolve does not touch DNS or the network. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(equal? (dns:resolve \"127.0.0.1\" :family :v4) "
+                  "'(\"127.0.0.1\"))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(null? (dns:resolve \"127.0.0.1\" :family :v6))", &out),
+              LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(L, "(null? (dns:flush))", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+
+    /* A host that cannot be encoded signals network-error with data :dns. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e (dns:resolve \"\") "
+                  "(network-error (list (error-type e) (error-data e))))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(LISP_TYPE(out), LISP_CONS);
+    ASSERT_EQ(LISP_CAR(out), sym_network_error);
+    ASSERT_EQ(LISP_CAR(LISP_CDR(out)), lisp_make_keyword(L, ":dns"));
+
+    /* A core-only interpreter has no dns names. */
+    ASSERT_EQ(lisp_try_eval_string(plain, "(bound? 'dns:resolve)", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+
+    lisp_free(L);
+    lisp_free(plain);
+}
+
+static void test_addr_format_parse_and_dns_resolve(void)
+{
+    DittyAddr a;
+    char text[128];
+
+    ASSERT_EQ(ditty_addr_parse("127.0.0.1", &a), 0);
+    ASSERT_EQ(ditty_addr_format(&a, text, sizeof(text)), 0);
+    ASSERT_STR_EQ(text, "127.0.0.1");
+    ASSERT_EQ(ditty_addr_format(&a, text, 3), -1);
+    ASSERT_EQ(ditty_addr_parse("::1", &a), 0);
+    ASSERT_EQ(ditty_addr_format(&a, text, sizeof(text)), 0);
+    ASSERT_STR_EQ(text, "::1");
+    ASSERT_EQ(ditty_addr_parse("[::1]", &a), 0);
+    ASSERT_EQ(ditty_addr_parse("not-an-ip", &a), -1);
+    ASSERT_EQ(ditty_addr_parse("", &a), -1);
+
+    DittyDns *dns = ditty_dns_new();
+    ASSERT_NOT_NULL(dns);
+    DittyAddr out[4];
+    char err[160];
+    int n = ditty_dns_resolve(dns, "127.0.0.1", 80, out, 4, err, sizeof(err));
+    ASSERT_TRUE(n >= 1);
+    ASSERT_EQ(ditty_addr_format(&out[0], text, sizeof(text)), 0);
+    ASSERT_STR_EQ(text, "127.0.0.1");
+
+    /* IDN encoding is applied before the resolver; an invalid name fails
+     * with a reason and stores nothing. */
+    ASSERT_EQ(ditty_dns_resolve(dns, "a..b", 80, out, 4, err, sizeof(err)), -1);
+    ASSERT_TRUE(err[0] != '\0');
+    ditty_dns_flush(dns);
+    ditty_dns_free(dns);
+    ditty_dns_free(NULL);
+}
+
+int main(void)
+{
+    printf("test_modules:\n");
+    RUN_TEST(test_define_module_binds_qualified_only);
+    RUN_TEST(test_dns_grant_and_network_error);
+    RUN_TEST(test_addr_format_parse_and_dns_resolve);
+    TEST_SUMMARY();
+}

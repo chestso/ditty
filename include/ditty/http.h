@@ -40,6 +40,7 @@ typedef enum
 {
     HTTP_OK = 0,
     HTTP_ERR_SOCKET = 1,
+    HTTP_ERR_DNS,
     HTTP_ERR_TLS,
     HTTP_ERR_SEND,
     HTTP_ERR_PROTOCOL,

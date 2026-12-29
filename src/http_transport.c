@@ -242,18 +242,20 @@ static HttpStatus conn_resolve_step(HttpConnection *conn)
     }
     if (n > 16)
         n = 16;
+    HttpStatus fail_status = HTTP_ERR_DNS;
     if (n > 0 && (conn->connect_policy & HTTP_CONNECT_POLICY_PUBLIC_ONLY)) {
         n = ditty_net_keep_public(addrs, n);
         if (n == 0) {
             snprintf(err, sizeof(err), "non-public address refused for %s",
                      conn->tls_host);
             n = -1;
+            fail_status = HTTP_ERR_SOCKET;
         }
     }
     if (n < 0) {
         conn->phase = HTTP_CONN_IDLE;
-        conn_fail(conn, HTTP_ERR_SOCKET, "%s", err);
-        return HTTP_ERR_SOCKET;
+        conn_fail(conn, fail_status, "%s", err);
+        return fail_status;
     }
     ditty_dial_start(&conn->dial, addrs, n, conn->connect_timeout_ms);
     conn->phase = HTTP_CONN_CONNECTING;

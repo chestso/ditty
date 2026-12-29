@@ -111,6 +111,16 @@
 (assert-equal 'package-error
  (condition-case e (use-package 'ditty-no-such-package) (error (error-type e)))
  "unknown package signals package-error")
+(assert-equal 'caught
+ (condition-case e (signal 'network-error "x") (error 'caught))
+ "error root catches network-error")
+(assert-equal 'network-error
+ (condition-case e (signal 'network-error "x")
+   (network-error (error-type e)))
+ "network-error matches its own handler")
+(assert-equal 'caught
+ (condition-case e (signal 'network-error "x") (network-error 'caught))
+ "network-error handler runs")
 (assert-equal 'file-error
  (condition-case e (open "/nonexistent/ditty-error-types-test")
    (error (error-type e)))
