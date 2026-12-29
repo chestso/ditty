@@ -92,3 +92,38 @@ A string containing the keyword's name without the colon prefix.
 
 - `keyword?` - Check if value is keyword
 - `symbol->string` - Convert symbol to string
+
+## `gensym`
+
+Return a fresh uninterned symbol. Each call creates a new symbol distinct from every other symbol, even one with the same name.
+
+Use `gensym` in macros when code is assembled with `list` or when a macro needs several distinct temporaries; symbols written literally in a backquote template already get a fresh alias per expansion.
+
+### Parameters
+
+- `prefix` - Optional string prefix for the generated name (default `"g"`)
+
+### Returns
+
+A new uninterned symbol whose name is `prefix` followed by a per-interpreter counter.
+
+### Examples
+
+```lisp
+(eq? (gensym) (gensym))       ; => #f
+(symbol? (gensym "tmp-"))     ; => #t
+
+; Use a generated name as a macro temporary
+(defmacro swap! (a b)
+  (let ((tmp (gensym "tmp-")))
+    `(let ((,tmp ,a)) (set! ,a ,b) (set! ,b ,tmp))))
+```
+
+### Errors
+
+Returns error if `prefix` is not a string.
+
+### See Also
+
+- `symbol->string` - Convert symbol to string
+- `string->symbol` - Convert string to interned symbol

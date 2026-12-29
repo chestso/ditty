@@ -289,6 +289,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `symbol->string`
   - `string->symbol`
   - `keyword-name`
+  - `gensym`
 - [Terminal](#terminal)
   - `terminal`
   - `sleep`
@@ -6487,6 +6488,8 @@ Quote with selective evaluation. Allows embedding evaluated values using `unquot
 
 Shorthand syntax: `` `expr`` is equivalent to `(quasiquote expr)`.
 
+When a backquote is evaluated during a macro expansion, each symbol written literally in the template is renamed to a fresh alias that remembers where the template was written. Template names therefore resolve at the macro's definition while unquoted values resolve at the caller, so local variables of either side cannot accidentally capture the other. `quote` removes aliases. Use `gensym` for temporaries in code built without backquote.
+
 #### Parameters
 
 - `expr` - Template expression with unquote markers
@@ -6628,6 +6631,8 @@ An optional docstring may be provided as the first body expression.
 ### `defmacro`
 
 Define a macro that transforms code at evaluation time. Macros receive arguments unevaluated; the macro body produces an expansion which is then evaluated in the caller's context.
+
+Symbols written literally in a backquote template are renamed per expansion, so they resolve in the macro's definition environment (a literal `define` in a template is private to the expansion). Write `,'name` to insert a plain caller-visible name on purpose, and `gensym` for temporaries in code built with `list`.
 
 Supports rest parameters using dotted parameter list syntax.
 
@@ -7936,6 +7941,41 @@ A string containing the keyword's name without the colon prefix.
 
 - `keyword?` - Check if value is keyword
 - `symbol->string` - Convert symbol to string
+
+### `gensym`
+
+Return a fresh uninterned symbol. Each call creates a new symbol distinct from every other symbol, even one with the same name.
+
+Use `gensym` in macros when code is assembled with `list` or when a macro needs several distinct temporaries; symbols written literally in a backquote template already get a fresh alias per expansion.
+
+#### Parameters
+
+- `prefix` - Optional string prefix for the generated name (default `"g"`)
+
+#### Returns
+
+A new uninterned symbol whose name is `prefix` followed by a per-interpreter counter.
+
+#### Examples
+
+```lisp
+(eq? (gensym) (gensym))       ; => #f
+(symbol? (gensym "tmp-"))     ; => #t
+
+; Use a generated name as a macro temporary
+(defmacro swap! (a b)
+  (let ((tmp (gensym "tmp-")))
+    `(let ((,tmp ,a)) (set! ,a ,b) (set! ,b ,tmp))))
+```
+
+#### Errors
+
+Returns error if `prefix` is not a string.
+
+#### See Also
+
+- `symbol->string` - Convert symbol to string
+- `string->symbol` - Convert string to interned symbol
 
 ---
 

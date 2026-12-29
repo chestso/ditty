@@ -8,7 +8,7 @@ static LispObject *builtin_symbol_to_string(Lisp *L, LispObject *args, Environme
     if (LISP_TYPE(arg) != LISP_SYMBOL) {
         return lisp_raise_typed(L, sym_type_error, "symbol->string requires a symbol argument");
     }
-    Symbol *sym = LISP_SYM_VAL(arg);
+    Symbol *sym = lisp_symbol_root(LISP_SYM_VAL(arg));
     if (sym->namespace != NULL) {
         size_t ns_len = strlen(sym->namespace);
         size_t name_len = strlen(sym->name);
@@ -49,9 +49,24 @@ static LispObject *builtin_keyword_name(Lisp *L, LispObject *args, Environment *
     return lisp_make_string(name);
 }
 
+static LispObject *builtin_gensym(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    const char *prefix = "g";
+    if (args != NIL) {
+        LispObject *arg = lisp_car(args);
+        if (LISP_TYPE(arg) != LISP_STRING) {
+            return lisp_raise_typed(L, sym_type_error, "gensym: prefix must be a string");
+        }
+        prefix = LISP_STR_VAL(arg);
+    }
+    return lisp_make_gensym(L, prefix);
+}
+
 void register_symbols_builtins(Lisp *L, Environment *env)
 {
     REGISTER("symbol->string", builtin_symbol_to_string);
     REGISTER("string->symbol", builtin_string_to_symbol);
     REGISTER("keyword-name", builtin_keyword_name);
+    REGISTER("gensym", builtin_gensym);
 }

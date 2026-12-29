@@ -27,8 +27,9 @@ struct EvalFrame
 {
     jmp_buf buf;
     struct EvalFrame *parent;
-    CallStackFrame *call_stack; /* L->call_stack when pushed; restored on catch */
-    LispObject *error;          /* written by lisp_raise just before the jump */
+    CallStackFrame *call_stack;             /* L->call_stack when pushed; restored on catch */
+    struct MacroExpansion *macro_expansion; /* L->macro_expansion when pushed */
+    LispObject *error;                      /* written by lisp_raise just before the jump */
 };
 
 /* Pop the call frames an abandoned evaluation left behind and detach the
@@ -47,6 +48,7 @@ static inline void frame_push(Lisp *L, EvalFrame *f)
 {
     f->parent = L->eval_frame;
     f->call_stack = L->call_stack;
+    f->macro_expansion = L->macro_expansion;
     f->error = NULL;
     L->eval_frame = f;
 }

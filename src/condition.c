@@ -16,6 +16,9 @@ void frame_unwind(Lisp *L, EvalFrame *f)
     while (L->call_stack != f->call_stack && L->call_stack != NULL)
         pop_call_frame(L);
     assert(L->call_stack == f->call_stack);
+    /* Pop any macro expansion contexts started inside the abandoned
+     * computation (their C frames are gone after the longjmp). */
+    L->macro_expansion = f->macro_expansion;
 }
 
 /* Capture the call stack of the signal point, once. A re-raised error keeps
@@ -141,6 +144,9 @@ static uint32_t error_type_bit(LispObject *type)
  * type object. Cold path (once per signal), so the intern lookup is free. */
 static LispObject *canonical_type(Lisp *L, LispObject *type)
 {
+    /* Macro-hygiene aliases and package-qualified symbols both denote the
+     * canonical interned unqualified type symbol for matching. */
+    type = lisp_symbol_original(type);
     if (type != NULL && LISP_TYPE(type) == LISP_SYMBOL && LISP_SYM_VAL(type)->namespace != NULL)
         return lisp_intern(L, LISP_SYM_VAL(type)->name);
     return type;

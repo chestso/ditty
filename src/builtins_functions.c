@@ -59,9 +59,14 @@ static LispObject *builtin_documentation(Lisp *L, LispObject *args, Environment 
         return lisp_raise_typed(L, sym_type_error, "documentation requires a symbol");
     }
 
-    /* Docstrings are stored on the symbol (set by REGISTER, define, or set-documentation!) */
-    if (LISP_SYM_VAL(symbol)->docstring != NULL) {
-        return lisp_make_string(LISP_SYM_VAL(symbol)->docstring);
+    /* Docstrings are stored on the symbol (set by REGISTER, define, or
+     * set-documentation!). A macro-hygiene alias follows its base chain. */
+    for (Symbol *sym = LISP_SYM_VAL(symbol); sym != NULL;) {
+        if (sym->docstring != NULL)
+            return lisp_make_string(sym->docstring);
+        if (sym->base == NULL || LISP_TYPE(sym->base) != LISP_SYMBOL)
+            break;
+        sym = LISP_SYM_VAL(sym->base);
     }
 
     return NIL;
@@ -77,8 +82,8 @@ static LispObject *builtin_bound_question(Lisp *L, LispObject *args, Environment
         return lisp_raise_typed(L, sym_type_error, "bound? requires a symbol");
     }
 
-    /* Check if the symbol is bound */
-    LispObject *value = env_lookup(env, LISP_SYM_VAL(symbol));
+    /* Check if the symbol is bound (aliases fall back to their base/scope) */
+    LispObject *value = env_lookup_symbol(env, LISP_SYM_VAL(symbol));
 
     return value != NULL ? LISP_TRUE : NIL;
 }
@@ -100,8 +105,8 @@ static LispObject *builtin_set_documentation_bang(Lisp *L, LispObject *args, Env
         return lisp_raise_typed(L, sym_type_error, "set-documentation! second argument must be a string");
     }
 
-    /* Set the docstring directly on the interned symbol */
-    LISP_SYM_VAL(symbol)->docstring = GC_strdup(LISP_STR_VAL(docstring));
+    /* Set the docstring directly on the symbol (following aliases). */
+    lisp_symbol_root(LISP_SYM_VAL(symbol))->docstring = GC_strdup(LISP_STR_VAL(docstring));
 
     return LISP_TRUE;
 }

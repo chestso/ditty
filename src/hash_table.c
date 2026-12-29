@@ -48,8 +48,9 @@ static size_t hash_lisp_key(LispObject *key, size_t bucket_count)
         hash = fnv_string(hash, LISP_STR_VAL(key));
         break;
     case LISP_SYMBOL:
-        /* Same hash as string for backward compatibility */
-        hash = fnv_string(hash, LISP_SYM_VAL(key)->name);
+        /* Same hash as string for backward compatibility (aliases keep the
+         * original name; gensyms hash by their own name). */
+        hash = fnv_string(hash, lisp_symbol_root(LISP_SYM_VAL(key))->name);
         break;
     case LISP_KEYWORD:
         hash = fnv_string(hash, LISP_SYM_VAL(key)->name);
@@ -104,16 +105,21 @@ int hash_keys_equal(LispObject *a, LispObject *b)
     if (a == NIL || b == NIL)
         return 0;
 
+    /* Two symbols compare by original identity (aliases match their base,
+     * gensyms stay distinct even when a name collides). */
+    if (LISP_TYPE(a) == LISP_SYMBOL && LISP_TYPE(b) == LISP_SYMBOL)
+        return lisp_symbols_same(a, b);
+
     /* String/symbol/keyword interop: extract text for comparison */
     const char *a_str = NULL, *b_str = NULL;
     if (LISP_TYPE(a) == LISP_STRING)
         a_str = LISP_STR_VAL(a);
     else if (LISP_TYPE(a) == LISP_SYMBOL)
-        a_str = LISP_SYM_VAL(a)->name;
+        a_str = lisp_symbol_root(LISP_SYM_VAL(a))->name;
     if (LISP_TYPE(b) == LISP_STRING)
         b_str = LISP_STR_VAL(b);
     else if (LISP_TYPE(b) == LISP_SYMBOL)
-        b_str = LISP_SYM_VAL(b)->name;
+        b_str = lisp_symbol_root(LISP_SYM_VAL(b))->name;
 
     if (a_str && b_str)
         return strcmp(a_str, b_str) == 0;
