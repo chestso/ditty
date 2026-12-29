@@ -13,6 +13,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <signal.h>
+#include <termios.h>
+#include <unistd.h>
 #endif
 
 #ifdef HAVE_NACRE
@@ -55,6 +59,9 @@ const char *__asan_default_options(void)
     return "detect_leaks=0";
 }
 #endif
+
+/* Interpreter and (for the TUI callbacks) its root environment. */
+static Lisp *g_L = NULL;
 
 #ifdef HAVE_NACRE
 
@@ -166,7 +173,7 @@ static char *highlight_lisp(const char *text, size_t len, void *userdata)
     if (!source)
         goto fallback;
 
-    FlareTokenSource *lexer = flare_lexer_ditty(source, g_env);
+    FlareTokenSource *lexer = flare_lexer_ditty(source, g_L);
     if (!lexer)
         goto fallback;
 
@@ -316,7 +323,7 @@ static char **repl_tab_complete(const char *prefix, int word_start,
 static int is_form_complete(const char *text)
 {
     const char *ptr = text;
-    LispObject *expr = lisp_read(&ptr);
+    LispObject *expr = lisp_read(g_L, &ptr);
     if (expr == NULL)
         return 1;
     if (LISP_TYPE(expr) == LISP_ERROR &&
@@ -376,6 +383,106 @@ static void handle_break(void)
 
 #endif /* HAVE_NACRE */
 
+/* --- Ctrl-C during evaluation ---
+ *
+ * The TUI runs in raw mode with ISIG off, and nacre owns SIGINT outside
+ * evaluation. Around each evaluation we turn terminal signals back on and
+ * install a handler that asks the interpreter to stop at its next eval
+ * check. On Windows the equivalent is ENABLE_PROCESSED_INPUT plus a console
+ * control handler (which runs on its own thread). */
+
+typedef struct
+{
+#ifdef _WIN32
+    DWORD input_mode;
+    int have_mode;
+#else
+    struct sigaction old_sa;
+    struct termios saved_termios;
+    int have_termios;
+#endif
+} EvalSignalState;
+
+#ifdef _WIN32
+static BOOL WINAPI cli_ctrl_handler(DWORD type)
+{
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
+        lisp_interrupt(g_L);
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
+static void cli_sigint_handler(int sig)
+{
+    (void)sig;
+    lisp_interrupt(g_L);
+}
+#endif
+
+static void eval_signals_begin(EvalSignalState *st)
+{
+    memset(st, 0, sizeof(*st));
+#ifdef _WIN32
+    HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(h_in, &mode)) {
+        st->input_mode = mode;
+        st->have_mode = 1;
+        SetConsoleMode(h_in, mode | ENABLE_PROCESSED_INPUT);
+    }
+    SetConsoleCtrlHandler(cli_ctrl_handler, TRUE);
+#else
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = cli_sigint_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, &st->old_sa);
+    if (tcgetattr(STDIN_FILENO, &st->saved_termios) == 0) {
+        st->have_termios = 1;
+        struct termios eval_t = st->saved_termios;
+        eval_t.c_lflag |= ISIG;
+        tcsetattr(STDIN_FILENO, TCSANOW, &eval_t);
+    }
+#endif
+}
+
+static void eval_signals_end(EvalSignalState *st)
+{
+#ifdef _WIN32
+    SetConsoleCtrlHandler(cli_ctrl_handler, FALSE);
+    if (st->have_mode)
+        SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), st->input_mode);
+#else
+    if (st->have_termios)
+        tcsetattr(STDIN_FILENO, TCSANOW, &st->saved_termios);
+    sigaction(SIGINT, &st->old_sa, NULL);
+#endif
+    /* A Ctrl-C that arrived just as evaluation finished must not interrupt
+     * the next one. */
+    if (g_L)
+        g_L->interrupted = 0;
+}
+
+static LispStatus cli_try_eval(LispObject *expr, Environment *env, LispObject **out)
+{
+    EvalSignalState sigs;
+    eval_signals_begin(&sigs);
+    LispStatus status = lisp_try_eval(g_L, expr, env, out);
+    eval_signals_end(&sigs);
+    return status;
+}
+
+static LispStatus cli_try_load_file(const char *filename, Environment *env, LispObject **out)
+{
+    EvalSignalState sigs;
+    eval_signals_begin(&sigs);
+    LispStatus status = lisp_try_load_file(g_L, filename, env, out);
+    eval_signals_end(&sigs);
+    return status;
+}
+
 /* --- Output helpers --- */
 
 /* In raw mode (nacre TUI), the terminal does not translate \n to \r\n.
@@ -399,7 +506,7 @@ static void print_raw_output(const char *color, const char *text, const char *re
 
 static void print_doc(const char *name)
 {
-    LispObject *sym = lisp_intern(name);
+    LispObject *sym = lisp_intern(g_L, name);
 
     if (LISP_SYM_VAL(sym)->docstring != NULL) {
         const char *md = LISP_SYM_VAL(sym)->docstring;
@@ -409,7 +516,7 @@ static void print_doc(const char *name)
         FlareWriter *writer = flare_writer_buffer();
         char *ansi = NULL;
         if (source && writer) {
-            FlareTokenSource *lexer = flare_lexer_commonmark(source, g_env);
+            FlareTokenSource *lexer = flare_lexer_commonmark(source, g_L);
             if (lexer) {
                 /* Use terminal width for word wrap */
                 g_layout.width = g_runtime ? tui_runtime_get_width(g_runtime) : 80;
@@ -551,7 +658,7 @@ static int handle_command(const char *input, Environment *env)
         char *fname = GC_strdup(filename);
         LispObject *result = NULL;
 
-        if (lisp_try_load_file(fname, env, &result) == LISP_SIGNALED) {
+        if (cli_try_load_file(fname, env, &result) == LISP_SIGNALED) {
             print_raw_output(color_error, lisp_error_report(result), SGR_RESET);
         } else {
             char *output = lisp_print(result);
@@ -605,7 +712,7 @@ static void handle_line_submit(char *line)
 
     /* Parse the submitted text */
     const char *input_ptr = full_text;
-    LispObject *expr = lisp_read(&input_ptr);
+    LispObject *expr = lisp_read(g_L, &input_ptr);
 
     if (expr == NULL || LISP_TYPE(expr) == LISP_ERROR) {
         tui_runtime_flush(g_runtime);
@@ -623,7 +730,7 @@ static void handle_line_submit(char *line)
 
     /* Display result: a signaled error is a diagnostic, a returned error
      * value is a value like any other. */
-    if (lisp_try_eval(expr, g_env, &eval_result) == LISP_SIGNALED) {
+    if (cli_try_eval(expr, g_env, &eval_result) == LISP_SIGNALED) {
         print_raw_output(color_error, lisp_error_report(eval_result), SGR_RESET);
     } else {
         char *output = lisp_print(eval_result);
@@ -828,16 +935,17 @@ int main(int argc, char **argv)
     }
 
     /* Initialize interpreter */
-    Environment *env = lisp_init();
-    if (!env) {
+    g_L = lisp_new();
+    if (!g_L) {
         fprintf(stderr, "ERROR: Failed to initialize Lisp interpreter\n");
         return 1;
     }
+    Environment *env = lisp_env(g_L);
 #ifdef HAVE_NACRE
     g_env = env;
 #endif
 
-    env_define(env, LISP_SYM_VAL(lisp_intern("*command-line-args*")), NIL, pkg_user);
+    env_define(env, LISP_SYM_VAL(lisp_intern(g_L, "*command-line-args*")), NIL, pkg_user);
 
     /* Populate *load-path* from DITTY_LISP_PATH + data directories.
      *
@@ -931,7 +1039,7 @@ int main(int argc, char **argv)
 
         while (*input) {
             const char *parse_start = input;
-            LispObject *expr = lisp_read(&input);
+            LispObject *expr = lisp_read(g_L, &input);
 
             if (expr == NULL)
                 break;
@@ -941,28 +1049,28 @@ int main(int argc, char **argv)
              * and stopping there would silently drop the rest of the code. */
             if (LISP_TYPE(expr) == LISP_ERROR) {
                 fprintf(stderr, "%s\n", lisp_error_report(expr));
-                lisp_cleanup();
+                lisp_free(g_L);
                 return 1;
             }
 
             if (input == parse_start) {
                 fprintf(stderr, "ERROR: reader made no progress\n");
-                lisp_cleanup();
+                lisp_free(g_L);
                 return 1;
             }
 
             LispObject *result = NULL;
 
-            if (lisp_try_eval(expr, env, &result) == LISP_SIGNALED) {
+            if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
                 fprintf(stderr, "%s\n", lisp_error_report(result));
-                lisp_cleanup();
+                lisp_free(g_L);
                 return 1;
             }
 
             printf("%s\n", lisp_print(result));
         }
 
-        lisp_cleanup();
+        lisp_free(g_L);
         return 0;
     }
 
@@ -980,7 +1088,7 @@ int main(int argc, char **argv)
 
         if (separator_pos > 0) {
             LispObject *args_list = argv_to_list(separator_pos + 1, argc, argv);
-            env_set(env, LISP_SYM_VAL(lisp_intern("*command-line-args*")), args_list);
+            env_set(env, LISP_SYM_VAL(lisp_intern(g_L, "*command-line-args*")), args_list);
         }
 
         for (int i = 1; i < file_end; i++) {
@@ -1007,7 +1115,7 @@ int main(int argc, char **argv)
                 char dir_buf[4096];
                 file_dirname(abs, dir_buf, sizeof(dir_buf));
                 if (dir_buf[0]) {
-                    file_set_main_script_dir(dir_buf);
+                    lisp_set_main_script_dir(g_L, dir_buf);
                     /* Also reflect it on the Lisp-level *load-path* so the
                      * variable stays an accurate description of where
                      * `require` looks. Prepend so it wins over CWD/env. */
@@ -1035,7 +1143,7 @@ int main(int argc, char **argv)
 
             while (*input) {
                 const char *parse_start = input;
-                LispObject *expr = lisp_read(&input);
+                LispObject *expr = lisp_read(g_L, &input);
 
                 if (expr == NULL)
                     break;
@@ -1056,14 +1164,14 @@ int main(int argc, char **argv)
 
                 LispObject *result = NULL;
 
-                if (lisp_try_eval(expr, env, &result) == LISP_SIGNALED) {
+                if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
                     fprintf(stderr, "%s: %s\n", argv[i], lisp_error_report(result));
                     return 1;
                 }
             }
         }
 
-        lisp_cleanup();
+        lisp_free(g_L);
         return 0;
     }
 
@@ -1072,7 +1180,7 @@ int main(int argc, char **argv)
     run_interactive_repl(env);
 
     env_free(env);
-    lisp_cleanup();
+    lisp_free(g_L);
 
     return 0;
 #else
@@ -1131,7 +1239,7 @@ int main(int argc, char **argv)
 
         /* Try to parse */
         const char *input_ptr = expr_buf;
-        LispObject *expr = lisp_read(&input_ptr);
+        LispObject *expr = lisp_read(g_L, &input_ptr);
 
         if (expr != NULL && LISP_TYPE(expr) == LISP_ERROR &&
             LISP_ERROR_TYPE(expr) == sym_unclosed_input) {
@@ -1156,7 +1264,7 @@ int main(int argc, char **argv)
         /* Evaluate */
         LispObject *result = NULL;
 
-        if (lisp_try_eval(expr, env, &result) == LISP_SIGNALED) {
+        if (cli_try_eval(expr, env, &result) == LISP_SIGNALED) {
             printf("%s\n", lisp_error_report(result));
         } else {
             printf("%s\n", lisp_print(result));
@@ -1166,7 +1274,7 @@ int main(int argc, char **argv)
         expr_buf[0] = '\0';
     }
 
-    lisp_cleanup();
+    lisp_free(g_L);
     return 0;
 #endif
 }

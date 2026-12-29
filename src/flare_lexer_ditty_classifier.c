@@ -32,7 +32,7 @@ static FlareTokenType sf_kind_to_type(SfKind kind)
     }
 }
 
-FlareTokenType ditty_classify_atom(const char *text, size_t len, Environment *env)
+FlareTokenType ditty_classify_atom(const char *text, size_t len, Lisp *L)
 {
     if (len == 0 || !text)
         return HL_TEXT;
@@ -91,9 +91,9 @@ FlareTokenType ditty_classify_atom(const char *text, size_t len, Environment *en
     LispObject *sym;
     if (colon && colon != buf && colon[1] != '\0') {
         *colon = '\0';
-        sym = lisp_intern_qualified(buf, colon + 1);
+        sym = lisp_intern_qualified(L, buf, colon + 1);
     } else {
-        sym = lisp_intern(buf);
+        sym = lisp_intern(L, buf);
     }
 
     /* Special forms */
@@ -103,11 +103,12 @@ FlareTokenType ditty_classify_atom(const char *text, size_t len, Environment *en
 
     /* Environment lookup: builtin, function, macro, or variable. */
     Symbol *symval = LISP_SYM_VAL(sym);
+    Environment *env = lisp_env(L);
     LispObject *val = env_lookup(env, symval);
     if (val == NULL && symval->namespace != NULL) {
         val = env_lookup_in_package(env,
-                                    LISP_SYM_VAL(lisp_intern(symval->name)),
-                                    LISP_SYM_VAL(lisp_intern(symval->namespace)));
+                                    LISP_SYM_VAL(lisp_intern(L, symval->name)),
+                                    LISP_SYM_VAL(lisp_intern(L, symval->namespace)));
     }
     if (val) {
         LispType t = LISP_TYPE(val);

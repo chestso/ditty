@@ -5,6 +5,8 @@
 
 #include <stdio.h>
 
+struct Lisp;
+
 /* Cross-platform file open with UTF-8 path support.
  * On Windows: converts UTF-8 path to UTF-16 and uses _wfopen()
  * On Unix/macOS: calls fopen() directly
@@ -97,22 +99,6 @@ int file_mkdir_p(const char *path);
  */
 const char *file_resolve(const char *filename, char *resolved, size_t resolved_size);
 
-/* Set the directory of the main script being executed.
- * Pass NULL or "" to clear. Used by the CLI so that `require` can find
- * libraries sitting next to the entry script, independent of CWD.
- *
- * Parameters:
- *   dir - Absolute directory path (UTF-8), or NULL to clear. The value is
- *         copied into an internal buffer; the caller may free/reuse `dir`.
- */
-void file_set_main_script_dir(const char *dir);
-
-/* Get the currently-set main script directory.
- * Returns an empty string if none has been set. The returned pointer is
- * valid until the next call to file_set_main_script_dir().
- */
-const char *file_get_main_script_dir(void);
-
 /* Resolve a path to an absolute, normalized form.
  * On POSIX: uses realpath() (resolves symlinks, "." and ".." components).
  * On Windows: uses GetFullPathNameW (resolves "." and "..", does not
@@ -155,7 +141,7 @@ const char *file_dirname(const char *path, char *buf, size_t size);
 
 /* Resolve a library name by searching load paths for name.lisp or name/name.lisp.
  * Search order (first match wins):
- *   1. Main script's directory (set via file_set_main_script_dir, if non-empty)
+ *   1. Main script's directory (lisp_set_main_script_dir(L, ...), if non-empty)
  *   2. Current working directory
  *   3. Each dir in DITTY_LISP_PATH (colon-separated on Unix, semicolon on Windows)
  *   4. $XDG_DATA_HOME/ditty/lisp/ (default: ~/.local/share/ditty/lisp/)
@@ -176,7 +162,8 @@ const char *file_dirname(const char *path, char *buf, size_t size);
  * Returns:
  *   resolved on success (points to the found path), NULL if not found
  */
-const char *file_resolve_library(const char *name, char *resolved, size_t resolved_size);
+const char *file_resolve_library(struct Lisp *L, const char *name,
+                                 char *resolved, size_t resolved_size);
 
 /* Resolve a library name by searching an explicit list of directories.
  * Walks `dirs` in order and tries, for each directory:

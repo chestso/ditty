@@ -164,7 +164,7 @@ static inline long long lisp_int_val_inline(LispObject *v)
 #define LISP_REGEX_CODE(v) ((v)->value.regex.code)
 
 /* ---- Public setter for cons cdr (replaces (*tail)->value.cons.cdr = ...) ---- */
-LispObject *lisp_set_car(LispObject *cell, LispObject *new_car);
-LispObject *lisp_set_cdr(LispObject *cell, LispObject *new_cdr);
+LispObject *lisp_set_car(Lisp *L, LispObject *cell, LispObject *new_car);
+LispObject *lisp_set_cdr(Lisp *L, LispObject *cell, LispObject *new_cdr);
 
 #endif /* LISP_VALUE_H */

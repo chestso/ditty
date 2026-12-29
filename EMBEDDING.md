@@ -9,23 +9,33 @@ For the Lisp language itself, see [LANGUAGE_GUIDE.md](LANGUAGE_GUIDE.md) (concep
 ```c
 #include <ditty/lisp.h>
 
-int main() {
-    Environment* env = lisp_init();
+int main(void) {
+    Lisp* L = lisp_new();
 
     LispObject* result = NULL;
-    if (lisp_try_eval_string("(+ 1 2 3)", env, &result) == LISP_OK) {
+    if (lisp_try_eval_string(L, "(+ 1 2 3)", &result) == LISP_OK) {
         char* output = lisp_print(result);
         printf("%s\n", output);  // Prints: 6
     } else {
         fprintf(stderr, "%s\n", lisp_error_report(result));
     }
 
-    lisp_cleanup();
+    lisp_free(L);
     return 0;
 }
 ```
 
-Memory is managed by Boehm GC. Call `lisp_cleanup()` once at program exit.
+Each `Lisp *` is an independent interpreter: it owns its root environment,
+symbol and keyword tables, package exports, eval frames, call stack,
+profiling and random state, and open handles. Memory is managed by Boehm GC;
+call `lisp_free(L)` when done to close its open handles. To stop a running
+evaluation, call `lisp_interrupt(L)` (safe from a signal handler or another
+thread); the next eval check raises an `Interrupted` error.
+
+Do not pass a `LispObject *` from one interpreter to another: symbols and
+closures belong to their interpreter. `lisp_copy(dst, value)` copies plain
+data (numbers, strings, symbols, keywords, lists, vectors and hash tables)
+into `dst`; it returns `NULL` for functions, macros, errors and handles.
 
 > **Signals versus data.** Lisp signaling is a non-local exit (`longjmp` to the
 > innermost `condition-case`), not an error return value. Run Lisp from C
@@ -79,37 +89,43 @@ myapp_LDADD = libs/ditty/src/libditty.a
 
 ### Core functions
 
-| Function                                  | Description                                                |
-| ----------------------------------------- | ---------------------------------------------------------- |
-| `lisp_init()`                             | Initialize interpreter, return environment                 |
-| `lisp_try_eval_string(code, env, &out)`   | Protected: parse and evaluate first expression in string   |
-| `lisp_try_load_file(filename, env, &out)` | Protected: load and evaluate a file (all expressions)      |
-| `lisp_try_eval(expr, env, &out)`          | Protected: evaluate a parsed expression                    |
-| `lisp_try_apply(func, args, env, &out)`   | Protected: call a function with an evaluated argument list |
-| `lisp_try(thunk, data, &out)`             | Protected: run an arbitrary C thunk with a frame installed |
-| `lisp_load_file(filename, env)`           | Raising: load and evaluate a file                          |
-| `lisp_cleanup()`                          | Free global resources                                      |
+| Function                                          | Description                                                              |
+| ------------------------------------------------- | ------------------------------------------------------------------------ |
+| `lisp_new()`                                      | Create an independent interpreter, return `Lisp *`                      |
+| `lisp_env(L)`                                     | Return the interpreter's root `Environment *`                            |
+| `lisp_free(L)`                                    | Close its open handles and release the interpreter                       |
+| `lisp_interrupt(L)`                               | Ask a running evaluation to stop at its next eval check                 |
+| `lisp_try_eval_string(L, code, &out)`             | Protected: parse and evaluate first expression in string                |
+| `lisp_try_load_file(L, filename, env, &out)`      | Protected: load and evaluate a file (all expressions)                   |
+| `lisp_try_eval(L, expr, env, &out)`               | Protected: evaluate a parsed expression                                  |
+| `lisp_try_apply(L, func, args, env, &out)`        | Protected: call a function with an evaluated argument list              |
+| `lisp_try(L, thunk, data, &out)`                  | Protected: run an arbitrary C thunk with a frame installed               |
+| `lisp_load_file(L, filename, env)`                | Raising: load and evaluate a file                                        |
+| `lisp_copy(dst, value)`                           | Copy plain data into `dst`; `NULL` for functions, macros and handles     |
 
 ### Parsing and evaluation
 
-| Function               | Description                                              |
-| ---------------------- | -------------------------------------------------------- |
-| `lisp_read(input)`     | Parse input into AST (`const char **`, advances pointer) |
-| `lisp_eval(expr, env)` | Evaluate an expression                                   |
-| `lisp_print(obj)`      | Convert object to string (GC-managed)                    |
-| `lisp_princ(obj)`      | Print without quotes (human-readable)                    |
-| `lisp_prin1(obj)`      | Print with quotes (machine-readable)                     |
-| `lisp_print_cl(obj)`   | Print Emacs Lisp–style                                   |
+| Function                  | Description                                              |
+| ------------------------- | -------------------------------------------------------- |
+| `lisp_read(L, input)`     | Parse input into AST (`const char **`, advances pointer) |
+| `lisp_eval(L, expr, env)` | Evaluate an expression                                   |
+| `lisp_print(obj)`         | Convert object to string (GC-managed)                    |
+| `lisp_princ(obj)`         | Print without quotes (human-readable)                    |
+| `lisp_prin1(obj)`         | Print with quotes (machine-readable)                     |
+| `lisp_print_cl(obj)`      | Print Emacs Lisp–style                                   |
 
 ### Function invocation
 
-| Function                             | Description                             |
-| ------------------------------------ | --------------------------------------- |
-| `lisp_apply(func, args, env)`        | Call a function with evaluated arg list |
-| `lisp_call_0(func, env)`             | Call a function with 0 arguments        |
-| `lisp_call_1(func, arg1, env)`       | Call a function with 1 argument         |
-| `lisp_call_2(func, arg1, arg2, env)` | Call a function with 2 arguments        |
-| `lisp_call_3(func, a1, a2, a3, env)` | Call a function with 3 arguments        |
+| Function                                   | Description                             |
+| ------------------------------------------ | --------------------------------------- |
+| `lisp_apply(L, func, args, env)`           | Call a function with evaluated arg list |
+| `lisp_call_0(L, func, env)`                | Call a function with 0 arguments        |
+| `lisp_call_1(L, func, arg1, env)`          | Call a function with 1 argument         |
+| `lisp_call_2(L, func, arg1, arg2, env)`    | Call a function with 2 arguments        |
+| `lisp_call_3(L, func, a1, a2, a3, env)`    | Call a function with 3 arguments        |
+
+A builtin function has type
+`LispObject *fn(Lisp *L, LispObject *args, Environment *env)`.
 
 ### Object creation
 
@@ -119,9 +135,9 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_make_integer(value)`                      | Create integer (tagged fixnum or heap)       |
 | `lisp_make_char(codepoint)`                     | Create character (tagged immediate)          |
 | `lisp_make_string(value)`                       | Create string                                |
-| `lisp_intern(name)`                             | Intern a symbol (reuse existing if interned) |
-| `lisp_make_symbol(name)`                        | Alias for `lisp_intern`                      |
-| `lisp_make_keyword(name)`                       | Create keyword (separate interning table)    |
+| `lisp_intern(L, name)`                          | Intern a symbol in `L` (reuse existing)      |
+| `lisp_make_symbol(L, name)`                     | Alias for `lisp_intern`                      |
+| `lisp_make_keyword(L, name)`                    | Create keyword (per-interpreter table)       |
 | `lisp_make_boolean(value)`                      | Create boolean                               |
 | `lisp_make_cons(car, cdr)`                      | Create cons cell                             |
 | `lisp_make_lambda(params, body, closure, name)` | Create lambda (simple)                       |
@@ -134,17 +150,17 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_make_string_port(str)`                    | Create input string port                     |
 | `lisp_make_output_string_port()`                | Create output string port                    |
 | `lisp_make_regex(code)`                         | Wrap compiled PCRE2 pattern (GC finalizer)   |
-| `lisp_make_file_stream(file)`                   | Wrap `FILE*` as file stream                  |
+| `lisp_make_file_stream(L, file)`                | Wrap `FILE*` as a tracked file stream        |
 
 ### Error handling
 
 | Function                                 | Description                                                            |
 | ---------------------------------------- | ---------------------------------------------------------------------- |
 | `lisp_make_typed_error(type, msg, data)` | Build an error object. Does not signal or capture a trace              |
-| `lisp_raise(error)`                      | Signal an existing error object to the innermost frame (never returns) |
-| `lisp_raise_error(msg)`                  | Signal a new `'error` (never returns)                                  |
-| `lisp_raise_typed(type_name, msg)`       | Signal a new typed error from a C string (never returns)               |
-| `lisp_raise_typed_data(type, msg, data)` | Signal a new typed error with a data payload (never returns)           |
+| `lisp_raise(L, error)`                      | Signal an existing error object to the innermost frame (never returns) |
+| `lisp_raise_error(L, msg)`                  | Signal a new `'error` (never returns)                                  |
+| `lisp_raise_typed(L, type_name, msg)`       | Signal a new typed error from a C string (never returns)               |
+| `lisp_raise_typed_data(L, type, msg, data)` | Signal a new typed error with a data payload (never returns)           |
 | `lisp_error_report(error)`               | Multi-line diagnostic for a signaled error (`ERROR: [...] ...`)        |
 
 The stack trace is captured by `lisp_raise` at the signal point, so every
@@ -329,7 +345,7 @@ Flare is a built-in syntax highlighting module (compiled into `libditty.a`)
 that produces ANSI terminal output at 8-color, 16-color, 256-color, and
 truecolor depths. Its public API is in `<ditty/highlight.h>`.
 
-- **Runtime-driven classification**: Uses the ditty `Environment` as the single source of truth for symbol classification — no parallel hardcoded keyword lists
+- **Runtime-driven classification**: Uses the ditty interpreter (`Lisp *`) as the single source of truth for symbol classification — no parallel hardcoded keyword lists; the lexers take a `Lisp *`
 - **Two lexers**: Ditty Lisp and CommonMark/Markdown (fenced code blocks with `lisp`/`ditty` info strings are sub-lexed through the Lisp lexer)
 - **Four built-in styles**: Dracula, Monokai, GitHub Dark, GitHub Light
 - **Modular pipeline**: Lex → [Reflow] → Format. Lex and Reflow implement the `FlareTokenSource` vtable (swappable). The formatter consumes a `FlareStyle` lookup table — reusable across formatters (e.g., ANSI terminal, HTML). Reflow wraps text at word boundaries when a `FlareLayout` width is provided

@@ -1,12 +1,12 @@
 #include "builtins_internal.h"
 
-static LispObject *builtin_symbol_to_string(LispObject *args, Environment *env)
+static LispObject *builtin_symbol_to_string(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("symbol->string");
     LispObject *arg = lisp_car(args);
     if (LISP_TYPE(arg) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "symbol->string requires a symbol argument");
+        return lisp_raise_typed(L, sym_type_error, "symbol->string requires a symbol argument");
     }
     Symbol *sym = LISP_SYM_VAL(arg);
     if (sym->namespace != NULL) {
@@ -22,24 +22,24 @@ static LispObject *builtin_symbol_to_string(LispObject *args, Environment *env)
     return lisp_make_string(sym->name);
 }
 
-static LispObject *builtin_string_to_symbol(LispObject *args, Environment *env)
+static LispObject *builtin_string_to_symbol(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("string->symbol");
     LispObject *arg = lisp_car(args);
     if (LISP_TYPE(arg) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "string->symbol requires a string argument");
+        return lisp_raise_typed(L, sym_type_error, "string->symbol requires a string argument");
     }
-    return lisp_intern(LISP_STR_VAL(arg));
+    return lisp_intern(L, LISP_STR_VAL(arg));
 }
 
-static LispObject *builtin_keyword_name(LispObject *args, Environment *env)
+static LispObject *builtin_keyword_name(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("keyword-name");
     LispObject *arg = lisp_car(args);
     if (LISP_TYPE(arg) != LISP_KEYWORD) {
-        return lisp_raise_typed(sym_type_error, "keyword-name requires a keyword argument");
+        return lisp_raise_typed(L, sym_type_error, "keyword-name requires a keyword argument");
     }
     /* Return name without the leading colon */
     const char *name = LISP_SYM_VAL(arg)->name;
@@ -49,7 +49,7 @@ static LispObject *builtin_keyword_name(LispObject *args, Environment *env)
     return lisp_make_string(name);
 }
 
-void register_symbols_builtins(Environment *env)
+void register_symbols_builtins(Lisp *L, Environment *env)
 {
     REGISTER("symbol->string", builtin_symbol_to_string);
     REGISTER("string->symbol", builtin_string_to_symbol);

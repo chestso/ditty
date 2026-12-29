@@ -263,7 +263,7 @@ static char *read_all(FILE *f, size_t *out_len)
     return buf;
 }
 
-static int highlight_file(const char *path, Environment *env,
+static int highlight_file(const char *path, Lisp *L,
                           LangChoice lang, FlareStyle *style,
                           FlareColorDepth depth, DebugMode debug, int width)
 {
@@ -288,9 +288,9 @@ static int highlight_file(const char *path, Environment *env,
     /* Create streaming lexer */
     FlareTokenSource *lexer;
     if (effective == LANG_COMMONMARK) {
-        lexer = flare_lexer_commonmark(source, env);
+        lexer = flare_lexer_commonmark(source, L);
     } else {
-        lexer = flare_lexer_ditty(source, env);
+        lexer = flare_lexer_ditty(source, L);
     }
 
     if (!lexer) {
@@ -305,8 +305,8 @@ static int highlight_file(const char *path, Environment *env,
         if (debug == DEBUG_TOKENS)
             return 0;
         /* DEBUG_ALL: continue to show reflow too - need to re-create lexer */
-        lexer = (effective == LANG_COMMONMARK) ? flare_lexer_commonmark(source, env)
-                                               : flare_lexer_ditty(source, env);
+        lexer = (effective == LANG_COMMONMARK) ? flare_lexer_commonmark(source, L)
+                                               : flare_lexer_ditty(source, L);
         if (!lexer) {
             fprintf(stderr, "%s: failed to re-create lexer for %s\n", PROGNAME, path);
             return 1;
@@ -452,7 +452,11 @@ int main(int argc, char **argv)
         break;
     }
 
-    Environment *env = lisp_init();
+    Lisp *L = lisp_new();
+    if (!L) {
+        fprintf(stderr, "%s: failed to initialize interpreter\n", PROGNAME);
+        return 1;
+    }
 
     FlareStyle *style = make_style();
 
@@ -460,16 +464,16 @@ int main(int argc, char **argv)
 
     if (file_start >= argc) {
         /* Read from stdin */
-        rc = highlight_file("-", env, lang, style, depth, debug, width);
+        rc = highlight_file("-", L, lang, style, depth, debug, width);
     } else {
         for (int i = file_start; i < argc; i++) {
-            if (highlight_file(argv[i], env, lang, style, depth, debug, width) != 0)
+            if (highlight_file(argv[i], L, lang, style, depth, debug, width) != 0)
                 rc = 1;
         }
     }
 
     flare_style_free(style);
-    lisp_cleanup();
+    lisp_free(L);
 
     return rc;
 }

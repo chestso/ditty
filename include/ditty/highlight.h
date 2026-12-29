@@ -137,17 +137,17 @@ typedef struct
 /* ----- Lexer API -------------------------------------------------------- */
 
 /* Create a streaming Ditty Lisp lexer that reads from src.
- * Requires a non-NULL Environment* (obtained from lisp_init()) for
+ * Requires a non-NULL interpreter (obtained from lisp_new()) for
  * semantic classification of symbols as special forms, builtins,
  * macros, or variables. Passing NULL returns NULL.
  * The returned FlareTokenSource owns src. */
-FlareTokenSource *flare_lexer_ditty(FlareSource *src, Environment *env);
+FlareTokenSource *flare_lexer_ditty(FlareSource *src, Lisp *L);
 
 /* Create a streaming CommonMark/Markdown lexer that reads from src.
- * Requires a non-NULL Environment* for sub-lexing fenced code blocks
+ * Requires a non-NULL interpreter for sub-lexing fenced code blocks
  * with the ditty lexer. Passing NULL returns NULL.
  * The returned FlareTokenSource owns src. */
-FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Environment *env);
+FlareTokenSource *flare_lexer_commonmark(FlareSource *src, Lisp *L);
 
 /* ----- Style API ------------------------------------------------------- */
 

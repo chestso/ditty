@@ -9,24 +9,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-EvalFrame *g_eval_frame = NULL;
-
-void frame_unwind(EvalFrame *f)
+void frame_unwind(Lisp *L, EvalFrame *f)
 {
-    assert(g_eval_frame == f);
-    g_eval_frame = f->parent;
-    while (g_call_stack != f->call_stack && g_call_stack != NULL)
-        pop_call_frame();
-    assert(g_call_stack == f->call_stack);
+    assert(L->eval_frame == f);
+    L->eval_frame = f->parent;
+    while (L->call_stack != f->call_stack && L->call_stack != NULL)
+        pop_call_frame(L);
+    assert(L->call_stack == f->call_stack);
 }
 
 /* Capture the call stack of the signal point, once. A re-raised error keeps
  * the trace it already has (that is why there is no "_with_stack"
  * constructor: every error gets the stack of where it was first raised). */
-static void capture_trace_if_missing(LispObject *error)
+static void capture_trace_if_missing(Lisp *L, LispObject *error)
 {
     if (LISP_ERROR_STACK_TRACE(error) == NIL || LISP_ERROR_STACK_TRACE(error) == NULL)
-        LISP_ERROR_STACK_TRACE(error) = capture_call_stack();
+        LISP_ERROR_STACK_TRACE(error) = capture_call_stack(L);
 }
 
 /* C code ran Lisp through the raising API with no frame in place: that is a
@@ -53,9 +51,9 @@ static _Noreturn void fatal_unframed_signal(LispObject *error)
     abort();
 }
 
-_Noreturn LispObject *lisp_raise(LispObject *error)
+_Noreturn LispObject *lisp_raise(Lisp *L, LispObject *error)
 {
-    EvalFrame *f = g_eval_frame;
+    EvalFrame *f = L->eval_frame;
 
     if (error == NULL || LISP_TYPE(error) != LISP_ERROR)
         error = lisp_make_typed_error(sym_simple_error, "attempt to signal a non-error object", NIL);
@@ -63,24 +61,24 @@ _Noreturn LispObject *lisp_raise(LispObject *error)
     if (f == NULL)
         fatal_unframed_signal(error);
 
-    capture_trace_if_missing(error);
+    capture_trace_if_missing(L, error);
     f->error = error;
     EVAL_LONGJMP(f->buf, 1);
 }
 
-_Noreturn LispObject *lisp_raise_error(const char *message)
+_Noreturn LispObject *lisp_raise_error(Lisp *L, const char *message)
 {
-    lisp_raise(lisp_make_typed_error(sym_simple_error, message, NIL));
+    lisp_raise(L, lisp_make_typed_error(sym_simple_error, message, NIL));
 }
 
-_Noreturn LispObject *lisp_raise_typed(LispObject *type, const char *message)
+_Noreturn LispObject *lisp_raise_typed(Lisp *L, LispObject *type, const char *message)
 {
-    lisp_raise(lisp_make_typed_error(type, message, NIL));
+    lisp_raise(L, lisp_make_typed_error(type, message, NIL));
 }
 
-_Noreturn LispObject *lisp_raise_typed_data(LispObject *type, const char *message, LispObject *data)
+_Noreturn LispObject *lisp_raise_typed_data(Lisp *L, LispObject *type, const char *message, LispObject *data)
 {
-    lisp_raise(lisp_make_typed_error(type, message, data));
+    lisp_raise(L, lisp_make_typed_error(type, message, data));
 }
 
 /* ---- Error-type hierarchy ----
@@ -141,10 +139,10 @@ static uint32_t error_type_bit(LispObject *type)
  * the same type as its unqualified name. Normalize qualified symbols to the
  * canonical interned symbol for matching only — the error keeps its original
  * type object. Cold path (once per signal), so the intern lookup is free. */
-static LispObject *canonical_type(LispObject *type)
+static LispObject *canonical_type(Lisp *L, LispObject *type)
 {
     if (type != NULL && LISP_TYPE(type) == LISP_SYMBOL && LISP_SYM_VAL(type)->namespace != NULL)
-        return lisp_intern(LISP_SYM_VAL(type)->name);
+        return lisp_intern(L, LISP_SYM_VAL(type)->name);
     return type;
 }
 
@@ -153,9 +151,9 @@ static LispObject *canonical_type(LispObject *type)
  * `error` is the root, so it catches every registered type; an unregistered
  * signal type is treated as a direct child of `error`, and an unregistered
  * handler name matches only that exact type. */
-LispObject *condition_find_handler(LispObject *handlers, LispObject *error)
+LispObject *condition_find_handler(Lisp *L, LispObject *handlers, LispObject *error)
 {
-    LispObject *error_type = canonical_type(LISP_ERROR_TYPE(error));
+    LispObject *error_type = canonical_type(L, LISP_ERROR_TYPE(error));
     uint32_t mask = error_type_mask(error_type);
     if (mask == 0)
         mask = 1u; /* unregistered type: direct child of error (root bit) */
@@ -164,7 +162,7 @@ LispObject *condition_find_handler(LispObject *handlers, LispObject *error)
         LispObject *handler = lisp_car(h);
         if (handler == NIL || LISP_TYPE(handler) != LISP_CONS)
             continue;
-        LispObject *handler_type = canonical_type(lisp_car(handler));
+        LispObject *handler_type = canonical_type(L, lisp_car(handler));
         if (handler_type == NULL || LISP_TYPE(handler_type) != LISP_SYMBOL)
             continue;
 
@@ -177,21 +175,21 @@ LispObject *condition_find_handler(LispObject *handlers, LispObject *error)
 
 /* ---- Protected API ---- */
 
-LispStatus lisp_try(LispThunk fn, void *data, LispObject **out)
+LispStatus lisp_try(Lisp *L, LispThunk fn, void *data, LispObject **out)
 {
     EvalFrame frame;
 
-    frame_push(&frame);
+    frame_push(L, &frame);
 
     if (EVAL_SETJMP(frame.buf) == 0) {
         LispObject *result = fn(data);
-        frame_pop(&frame);
+        frame_pop(L, &frame);
         if (out != NULL)
             *out = result;
         return LISP_OK;
     }
 
-    frame_unwind(&frame);
+    frame_unwind(L, &frame);
     if (out != NULL)
         *out = frame.error;
     return LISP_SIGNALED;
@@ -199,6 +197,7 @@ LispStatus lisp_try(LispThunk fn, void *data, LispObject **out)
 
 typedef struct
 {
+    Lisp *L;
     LispObject *expr;
     Environment *env;
 } EvalThunk;
@@ -206,17 +205,18 @@ typedef struct
 static LispObject *eval_thunk(void *data)
 {
     EvalThunk *t = data;
-    return lisp_eval(t->expr, t->env);
+    return lisp_eval(t->L, t->expr, t->env);
 }
 
-LispStatus lisp_try_eval(LispObject *expr, Environment *env, LispObject **out)
+LispStatus lisp_try_eval(Lisp *L, LispObject *expr, Environment *env, LispObject **out)
 {
-    EvalThunk t = { expr, env };
-    return lisp_try(eval_thunk, &t, out);
+    EvalThunk t = { L, expr, env };
+    return lisp_try(L, eval_thunk, &t, out);
 }
 
 typedef struct
 {
+    Lisp *L;
     LispObject *func;
     LispObject *args;
     Environment *env;
@@ -225,17 +225,18 @@ typedef struct
 static LispObject *apply_thunk(void *data)
 {
     ApplyThunk *t = data;
-    return lisp_apply(t->func, t->args, t->env);
+    return lisp_apply(t->L, t->func, t->args, t->env);
 }
 
-LispStatus lisp_try_apply(LispObject *func, LispObject *args, Environment *env, LispObject **out)
+LispStatus lisp_try_apply(Lisp *L, LispObject *func, LispObject *args, Environment *env, LispObject **out)
 {
-    ApplyThunk t = { func, args, env };
-    return lisp_try(apply_thunk, &t, out);
+    ApplyThunk t = { L, func, args, env };
+    return lisp_try(L, apply_thunk, &t, out);
 }
 
 typedef struct
 {
+    Lisp *L;
     const char *filename;
     Environment *env;
 } LoadThunk;
@@ -243,24 +244,27 @@ typedef struct
 static LispObject *load_thunk(void *data)
 {
     LoadThunk *t = data;
-    return lisp_load_file(t->filename, t->env);
+    return lisp_load_file(t->L, t->filename, t->env);
 }
 
-LispStatus lisp_try_load_file(const char *filename, Environment *env, LispObject **out)
+LispStatus lisp_try_load_file(Lisp *L, const char *filename, Environment *env, LispObject **out)
 {
-    LoadThunk t = { filename, env };
-    return lisp_try(load_thunk, &t, out);
+    LoadThunk t = { L, filename, env };
+    return lisp_try(L, load_thunk, &t, out);
 }
 
-LispStatus lisp_try_eval_string(const char *code, Environment *env, LispObject **out)
+LispStatus lisp_try_eval_string(Lisp *L, const char *code, LispObject **out)
 {
     const char *input = code;
     LispObject *expr;
 
-    if (env == NULL)
-        env = lisp_init();
+    if (L == NULL || L->env == NULL) {
+        if (out != NULL)
+            *out = NIL;
+        return LISP_SIGNALED;
+    }
 
-    expr = lisp_read(&input);
+    expr = lisp_read(L, &input);
 
     if (expr == NULL) {
         if (out != NULL)
@@ -276,5 +280,5 @@ LispStatus lisp_try_eval_string(const char *code, Environment *env, LispObject *
         return LISP_SIGNALED;
     }
 
-    return lisp_try_eval(expr, env, out);
+    return lisp_try_eval(L, expr, L->env, out);
 }

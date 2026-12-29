@@ -4,33 +4,33 @@
 #include <string.h>
 
 /* Forward declarations */
-static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_position);
-static LispObject *eval_if(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_define(LispObject *args, Environment *env);
-static LispObject *eval_set_bang(LispObject *args, Environment *env);
-static LispObject *eval_lambda(LispObject *args, Environment *env);
-static LispObject *eval_defmacro(LispObject *args, Environment *env);
-static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level);
-static LispObject *expand_macro(LispObject *macro, LispObject *args, Environment *env);
-static LispObject *eval_let(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_let_star(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_progn(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_do(LispObject *args, Environment *env);
-static LispObject *eval_cond(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_and(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_or(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_condition_case(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *eval_unwind_protect(LispObject *args, Environment *env, int in_tail_position);
-static LispObject *apply(LispObject *func, LispObject *args, Environment *env, int in_tail_position);
-static LispObject *lisp_eval_internal(LispObject *expr, Environment *env, int in_tail_position);
+static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in_tail_position);
+static LispObject *eval_if(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_define(Lisp *L, LispObject *args, Environment *env);
+static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env);
+static LispObject *eval_lambda(Lisp *L, LispObject *args, Environment *env);
+static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env);
+static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level);
+static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, Environment *env);
+static LispObject *eval_let(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_let_star(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_progn(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_do(Lisp *L, LispObject *args, Environment *env);
+static LispObject *eval_cond(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_case(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_and(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_or(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_condition_case(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *eval_unwind_protect(Lisp *L, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environment *env, int in_tail_position);
+static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *env, int in_tail_position);
 
 /* Public eval function - adds trampoline loop for tail call optimization.
  * Signals never come back through here: lisp_raise longjmps to the innermost
  * EvalFrame (a condition-case or a lisp_try_* boundary). */
-LispObject *lisp_eval(LispObject *expr, Environment *env)
+LispObject *lisp_eval(Lisp *L, LispObject *expr, Environment *env)
 {
-    LispObject *result = lisp_eval_internal(expr, env, 1);
+    LispObject *result = lisp_eval_internal(L, expr, env, 1);
 
     /* Trampoline loop: keep unwrapping tail calls */
     while (result != NULL && LISP_TYPE(result) == LISP_TAIL_CALL) {
@@ -38,49 +38,56 @@ LispObject *lisp_eval(LispObject *expr, Environment *env)
         LispObject *args = LISP_TAIL_CALL_ARGS(result);
         /* Execute the tail call (in_tail_position=0 to actually run it) */
         /* But the body evaluation will still use in_tail_position=1 for last expr */
-        result = apply(func, args, env, 0);
+        result = apply(L, func, args, env, 0);
     }
 
     return result;
 }
 
 /* Public apply function - calls a function with already-evaluated arguments */
-LispObject *lisp_apply(LispObject *func, LispObject *args, Environment *env)
+LispObject *lisp_apply(Lisp *L, LispObject *func, LispObject *args, Environment *env)
 {
     if (func == NULL || func == NIL) {
-        return lisp_raise_typed(sym_type_error, "lisp_apply: nil is not a function");
+        return lisp_raise_typed(L, sym_type_error, "lisp_apply: nil is not a function");
     }
     if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA) {
-        return lisp_raise_typed(sym_type_error, "lisp_apply: not a function");
+        return lisp_raise_typed(L, sym_type_error, "lisp_apply: not a function");
     }
-    return apply(func, args, env, 0);
+    return apply(L, func, args, env, 0);
 }
 
-LispObject *lisp_call_0(LispObject *func, Environment *env)
+LispObject *lisp_call_0(Lisp *L, LispObject *func, Environment *env)
 {
-    return lisp_apply(func, NIL, env);
+    return lisp_apply(L, func, NIL, env);
 }
 
-LispObject *lisp_call_1(LispObject *func, LispObject *arg1, Environment *env)
+LispObject *lisp_call_1(Lisp *L, LispObject *func, LispObject *arg1, Environment *env)
 {
-    return lisp_apply(func, lisp_make_cons(arg1, NIL), env);
+    return lisp_apply(L, func, lisp_make_cons(arg1, NIL), env);
 }
 
-LispObject *lisp_call_2(LispObject *func, LispObject *arg1, LispObject *arg2, Environment *env)
+LispObject *lisp_call_2(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, Environment *env)
 {
-    return lisp_apply(func, lisp_make_cons(arg1, lisp_make_cons(arg2, NIL)), env);
+    return lisp_apply(L, func, lisp_make_cons(arg1, lisp_make_cons(arg2, NIL)), env);
 }
 
-LispObject *lisp_call_3(LispObject *func, LispObject *arg1, LispObject *arg2, LispObject *arg3, Environment *env)
+LispObject *lisp_call_3(Lisp *L, LispObject *func, LispObject *arg1, LispObject *arg2, LispObject *arg3, Environment *env)
 {
-    return lisp_apply(func,
+    return lisp_apply(L, func,
                       lisp_make_cons(arg1, lisp_make_cons(arg2, lisp_make_cons(arg3, NIL))),
                       env);
 }
 
 /* Internal eval function with tail position tracking */
-static LispObject *lisp_eval_internal(LispObject *expr, Environment *env, int in_tail_position)
+static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *env, int in_tail_position)
 {
+    /* The host may have asked the interpreter to stop (signal handler, REPL
+     * Ctrl-C or another thread). Clear the flag and unwind as a signal. */
+    if (L->interrupted) {
+        L->interrupted = 0;
+        return lisp_raise_error(L, "Interrupted");
+    }
+
     if (expr == NULL || expr == NIL) {
         return NIL;
     }
@@ -123,8 +130,8 @@ static LispObject *lisp_eval_internal(LispObject *expr, Environment *env, int in
             value = env_lookup(env, sym);
             if (value == NULL) {
                 value = env_lookup_in_package(env,
-                                              LISP_SYM_VAL(lisp_intern(sym->name)),
-                                              LISP_SYM_VAL(lisp_intern(sym->namespace)));
+                                              LISP_SYM_VAL(lisp_intern(L, sym->name)),
+                                              LISP_SYM_VAL(lisp_intern(L, sym->namespace)));
             }
         } else {
             value = env_lookup(env, sym);
@@ -136,23 +143,23 @@ static LispObject *lisp_eval_internal(LispObject *expr, Environment *env, int in
                          sym->namespace, sym->name);
             else
                 snprintf(error, sizeof(error), "Undefined symbol: %s", sym->name);
-            return lisp_raise_typed_data(sym_unbound_variable, error, expr);
+            return lisp_raise_typed_data(L, sym_unbound_variable, error, expr);
         }
         return value;
     }
 
     case LISP_CONS:
-        return eval_list(expr, env, in_tail_position);
+        return eval_list(L, expr, env, in_tail_position);
 
     case LISP_TAIL_CALL:
         /* Should never evaluate a tail call directly */
-        return lisp_raise_error("Internal error: evaluating tail call object");
+        return lisp_raise_error(L, "Internal error: evaluating tail call object");
     }
 
-    return lisp_raise_error("Unknown expression type");
+    return lisp_raise_error(L, "Unknown expression type");
 }
 
-static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_position)
+static LispObject *eval_list(Lisp *L, LispObject *list, Environment *env, int in_tail_position)
 {
     if (list == NIL) {
         return NIL;
@@ -160,7 +167,7 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
 
     LispObject *first = lisp_car(list);
     if (first == NULL) {
-        return lisp_raise_typed(sym_program_error, "Empty list in function position");
+        return lisp_raise_typed(L, sym_program_error, "Empty list in function position");
     }
 
     /* Check for special forms - these propagate tail position */
@@ -168,7 +175,7 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
         if (first == sym_quote) {
             LispObject *rest = lisp_cdr(list);
             if (rest == NIL) {
-                return lisp_raise_typed(sym_program_error, "quote requires an argument");
+                return lisp_raise_typed(L, sym_program_error, "quote requires an argument");
             }
             return lisp_car(rest);
         }
@@ -176,80 +183,80 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
         if (first == sym_quasiquote) {
             LispObject *rest = lisp_cdr(list);
             if (rest == NIL) {
-                return lisp_raise_typed(sym_program_error, "quasiquote requires an argument");
+                return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
             }
-            return eval_quasiquote(lisp_car(rest), env, 1);
+            return eval_quasiquote(L, lisp_car(rest), env, 1);
         }
 
         if (first == sym_if) {
-            return eval_if(lisp_cdr(list), env, in_tail_position);
+            return eval_if(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_define) {
-            return eval_define(lisp_cdr(list), env);
+            return eval_define(L, lisp_cdr(list), env);
         }
 
         if (first == sym_set) {
-            return eval_set_bang(lisp_cdr(list), env);
+            return eval_set_bang(L, lisp_cdr(list), env);
         }
 
         if (first == sym_lambda) {
-            return eval_lambda(lisp_cdr(list), env);
+            return eval_lambda(L, lisp_cdr(list), env);
         }
 
         if (first == sym_defmacro) {
-            return eval_defmacro(lisp_cdr(list), env);
+            return eval_defmacro(L, lisp_cdr(list), env);
         }
 
         if (first == sym_let) {
-            return eval_let(lisp_cdr(list), env, in_tail_position);
+            return eval_let(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_let_star) {
-            return eval_let_star(lisp_cdr(list), env, in_tail_position);
+            return eval_let_star(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_progn) {
-            return eval_progn(lisp_cdr(list), env, in_tail_position);
+            return eval_progn(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_do) {
-            return eval_do(lisp_cdr(list), env);
+            return eval_do(L, lisp_cdr(list), env);
         }
 
         if (first == sym_cond) {
-            return eval_cond(lisp_cdr(list), env, in_tail_position);
+            return eval_cond(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_case) {
-            return eval_case(lisp_cdr(list), env, in_tail_position);
+            return eval_case(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_and) {
-            return eval_and(lisp_cdr(list), env, in_tail_position);
+            return eval_and(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_or) {
-            return eval_or(lisp_cdr(list), env, in_tail_position);
+            return eval_or(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_condition_case) {
-            return eval_condition_case(lisp_cdr(list), env, in_tail_position);
+            return eval_condition_case(L, lisp_cdr(list), env, in_tail_position);
         }
 
         if (first == sym_unwind_protect) {
-            return eval_unwind_protect(lisp_cdr(list), env, in_tail_position);
+            return eval_unwind_protect(L, lisp_cdr(list), env, in_tail_position);
         }
     }
 
     /* Function application */
-    LispObject *func = lisp_eval_internal(first, env, 0);
+    LispObject *func = lisp_eval_internal(L, first, env, 0);
 
     /* Check if it's a macro - if so, expand and evaluate the result */
     if (LISP_TYPE(func) == LISP_MACRO) {
-        LispObject *expansion = expand_macro(func, lisp_cdr(list), env);
+        LispObject *expansion = expand_macro(L, func, lisp_cdr(list), env);
         /* Evaluate the expanded form */
-        return lisp_eval_internal(expansion, env, in_tail_position);
+        return lisp_eval_internal(L, expansion, env, in_tail_position);
     }
 
     /* Evaluate arguments (never in tail position) */
@@ -259,7 +266,7 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
 
     while (args != NIL && args != NULL) {
         LispObject *arg = lisp_car(args);
-        LispObject *evaled = lisp_eval_internal(arg, env, 0);
+        LispObject *evaled = lisp_eval_internal(L, arg, env, 0);
 
         LispObject *new_cons = lisp_make_cons(evaled, NIL);
         if (evaled_args == NIL) {
@@ -274,20 +281,20 @@ static LispObject *eval_list(LispObject *list, Environment *env, int in_tail_pos
     }
 
     /* Apply with tail position flag */
-    return apply(func, evaled_args, env, in_tail_position);
+    return apply(L, func, evaled_args, env, in_tail_position);
 }
 
-static LispObject *eval_if(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_if(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "if requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "if requires at least 2 arguments");
     }
 
     LispObject *cond = lisp_car(args);
     LispObject *rest = lisp_cdr(args);
 
     if (rest == NIL) {
-        return lisp_raise_typed(sym_program_error, "if requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "if requires at least 2 arguments");
     }
 
     LispObject *then_expr = lisp_car(rest);
@@ -295,20 +302,20 @@ static LispObject *eval_if(LispObject *args, Environment *env, int in_tail_posit
     LispObject *else_expr = (else_rest != NIL) ? lisp_car(else_rest) : NIL;
 
     /* Condition is never in tail position */
-    LispObject *cond_val = lisp_eval_internal(cond, env, 0);
+    LispObject *cond_val = lisp_eval_internal(L, cond, env, 0);
 
     /* Both branches ARE in tail position if parent is */
     if (lisp_is_truthy(cond_val)) {
-        return lisp_eval_internal(then_expr, env, in_tail_position);
+        return lisp_eval_internal(L, then_expr, env, in_tail_position);
     } else {
-        return lisp_eval_internal(else_expr, env, in_tail_position);
+        return lisp_eval_internal(L, else_expr, env, in_tail_position);
     }
 }
 
-static LispObject *eval_define(LispObject *args, Environment *env)
+static LispObject *eval_define(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "define requires 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "define requires 2 arguments");
     }
 
     LispObject *name = lisp_car(args);
@@ -321,27 +328,27 @@ static LispObject *eval_define(LispObject *args, Environment *env)
          * lambda naming, and docstring copy all behave identically. */
         LispObject *fn_name = lisp_car(name);
         if (LISP_TYPE(fn_name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "define: function name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "define: function name must be a symbol");
         }
         LispObject *params = lisp_cdr(name);
         LispObject *body = lisp_cdr(args);
         if (body == NIL) {
-            return lisp_raise_typed(sym_program_error, "define requires a body");
+            return lisp_raise_typed(L, sym_program_error, "define requires a body");
         }
         value_expr = lisp_make_cons(sym_lambda, lisp_make_cons(params, body));
         name = fn_name;
     } else {
         if (LISP_TYPE(name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "define requires a symbol as first argument");
+            return lisp_raise_typed(L, sym_type_error, "define requires a symbol as first argument");
         }
         LispObject *rest = lisp_cdr(args);
         if (rest == NIL) {
-            return lisp_raise_typed(sym_program_error, "define requires 2 arguments");
+            return lisp_raise_typed(L, sym_program_error, "define requires 2 arguments");
         }
         value_expr = lisp_car(rest);
     }
 
-    LispObject *value = lisp_eval_internal(value_expr, env, 0);
+    LispObject *value = lisp_eval_internal(L, value_expr, env, 0);
 
     /* If defining a lambda, attach the name for better debugging */
     if (LISP_TYPE(value) == LISP_LAMBDA && LISP_LAMBDA_NAME(value) == NULL) {
@@ -361,24 +368,24 @@ static LispObject *eval_define(LispObject *args, Environment *env)
     return value;
 }
 
-static LispObject *eval_set_bang(LispObject *args, Environment *env)
+static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "set! requires 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "set! requires 2 arguments");
     }
 
     LispObject *name = lisp_car(args);
     if (LISP_TYPE(name) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "set! requires a symbol as first argument");
+        return lisp_raise_typed(L, sym_type_error, "set! requires a symbol as first argument");
     }
 
     LispObject *rest = lisp_cdr(args);
     if (rest == NIL) {
-        return lisp_raise_typed(sym_program_error, "set! requires 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "set! requires 2 arguments");
     }
 
     LispObject *value_expr = lisp_car(rest);
-    LispObject *value = lisp_eval_internal(value_expr, env, 0);
+    LispObject *value = lisp_eval_internal(L, value_expr, env, 0);
 
     /* Try to update existing binding. For package-qualified symbols
      * (sym->namespace != NULL), first try a direct match on the qualified
@@ -391,8 +398,8 @@ static LispObject *eval_set_bang(LispObject *args, Environment *env)
         updated = env_set(env, sym, value);
         if (!updated) {
             updated = env_set_in_package(env,
-                                         LISP_SYM_VAL(lisp_intern(sym->name)),
-                                         LISP_SYM_VAL(lisp_intern(sym->namespace)),
+                                         LISP_SYM_VAL(lisp_intern(L, sym->name)),
+                                         LISP_SYM_VAL(lisp_intern(L, sym->namespace)),
                                          value);
         }
     } else {
@@ -408,7 +415,7 @@ static LispObject *eval_set_bang(LispObject *args, Environment *env)
         else
             snprintf(error, sizeof(error),
                      "set!: cannot set undefined variable: %s", sym->name);
-        return lisp_raise_typed_data(sym_unbound_variable, error, name);
+        return lisp_raise_typed_data(L, sym_unbound_variable, error, name);
     }
 
     return value;
@@ -592,17 +599,17 @@ static int parse_lambda_params(LispObject *params, LispObject **required_out, Li
     return 0;
 }
 
-static LispObject *eval_lambda(LispObject *args, Environment *env)
+static LispObject *eval_lambda(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "lambda requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "lambda requires at least 2 arguments");
     }
 
     LispObject *params = lisp_car(args);
     LispObject *rest = lisp_cdr(args);
 
     if (rest == NIL) {
-        return lisp_raise_typed(sym_program_error, "lambda requires a body");
+        return lisp_raise_typed(L, sym_program_error, "lambda requires a body");
     }
 
     /* Parse parameter list */
@@ -616,7 +623,7 @@ static LispObject *eval_lambda(LispObject *args, Environment *env)
 
     if (parse_lambda_params(params, &required_params, &optional_params, &optional_defaults, &rest_param, &required_count,
                             &optional_count, &error_msg) != 0) {
-        return lisp_raise_typed(sym_program_error, error_msg);
+        return lisp_raise_typed(L, sym_program_error, error_msg);
     }
 
     /* Extract docstring from body if present */
@@ -645,10 +652,10 @@ static LispObject *eval_lambda(LispObject *args, Environment *env)
     return lambda;
 }
 
-static LispObject *eval_defmacro(LispObject *args, Environment *env)
+static LispObject *eval_defmacro(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "defmacro requires at least 3 arguments");
+        return lisp_raise_typed(L, sym_program_error, "defmacro requires at least 3 arguments");
     }
 
     LispObject *name = lisp_car(args);
@@ -660,25 +667,25 @@ static LispObject *eval_defmacro(LispObject *args, Environment *env)
          * Mirrors the define function shorthand. */
         LispObject *macro_name = lisp_car(name);
         if (LISP_TYPE(macro_name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "defmacro: macro name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "defmacro: macro name must be a symbol");
         }
         params = lisp_cdr(name);
         body = lisp_cdr(args);
         name = macro_name;
     } else {
         if (LISP_TYPE(name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "defmacro requires a symbol as first argument");
+            return lisp_raise_typed(L, sym_type_error, "defmacro requires a symbol as first argument");
         }
         LispObject *rest = lisp_cdr(args);
         if (rest == NIL) {
-            return lisp_raise_typed(sym_program_error, "defmacro requires parameter list");
+            return lisp_raise_typed(L, sym_program_error, "defmacro requires parameter list");
         }
         params = lisp_car(rest);
         body = lisp_cdr(rest);
     }
 
     if (body == NIL) {
-        return lisp_raise_typed(sym_program_error, "defmacro requires a body");
+        return lisp_raise_typed(L, sym_program_error, "defmacro requires a body");
     }
 
     /* Extract docstring from body if present */
@@ -715,7 +722,7 @@ static LispObject *eval_defmacro(LispObject *args, Environment *env)
 /* Evaluate a quasiquote template. LEVEL is the number of open backquotes
  * (1 for the outermost template). A nested quasiquote adds one level and an
  * unquote removes one; evaluation happens only when the level reaches zero. */
-static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level)
+static LispObject *eval_quasiquote(Lisp *L, LispObject *expr, Environment *env, int level)
 {
     /* Base cases: atoms are returned as-is */
     if (expr == NIL || LISP_TYPE(expr) != LISP_CONS) {
@@ -728,15 +735,15 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level
     if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_unquote) {
         LispObject *rest = lisp_cdr(expr);
         if (rest == NIL) {
-            return lisp_raise_typed(sym_program_error, "unquote requires an argument");
+            return lisp_raise_typed(L, sym_program_error, "unquote requires an argument");
         }
         if (level <= 1) {
             /* Evaluate the unquoted expression */
-            return lisp_eval_internal(lisp_car(rest), env, 0);
+            return lisp_eval_internal(L, lisp_car(rest), env, 0);
         }
         /* Still inside an inner quasiquote: keep the unquote form, with its
          * argument processed one level down. */
-        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level - 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1);
         return lisp_make_cons(sym_unquote, lisp_make_cons(inner, NIL));
     }
 
@@ -744,9 +751,9 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level
     if (first != NULL && LISP_TYPE(first) == LISP_SYMBOL && first == sym_quasiquote) {
         LispObject *rest = lisp_cdr(expr);
         if (rest == NIL) {
-            return lisp_raise_typed(sym_program_error, "quasiquote requires an argument");
+            return lisp_raise_typed(L, sym_program_error, "quasiquote requires an argument");
         }
-        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level + 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level + 1);
         return lisp_make_cons(sym_quasiquote, lisp_make_cons(inner, NIL));
     }
 
@@ -757,10 +764,10 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level
         first == sym_unquote_splicing) {
         LispObject *rest = lisp_cdr(expr);
         if (rest == NIL) {
-            return lisp_raise_typed(sym_program_error,
+            return lisp_raise_typed(L, sym_program_error,
                                     "unquote-splicing requires an argument");
         }
-        LispObject *inner = eval_quasiquote(lisp_car(rest), env, level - 1);
+        LispObject *inner = eval_quasiquote(L, lisp_car(rest), env, level - 1);
         return lisp_make_cons(sym_unquote_splicing, lisp_make_cons(inner, NIL));
     }
 
@@ -770,12 +777,12 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level
         if (first_first != NULL && LISP_TYPE(first_first) == LISP_SYMBOL && first_first == sym_unquote_splicing) {
             LispObject *splice_rest = lisp_cdr(first);
             if (splice_rest == NIL) {
-                return lisp_raise_typed(sym_program_error, "unquote-splicing requires an argument");
+                return lisp_raise_typed(L, sym_program_error, "unquote-splicing requires an argument");
             }
             /* Evaluate the splice expression */
-            LispObject *splice_value = lisp_eval_internal(lisp_car(splice_rest), env, 0);
+            LispObject *splice_value = lisp_eval_internal(L, lisp_car(splice_rest), env, 0);
             /* Append the rest of the quasiquoted list */
-            LispObject *rest_result = eval_quasiquote(lisp_cdr(expr), env, level);
+            LispObject *rest_result = eval_quasiquote(L, lisp_cdr(expr), env, level);
             /* Splice the evaluated list into the result */
             if (splice_value == NIL) {
                 return rest_result;
@@ -809,15 +816,15 @@ static LispObject *eval_quasiquote(LispObject *expr, Environment *env, int level
     }
 
     /* Recursively process the car and cdr */
-    LispObject *car_result = eval_quasiquote(first, env, level);
+    LispObject *car_result = eval_quasiquote(L, first, env, level);
 
-    LispObject *cdr_result = eval_quasiquote(lisp_cdr(expr), env, level);
+    LispObject *cdr_result = eval_quasiquote(L, lisp_cdr(expr), env, level);
 
     /* Rebuild the cons cell */
     return lisp_make_cons(car_result, cdr_result);
 }
 
-static LispObject *expand_macro(LispObject *macro, LispObject *args, Environment *env)
+static LispObject *expand_macro(Lisp *L, LispObject *macro, LispObject *args, Environment *env)
 {
     (void)env; /* Unused - macros use their own closure environment */
     /* Create new environment with macro's closure as parent */
@@ -837,16 +844,16 @@ static LispObject *expand_macro(LispObject *macro, LispObject *args, Environment
         }
 
         if (LISP_TYPE(params) != LISP_CONS) {
-            return lisp_raise_typed(sym_program_error, "Invalid macro parameter list");
+            return lisp_raise_typed(L, sym_program_error, "Invalid macro parameter list");
         }
 
         LispObject *param = lisp_car(params);
         if (LISP_TYPE(param) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "Macro parameter must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "Macro parameter must be a symbol");
         }
 
         if (arg_list == NIL) {
-            return lisp_raise_typed(sym_program_error, "Too few arguments to macro");
+            return lisp_raise_typed(L, sym_program_error, "Too few arguments to macro");
         }
 
         LispObject *arg = lisp_car(arg_list);
@@ -858,12 +865,12 @@ static LispObject *expand_macro(LispObject *macro, LispObject *args, Environment
 
     /* If we exhausted params but still have args, and didn't encounter rest param, error */
     if (arg_list != NIL) {
-        return lisp_raise_typed(sym_program_error, "Too many arguments to macro");
+        return lisp_raise_typed(L, sym_program_error, "Too many arguments to macro");
     }
 
     /* Evaluate body (implicit progn) and return the result */
     /* This is the expansion, not the final result */
-    return eval_progn(LISP_MACRO_BODY(macro), new_env, 0);
+    return eval_progn(L, LISP_MACRO_BODY(macro), new_env, 0);
 }
 
 static LispObject *reverse_list(LispObject *list)
@@ -877,7 +884,7 @@ static LispObject *reverse_list(LispObject *list)
     return result;
 }
 
-static LispObject *eval_named_let(LispObject *name, LispObject *bindings, LispObject *body,
+static LispObject *eval_named_let(Lisp *L, LispObject *name, LispObject *bindings, LispObject *body,
                                   Environment *env, int in_tail_position)
 {
     LispObject *params = NIL;
@@ -887,17 +894,17 @@ static LispObject *eval_named_let(LispObject *name, LispObject *bindings, LispOb
         LispObject *binding = lisp_car(bindings);
 
         if (LISP_TYPE(binding) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "named let binding must be a list");
+            return lisp_raise_typed(L, sym_type_error, "named let binding must be a list");
         }
 
         LispObject *param_name = lisp_car(binding);
         if (LISP_TYPE(param_name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "named let binding name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "named let binding name must be a symbol");
         }
 
         LispObject *value_list = lisp_cdr(binding);
         if (value_list == NIL) {
-            return lisp_raise_typed(sym_program_error, "named let binding requires a value");
+            return lisp_raise_typed(L, sym_program_error, "named let binding requires a value");
         }
 
         params = lisp_make_cons(param_name, params);
@@ -930,7 +937,7 @@ static LispObject *eval_named_let(LispObject *name, LispObject *bindings, LispOb
     LispObject *args = NIL;
     LispObject *args_tail = NIL;
     while (init_exprs != NIL && init_exprs != NULL) {
-        LispObject *value = lisp_eval_internal(lisp_car(init_exprs), env, 0);
+        LispObject *value = lisp_eval_internal(L, lisp_car(init_exprs), env, 0);
         if (args_tail == NIL) {
             args = lisp_make_cons(value, NIL);
             args_tail = args;
@@ -942,20 +949,20 @@ static LispObject *eval_named_let(LispObject *name, LispObject *bindings, LispOb
     }
 
     /* Apply the lambda to the initial values */
-    return apply(lambda, args, env, in_tail_position);
+    return apply(L, lambda, args, env, in_tail_position);
 }
 
-static LispObject *eval_let(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_let(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "let requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "let requires at least 2 arguments");
     }
 
     LispObject *bindings = lisp_car(args);
     LispObject *body = lisp_cdr(args);
 
     if (body == NIL) {
-        return lisp_raise_typed(sym_program_error, "let requires a body");
+        return lisp_raise_typed(L, sym_program_error, "let requires a body");
     }
 
     /* Named let: (let name ((x init) ...) body ...) */
@@ -963,9 +970,9 @@ static LispObject *eval_let(LispObject *args, Environment *env, int in_tail_posi
         LispObject *real_bindings = lisp_car(body);
         LispObject *real_body = lisp_cdr(body);
         if (real_body == NIL) {
-            return lisp_raise_typed(sym_program_error, "named let requires a body");
+            return lisp_raise_typed(L, sym_program_error, "named let requires a body");
         }
-        return eval_named_let(bindings, real_bindings, real_body, env, in_tail_position);
+        return eval_named_let(L, bindings, real_bindings, real_body, env, in_tail_position);
     }
 
     /* Create new environment */
@@ -976,41 +983,41 @@ static LispObject *eval_let(LispObject *args, Environment *env, int in_tail_posi
         LispObject *binding = lisp_car(bindings);
 
         if (LISP_TYPE(binding) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "let binding must be a list");
+            return lisp_raise_typed(L, sym_type_error, "let binding must be a list");
         }
 
         LispObject *name = lisp_car(binding);
         if (LISP_TYPE(name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "let binding name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "let binding name must be a symbol");
         }
 
         LispObject *value_list = lisp_cdr(binding);
         if (value_list == NIL) {
-            return lisp_raise_typed(sym_program_error, "let binding requires a value");
+            return lisp_raise_typed(L, sym_program_error, "let binding requires a value");
         }
 
         LispObject *value_expr = lisp_car(value_list);
-        LispObject *value = lisp_eval_internal(value_expr, env, 0);
+        LispObject *value = lisp_eval_internal(L, value_expr, env, 0);
 
         env_define(new_env, LISP_SYM_VAL(name), value, NULL);
         bindings = lisp_cdr(bindings);
     }
 
     /* Evaluate body expressions like progn - tail position propagates */
-    return eval_progn(body, new_env, in_tail_position);
+    return eval_progn(L, body, new_env, in_tail_position);
 }
 
-static LispObject *eval_let_star(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_let_star(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "let* requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "let* requires at least 2 arguments");
     }
 
     LispObject *bindings = lisp_car(args);
     LispObject *body = lisp_cdr(args);
 
     if (body == NIL) {
-        return lisp_raise_typed(sym_program_error, "let* requires a body");
+        return lisp_raise_typed(L, sym_program_error, "let* requires a body");
     }
 
     /* Create new environment - will be extended as we process bindings */
@@ -1021,33 +1028,33 @@ static LispObject *eval_let_star(LispObject *args, Environment *env, int in_tail
         LispObject *binding = lisp_car(bindings);
 
         if (LISP_TYPE(binding) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "let* binding must be a list");
+            return lisp_raise_typed(L, sym_type_error, "let* binding must be a list");
         }
 
         LispObject *name = lisp_car(binding);
         if (LISP_TYPE(name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "let* binding name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "let* binding name must be a symbol");
         }
 
         LispObject *value_list = lisp_cdr(binding);
         if (value_list == NIL) {
-            return lisp_raise_typed(sym_program_error, "let* binding requires a value");
+            return lisp_raise_typed(L, sym_program_error, "let* binding requires a value");
         }
 
         LispObject *value_expr = lisp_car(value_list);
 
         /* Evaluate in the new_env (which includes previous bindings) */
-        LispObject *value = lisp_eval_internal(value_expr, new_env, 0);
+        LispObject *value = lisp_eval_internal(L, value_expr, new_env, 0);
 
         env_define(new_env, LISP_SYM_VAL(name), value, NULL);
         bindings = lisp_cdr(bindings);
     }
 
     /* Evaluate body expressions like progn - tail position propagates */
-    return eval_progn(body, new_env, in_tail_position);
+    return eval_progn(L, body, new_env, in_tail_position);
 }
 
-static LispObject *eval_progn(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_progn(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
         return NIL;
@@ -1063,7 +1070,7 @@ static LispObject *eval_progn(LispObject *args, Environment *env, int in_tail_po
         int is_last = (rest == NIL || rest == NULL);
         int expr_in_tail = in_tail_position && is_last;
 
-        result = lisp_eval_internal(expr, env, expr_in_tail);
+        result = lisp_eval_internal(L, expr, env, expr_in_tail);
 
         args = rest;
     }
@@ -1071,10 +1078,10 @@ static LispObject *eval_progn(LispObject *args, Environment *env, int in_tail_po
     return result;
 }
 
-static LispObject *eval_do(LispObject *args, Environment *env)
+static LispObject *eval_do(Lisp *L, LispObject *args, Environment *env)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "do requires at least 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "do requires at least 2 arguments");
     }
 
     /* Parse bindings and test clause */
@@ -1082,7 +1089,7 @@ static LispObject *eval_do(LispObject *args, Environment *env)
     LispObject *rest = lisp_cdr(args);
 
     if (rest == NIL) {
-        return lisp_raise_typed(sym_program_error, "do requires a test clause");
+        return lisp_raise_typed(L, sym_program_error, "do requires a test clause");
     }
 
     LispObject *test_clause = lisp_car(rest);
@@ -1090,7 +1097,7 @@ static LispObject *eval_do(LispObject *args, Environment *env)
 
     /* Validate test clause is a list */
     if (LISP_TYPE(test_clause) != LISP_CONS) {
-        return lisp_raise_typed(sym_type_error, "do test clause must be a list");
+        return lisp_raise_typed(L, sym_type_error, "do test clause must be a list");
     }
 
     /* Extract test condition and result expressions */
@@ -1106,21 +1113,21 @@ static LispObject *eval_do(LispObject *args, Environment *env)
         LispObject *binding = lisp_car(binding_list);
 
         if (LISP_TYPE(binding) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "do binding must be a list");
+            return lisp_raise_typed(L, sym_type_error, "do binding must be a list");
         }
 
         LispObject *name = lisp_car(binding);
         if (LISP_TYPE(name) != LISP_SYMBOL) {
-            return lisp_raise_typed(sym_type_error, "do binding name must be a symbol");
+            return lisp_raise_typed(L, sym_type_error, "do binding name must be a symbol");
         }
 
         LispObject *init_list = lisp_cdr(binding);
         if (init_list == NIL) {
-            return lisp_raise_typed(sym_program_error, "do binding requires an initial value");
+            return lisp_raise_typed(L, sym_program_error, "do binding requires an initial value");
         }
 
         LispObject *init_val = lisp_car(init_list);
-        LispObject *init_result = lisp_eval_internal(init_val, env, 0);
+        LispObject *init_result = lisp_eval_internal(L, init_val, env, 0);
 
         env_define(loop_env, LISP_SYM_VAL(name), init_result, NULL);
         binding_list = lisp_cdr(binding_list);
@@ -1129,18 +1136,18 @@ static LispObject *eval_do(LispObject *args, Environment *env)
     /* Main loop */
     while (1) {
         /* Evaluate test condition */
-        LispObject *test_result = lisp_eval_internal(test_expr, loop_env, 0);
+        LispObject *test_result = lisp_eval_internal(L, test_expr, loop_env, 0);
 
         /* If test is true, evaluate result expressions like progn */
         if (lisp_is_truthy(test_result)) {
-            return eval_progn(result_rest, loop_env, 0);
+            return eval_progn(L, result_rest, loop_env, 0);
         }
 
         /* Evaluate body expressions (for side effects) */
         LispObject *body = body_exprs;
         while (body != NIL && body != NULL) {
             LispObject *body_expr = lisp_car(body);
-            LispObject *body_result = lisp_eval_internal(body_expr, loop_env, 0);
+            LispObject *body_result = lisp_eval_internal(L, body_expr, loop_env, 0);
 
             body = lisp_cdr(body);
         }
@@ -1156,7 +1163,7 @@ static LispObject *eval_do(LispObject *args, Environment *env)
             LispObject *step_list = lisp_cdr(init_list);
             if (step_list != NIL) {
                 LispObject *step_val = lisp_car(step_list);
-                LispObject *step_result = lisp_eval_internal(step_val, loop_env, 0);
+                LispObject *step_result = lisp_eval_internal(L, step_val, loop_env, 0);
 
                 /* Update the variable */
                 env_set(loop_env, LISP_SYM_VAL(name), step_result);
@@ -1167,7 +1174,7 @@ static LispObject *eval_do(LispObject *args, Environment *env)
     }
 }
 
-static LispObject *eval_cond(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_cond(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
         return NIL;
@@ -1177,7 +1184,7 @@ static LispObject *eval_cond(LispObject *args, Environment *env, int in_tail_pos
         LispObject *clause = lisp_car(args);
 
         if (LISP_TYPE(clause) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "cond clause must be a list");
+            return lisp_raise_typed(L, sym_type_error, "cond clause must be a list");
         }
 
         LispObject *test = lisp_car(clause);
@@ -1187,19 +1194,19 @@ static LispObject *eval_cond(LispObject *args, Environment *env, int in_tail_pos
         if (LISP_TYPE(test) == LISP_SYMBOL && test == sym_else) {
             if (result != NIL && result != NULL) {
                 /* Else clause result is in tail position (implicit progn) */
-                return eval_progn(result, env, in_tail_position);
+                return eval_progn(L, result, env, in_tail_position);
             }
             return NIL;
         }
 
         /* Evaluate test (not in tail position) */
-        LispObject *test_result = lisp_eval_internal(test, env, 0);
+        LispObject *test_result = lisp_eval_internal(L, test, env, 0);
 
         /* If true, evaluate and return result (in tail position) */
         if (lisp_is_truthy(test_result)) {
             if (result != NIL && result != NULL) {
                 /* Evaluate all expressions in result (implicit progn) */
-                return eval_progn(result, env, in_tail_position);
+                return eval_progn(L, result, env, in_tail_position);
             }
             return test_result;
         }
@@ -1241,14 +1248,14 @@ static int case_value_equal(LispObject *a, LispObject *b)
     }
 }
 
-static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_case(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "case requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "case requires at least 1 argument");
     }
 
     /* Evaluate key expression once (not in tail position) */
-    LispObject *key = lisp_eval_internal(lisp_car(args), env, 0);
+    LispObject *key = lisp_eval_internal(L, lisp_car(args), env, 0);
 
     LispObject *clauses = lisp_cdr(args);
 
@@ -1256,7 +1263,7 @@ static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_pos
         LispObject *clause = lisp_car(clauses);
 
         if (LISP_TYPE(clause) != LISP_CONS) {
-            return lisp_raise_typed(sym_type_error, "case clause must be a list");
+            return lisp_raise_typed(L, sym_type_error, "case clause must be a list");
         }
 
         LispObject *values = lisp_car(clause);
@@ -1266,7 +1273,7 @@ static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_pos
         if (LISP_TYPE(values) == LISP_SYMBOL && values == sym_else) {
             if (result != NIL && result != NULL) {
                 /* Else clause result is in tail position (implicit progn) */
-                return eval_progn(result, env, in_tail_position);
+                return eval_progn(L, result, env, in_tail_position);
             }
             return NIL;
         }
@@ -1278,14 +1285,14 @@ static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_pos
             while (val_list != NIL && val_list != NULL) {
                 LispObject *val = lisp_car(val_list);
                 if (LISP_TYPE(val) == LISP_CONS) {
-                    return lisp_raise_typed(sym_program_error,
+                    return lisp_raise_typed(L, sym_program_error,
                                             "case value must not be a list");
                 }
 
                 if (case_value_equal(key, val)) {
                     if (result != NIL && result != NULL) {
                         /* Matching clause result is in tail position (implicit progn) */
-                        return eval_progn(result, env, in_tail_position);
+                        return eval_progn(L, result, env, in_tail_position);
                     }
                     return NIL;
                 }
@@ -1300,7 +1307,7 @@ static LispObject *eval_case(LispObject *args, Environment *env, int in_tail_pos
     return NIL;
 }
 
-static LispObject *eval_and(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_and(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     /* (and) => #t */
     if (args == NIL) {
@@ -1314,7 +1321,7 @@ static LispObject *eval_and(LispObject *args, Environment *env, int in_tail_posi
 
         /* Last expression is in tail position if parent is */
         int is_last = (rest == NIL || rest == NULL);
-        LispObject *result = lisp_eval_internal(expr, env, is_last ? in_tail_position : 0);
+        LispObject *result = lisp_eval_internal(L, expr, env, is_last ? in_tail_position : 0);
 
         /* If falsy, short-circuit and return this value */
         if (!lisp_is_truthy(result)) {
@@ -1333,7 +1340,7 @@ static LispObject *eval_and(LispObject *args, Environment *env, int in_tail_posi
     return LISP_TRUE;
 }
 
-static LispObject *eval_or(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_or(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     /* (or) => #f */
     if (args == NIL) {
@@ -1347,7 +1354,7 @@ static LispObject *eval_or(LispObject *args, Environment *env, int in_tail_posit
 
         /* Last expression is in tail position if parent is */
         int is_last = (rest == NIL || rest == NULL);
-        LispObject *result = lisp_eval_internal(expr, env, is_last ? in_tail_position : 0);
+        LispObject *result = lisp_eval_internal(L, expr, env, is_last ? in_tail_position : 0);
 
         /* If truthy, short-circuit and return this value */
         if (lisp_is_truthy(result)) {
@@ -1366,15 +1373,15 @@ static LispObject *eval_or(LispObject *args, Environment *env, int in_tail_posit
     return NIL;
 }
 
-static LispObject *apply(LispObject *func, LispObject *args, Environment *env, int in_tail_position)
+static LispObject *apply(Lisp *L, LispObject *func, LispObject *args, Environment *env, int in_tail_position)
 {
     if (LISP_TYPE(func) == LISP_BUILTIN) {
         /* Builtins are never tail-called (C boundary). They return their
          * value or raise; a returned LISP_ERROR object is data. A raise
          * unwinds this call frame through EvalFrame::frame_unwind. */
-        push_call_frame(LISP_BUILTIN_NAME(func));
-        LispObject *result = LISP_BUILTIN_FUNC(func)(args, env);
-        pop_call_frame();
+        push_call_frame(L, LISP_BUILTIN_NAME(func));
+        LispObject *result = LISP_BUILTIN_FUNC(func)(L, args, env);
+        pop_call_frame(L);
         return result;
     }
 
@@ -1410,7 +1417,7 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
         }
 
         /* Push call frame for lambda */
-        push_call_frame(frame_name);
+        push_call_frame(L, frame_name);
 
         /* Bind parameters (with optional and rest support) */
         int required_count = LISP_LAMBDA_REQUIRED_COUNT(func);
@@ -1427,9 +1434,9 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
 
         /* Arity check */
         if (arg_count < required_count)
-            lisp_raise_typed(sym_program_error, "Too few arguments to lambda");
+            lisp_raise_typed(L, sym_program_error, "Too few arguments to lambda");
         if (!rest_param && arg_count > required_count + optional_count)
-            lisp_raise_typed(sym_program_error, "Too many arguments to lambda");
+            lisp_raise_typed(L, sym_program_error, "Too many arguments to lambda");
 
         /* Bind required parameters */
         LispObject *params = LISP_LAMBDA_REQUIRED_PARAMS(func);
@@ -1454,7 +1461,7 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
                 value = lisp_car(arg_list);
                 arg_list = lisp_cdr(arg_list);
             } else {
-                value = lisp_eval_internal(default_expr, new_env, 0);
+                value = lisp_eval_internal(L, default_expr, new_env, 0);
             }
             env_define(new_env, LISP_SYM_VAL(param_sym), value, NULL);
             opt_params = lisp_cdr(opt_params);
@@ -1470,7 +1477,7 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
 
         /* Evaluate body with tail position awareness (implicit progn) */
         /* Last expression in body is always in tail position (for non-tail calls) */
-        LispObject *result = eval_progn(LISP_LAMBDA_BODY(func), new_env, 1);
+        LispObject *result = eval_progn(L, LISP_LAMBDA_BODY(func), new_env, 1);
 
         /* Trampoline loop: unwrap tail calls WITHOUT recursive apply() calls */
         /* This is the TCO fix: inline lambda execution to avoid C stack growth */
@@ -1480,17 +1487,17 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
 
             /* Handle builtins: safe to call apply() (no nested trampoline recursion) */
             if (LISP_TYPE(tail_func) == LISP_BUILTIN) {
-                result = apply(tail_func, tail_args, new_env, 0);
+                result = apply(L, tail_func, tail_args, new_env, 0);
                 continue;
             }
 
             /* Handle non-lambdas: error */
             if (LISP_TYPE(tail_func) != LISP_LAMBDA)
-                lisp_raise_typed(sym_type_error, "Cannot apply non-function");
+                lisp_raise_typed(L, sym_type_error, "Cannot apply non-function");
 
             /* INLINE LAMBDA EXECUTION (key fix: no apply() call for lambdas) */
             /* Pop previous lambda's frame before executing next tail call */
-            pop_call_frame();
+            pop_call_frame(L);
 
             /* Create NEW environment for tail-called lambda */
             Environment *tail_env = env_create(LISP_LAMBDA_CLOSURE(tail_func));
@@ -1514,7 +1521,7 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
             }
 
             /* Push call frame for tail-called lambda */
-            push_call_frame(tail_frame_name);
+            push_call_frame(L, tail_frame_name);
 
             /* Bind parameters (with optional and rest support) */
             int tail_required_count = LISP_LAMBDA_REQUIRED_COUNT(tail_func);
@@ -1531,9 +1538,9 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
 
             /* Arity check */
             if (tail_arg_count < tail_required_count)
-                lisp_raise_typed(sym_program_error, "Too few arguments to lambda");
+                lisp_raise_typed(L, sym_program_error, "Too few arguments to lambda");
             if (!tail_rest_param && tail_arg_count > tail_required_count + tail_optional_count)
-                lisp_raise_typed(sym_program_error, "Too many arguments to lambda");
+                lisp_raise_typed(L, sym_program_error, "Too many arguments to lambda");
 
             /* Bind required parameters */
             LispObject *tail_params = LISP_LAMBDA_REQUIRED_PARAMS(tail_func);
@@ -1564,7 +1571,7 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
             }
 
             /* Execute lambda body (in tail position) */
-            result = eval_progn(LISP_LAMBDA_BODY(tail_func), tail_env, 1);
+            result = eval_progn(L, LISP_LAMBDA_BODY(tail_func), tail_env, 1);
 
             /* Update new_env to tail_env for next iteration */
             new_env = tail_env;
@@ -1573,12 +1580,12 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
         }
 
         /* Pop frame */
-        pop_call_frame();
+        pop_call_frame(L);
 
         return result;
     }
 
-    return lisp_raise_typed(sym_type_error, "Cannot apply non-function");
+    return lisp_raise_typed(L, sym_type_error, "Cannot apply non-function");
 }
 
 /* unwind-protect special form
@@ -1589,36 +1596,36 @@ static LispObject *apply(LispObject *func, LispObject *args, Environment *env, i
  * cleanup that raises replaces the pending error. The body is never in tail
  * position — this C frame must stay live for the cleanup.
  */
-static LispObject *eval_unwind_protect(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_unwind_protect(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     (void)in_tail_position; /* Body is never in tail position - cleanup must run */
 
     if (args == NIL)
-        return lisp_raise_typed(sym_program_error, "unwind-protect requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "unwind-protect requires at least 1 argument");
 
     LispObject *bodyform = lisp_car(args);
     LispObject *cleanup_forms = lisp_cdr(args);
 
     EvalFrame frame;
-    frame_push(&frame);
+    frame_push(L, &frame);
 
     if (EVAL_SETJMP(frame.buf) == 0) {
-        LispObject *result = lisp_eval_internal(bodyform, env, 0);
-        frame_pop(&frame);
+        LispObject *result = lisp_eval_internal(L, bodyform, env, 0);
+        frame_pop(L, &frame);
         if (cleanup_forms != NIL)
-            eval_progn(cleanup_forms, env, 0); /* value ignored; a raise propagates */
+            eval_progn(L, cleanup_forms, env, 0); /* value ignored; a raise propagates */
         return result;
     }
 
-    frame_unwind(&frame);
+    frame_unwind(L, &frame);
     /* The frame is already popped, so a cleanup that raises goes outward and
      * replaces this pending error. The pending error itself travels in a
      * local: cleanup code that raises and catches its own errors cannot
      * clobber it. */
     LispObject *pending = frame.error;
     if (cleanup_forms != NIL)
-        eval_progn(cleanup_forms, env, 0);
-    lisp_raise(pending);
+        eval_progn(L, cleanup_forms, env, 0);
+    lisp_raise(L, pending);
 }
 
 /* condition-case special form
@@ -1628,19 +1635,19 @@ static LispObject *eval_unwind_protect(LispObject *args, Environment *env, int i
  * HERE — not at the failing call — with the error object bound to VAR in a
  * child environment of ENV. Nothing between the signal and this form runs.
  */
-static LispObject *eval_condition_case(LispObject *args, Environment *env, int in_tail_position)
+static LispObject *eval_condition_case(Lisp *L, LispObject *args, Environment *env, int in_tail_position)
 {
     /* Validate before a frame exists: malformed forms raise outward. */
     if (args == NIL)
-        lisp_raise_typed(sym_program_error, "condition-case requires at least 3 arguments");
+        lisp_raise_typed(L, sym_program_error, "condition-case requires at least 3 arguments");
 
     LispObject *var = lisp_car(args); /* Can be symbol or nil */
     if (var != NIL && LISP_TYPE(var) != LISP_SYMBOL)
-        lisp_raise_typed(sym_type_error, "condition-case: VAR must be a symbol or nil");
+        lisp_raise_typed(L, sym_type_error, "condition-case: VAR must be a symbol or nil");
 
     LispObject *rest = lisp_cdr(args);
     if (rest == NIL)
-        lisp_raise_typed(sym_program_error, "condition-case: missing body");
+        lisp_raise_typed(L, sym_program_error, "condition-case: missing body");
 
     LispObject *bodyform = lisp_car(rest);
     LispObject *handlers = lisp_cdr(rest);
@@ -1649,27 +1656,27 @@ static LispObject *eval_condition_case(LispObject *args, Environment *env, int i
     for (LispObject *h = handlers; h != NIL && LISP_TYPE(h) == LISP_CONS; h = lisp_cdr(h)) {
         LispObject *handler = lisp_car(h);
         if (handler == NIL || LISP_TYPE(handler) != LISP_CONS)
-            lisp_raise_typed(sym_type_error, "condition-case: handler must be a list");
+            lisp_raise_typed(L, sym_type_error, "condition-case: handler must be a list");
         LispObject *handler_type = lisp_car(handler);
         if (handler_type == NIL || LISP_TYPE(handler_type) != LISP_SYMBOL)
-            lisp_raise_typed(sym_type_error, "condition-case: handler type must be a symbol");
+            lisp_raise_typed(L, sym_type_error, "condition-case: handler type must be a symbol");
     }
 
     EvalFrame frame;
-    frame_push(&frame);
+    frame_push(L, &frame);
 
     if (EVAL_SETJMP(frame.buf) == 0) {
         /* The body is never in tail position: this C frame must stay live. */
-        LispObject *result = lisp_eval_internal(bodyform, env, 0);
-        frame_pop(&frame);
+        LispObject *result = lisp_eval_internal(L, bodyform, env, 0);
+        frame_pop(L, &frame);
         return result;
     }
 
-    frame_unwind(&frame); /* pop BEFORE running the handler */
+    frame_unwind(L, &frame); /* pop BEFORE running the handler */
     LispObject *error = frame.error;
-    LispObject *handler = condition_find_handler(handlers, error);
+    LispObject *handler = condition_find_handler(L, handlers, error);
     if (handler == NIL)
-        lisp_raise(error); /* no match: keep raising, same object, same trace */
+        lisp_raise(L, error); /* no match: keep raising, same object, same trace */
 
     Environment *handler_env = env;
     if (var != NIL) {
@@ -1681,5 +1688,5 @@ static LispObject *eval_condition_case(LispObject *args, Environment *env, int i
     }
 
     /* May be in tail position: the frame is already popped. */
-    return eval_progn(lisp_cdr(handler), handler_env, in_tail_position);
+    return eval_progn(L, lisp_cdr(handler), handler_env, in_tail_position);
 }

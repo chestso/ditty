@@ -1,6 +1,6 @@
 #include "builtins_internal.h"
 
-static LispObject *builtin_function_params(LispObject *args, Environment *env)
+static LispObject *builtin_function_params(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("function-params");
@@ -11,10 +11,10 @@ static LispObject *builtin_function_params(LispObject *args, Environment *env)
     if (LISP_TYPE(arg) == LISP_MACRO) {
         return LISP_MACRO_PARAMS(arg) ? LISP_MACRO_PARAMS(arg) : NIL;
     }
-    return lisp_raise_typed(sym_type_error, "function-params requires a lambda or macro");
+    return lisp_raise_typed(L, sym_type_error, "function-params requires a lambda or macro");
 }
 
-static LispObject *builtin_function_body(LispObject *args, Environment *env)
+static LispObject *builtin_function_body(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("function-body");
@@ -25,10 +25,10 @@ static LispObject *builtin_function_body(LispObject *args, Environment *env)
     if (LISP_TYPE(arg) == LISP_MACRO) {
         return LISP_MACRO_BODY(arg) ? LISP_MACRO_BODY(arg) : NIL;
     }
-    return lisp_raise_typed(sym_type_error, "function-body requires a lambda or macro");
+    return lisp_raise_typed(L, sym_type_error, "function-body requires a lambda or macro");
 }
 
-static LispObject *builtin_function_name(LispObject *args, Environment *env)
+static LispObject *builtin_function_name(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("function-name");
@@ -42,21 +42,21 @@ static LispObject *builtin_function_name(LispObject *args, Environment *env)
     if (LISP_TYPE(arg) == LISP_BUILTIN) {
         return LISP_BUILTIN_NAME(arg) ? lisp_make_string(LISP_BUILTIN_NAME(arg)) : NIL;
     }
-    return lisp_raise_typed(sym_type_error, "function-name requires a lambda, macro, or builtin");
+    return lisp_raise_typed(L, sym_type_error, "function-name requires a lambda, macro, or builtin");
 }
 
-static LispObject *builtin_documentation(LispObject *args, Environment *env)
+static LispObject *builtin_documentation(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env; /* Docstrings are on symbols, not looked up in env */
 
     if (args == NIL) {
-        return lisp_raise_typed(sym_program_error, "documentation requires at least 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "documentation requires at least 1 argument");
     }
 
     LispObject *symbol = lisp_car(args);
 
     if (LISP_TYPE(symbol) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "documentation requires a symbol");
+        return lisp_raise_typed(L, sym_type_error, "documentation requires a symbol");
     }
 
     /* Docstrings are stored on the symbol (set by REGISTER, define, or set-documentation!) */
@@ -67,14 +67,14 @@ static LispObject *builtin_documentation(LispObject *args, Environment *env)
     return NIL;
 }
 
-static LispObject *builtin_bound_question(LispObject *args, Environment *env)
+static LispObject *builtin_bound_question(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("bound?");
 
     LispObject *symbol = lisp_car(args);
 
     if (LISP_TYPE(symbol) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "bound? requires a symbol");
+        return lisp_raise_typed(L, sym_type_error, "bound? requires a symbol");
     }
 
     /* Check if the symbol is bound */
@@ -83,7 +83,7 @@ static LispObject *builtin_bound_question(LispObject *args, Environment *env)
     return value != NULL ? LISP_TRUE : NIL;
 }
 
-static LispObject *builtin_set_documentation_bang(LispObject *args, Environment *env)
+static LispObject *builtin_set_documentation_bang(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env; /* Unused - docstrings are stored on symbols, not bindings */
 
@@ -93,11 +93,11 @@ static LispObject *builtin_set_documentation_bang(LispObject *args, Environment 
     LispObject *docstring = lisp_car(lisp_cdr(args));
 
     if (LISP_TYPE(symbol) != LISP_SYMBOL) {
-        return lisp_raise_typed(sym_type_error, "set-documentation! first argument must be a symbol");
+        return lisp_raise_typed(L, sym_type_error, "set-documentation! first argument must be a symbol");
     }
 
     if (LISP_TYPE(docstring) != LISP_STRING) {
-        return lisp_raise_typed(sym_type_error, "set-documentation! second argument must be a string");
+        return lisp_raise_typed(L, sym_type_error, "set-documentation! second argument must be a string");
     }
 
     /* Set the docstring directly on the interned symbol */
@@ -106,17 +106,17 @@ static LispObject *builtin_set_documentation_bang(LispObject *args, Environment 
     return LISP_TRUE;
 }
 
-static LispObject *builtin_eval(LispObject *args, Environment *env)
+static LispObject *builtin_eval(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_1("eval");
 
     LispObject *expr = lisp_car(args);
 
     /* Evaluate the expression in the current environment */
-    return lisp_eval(expr, env);
+    return lisp_eval(L, expr, env);
 }
 
-static LispObject *builtin_exit(LispObject *args, Environment *env)
+static LispObject *builtin_exit(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     int code = 0;
@@ -127,14 +127,14 @@ static LispObject *builtin_exit(LispObject *args, Environment *env)
         } else if (LISP_TYPE(arg) == LISP_NUMBER) {
             code = (int)LISP_NUM_VAL(arg);
         } else {
-            return lisp_raise_typed(sym_type_error, "exit: argument must be a number");
+            return lisp_raise_typed(L, sym_type_error, "exit: argument must be a number");
         }
     }
     exit(code);
     return NIL; /* unreachable */
 }
 
-void register_functions_builtins(Environment *env)
+void register_functions_builtins(Lisp *L, Environment *env)
 {
     REGISTER("function-params", builtin_function_params);
     REGISTER("function-body", builtin_function_body);
