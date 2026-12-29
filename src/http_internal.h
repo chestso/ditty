@@ -210,6 +210,7 @@ void http_connection_destroy_buffers(HttpConnection *conn);
 const char *http_connection_last_error(const HttpConnection *conn);
 HttpStatus http_connection_error_status(const HttpConnection *conn);
 HttpConnPhase http_connection_phase(const HttpConnection *conn);
+uint64_t http_connection_progress(const HttpConnection *conn);
 HttpSource http_connection_source(HttpConnection *conn);
 HttpStatus http_connection_step(HttpConnection *conn);
 HttpStatus http_request_queue(HttpConnection *conn, const char *method,

@@ -30,6 +30,10 @@
 #endif
 #define HTTP_USER_AGENT "ditty/" DITTY_VERSION
 
+/* Body reads per step(): 16 x 4 KiB, so one fast peer cannot starve the
+ * caller's loop. */
+#define HTTP_STEP_MAX_READS 16
+
 /* ---------------------------------------------------------------- */
 /* Client                                                            */
 /* ---------------------------------------------------------------- */
@@ -73,6 +77,8 @@ struct HttpRequest
     int redirects;
     int timeout_ms;
     double deadline;
+    uint64_t seen_progress;
+    int due_now; /* step() stopped on its read budget */
     int sent;
     int head_done;
 
@@ -648,12 +654,8 @@ static HttpStatus request_follow_redirect(HttpRequest *req, const char *loc)
     return HTTP_PENDING;
 }
 
-HttpStatus http_request_step(HttpRequest *req)
+static HttpStatus request_advance(HttpRequest *req)
 {
-    if (!req)
-        return HTTP_ERR_PROTOCOL;
-    if (!req->active)
-        return req->status;
     if (req->status != HTTP_PENDING)
         return request_fail(req, req->status, req->err_detail);
     HttpConnection *conn = req->conn;
@@ -661,40 +663,20 @@ HttpStatus http_request_step(HttpRequest *req)
         return request_fail(req, HTTP_ERR_PROTOCOL, "no connection");
 
     HttpStatus ts = http_connection_step(conn);
-    if (ts == HTTP_PENDING) {
-        if (req->timeout_ms > 0 &&
-            http_connection_phase(conn) == HTTP_CONN_SENDING) {
-            double now = http_monotonic_seconds();
-            if (req->deadline > 0 &&
-                now >= req->deadline)
-                return request_fail_timeout(req);
-            req->deadline = now + (double)req->timeout_ms / 1000.0;
-        }
+    if (ts == HTTP_PENDING)
         return HTTP_PENDING;
-    }
     if (ts != HTTP_OK) {
         const char *e = http_connection_last_error(conn);
         char detail[HTTP_ERR_DETAIL_MAX];
         snprintf(detail, sizeof(detail), "%s", e && *e ? e : "request failed");
         return request_fail(req, ts, detail);
     }
-    if (!req->sent) {
-        req->sent = 1;
-        if (req->timeout_ms > 0)
-            req->deadline =
-                http_monotonic_seconds() + (double)req->timeout_ms / 1000.0;
-    }
-
     /* Response head: parsed before the body so redirects never expose an
      * intermediate response to the callbacks. */
     if (!req->head_done) {
         HttpStatus hs = http_connection_read_head(conn);
-        if (hs == HTTP_PENDING) {
-            if (req->timeout_ms > 0 && req->deadline > 0 &&
-                http_monotonic_seconds() >= req->deadline)
-                return request_fail_timeout(req);
+        if (hs == HTTP_PENDING)
             return HTTP_PENDING;
-        }
         if (hs != HTTP_OK) {
             const char *e = http_connection_last_error(conn);
             char detail[HTTP_ERR_DETAIL_MAX];
@@ -717,7 +699,11 @@ HttpStatus http_request_step(HttpRequest *req)
         }
     }
 
-    for (;;) {
+    for (int reads = 0;; reads++) {
+        if (reads == HTTP_STEP_MAX_READS) {
+            req->due_now = 1;
+            return HTTP_PENDING;
+        }
         int collecting = req->body != NULL;
         size_t want;
         char *dst;
@@ -737,12 +723,8 @@ HttpStatus http_request_step(HttpRequest *req)
             dst = req->read_buf;
         }
         long n = http_read_body(conn, dst, want);
-        if (n == HTTP_READ_WOULD_BLOCK) {
-            if (req->timeout_ms > 0 && req->deadline > 0 &&
-                http_monotonic_seconds() >= req->deadline)
-                return request_fail_timeout(req);
+        if (n == HTTP_READ_WOULD_BLOCK)
             return HTTP_PENDING;
-        }
         if (n < 0) {
             HttpStatus est = http_connection_error_status(conn);
             const char *e = http_connection_last_error(conn);
@@ -766,9 +748,6 @@ HttpStatus http_request_step(HttpRequest *req)
                 return request_fail(req, HTTP_ERR_ABORTED,
                                     "aborted by callback");
         }
-        if (req->timeout_ms > 0)
-            req->deadline =
-                http_monotonic_seconds() + (double)req->timeout_ms / 1000.0;
         if (collecting && req->body_max && req->body->len > req->body_max) {
             req->body->len = req->body_max;
             req->body->p[req->body->len] = '\0';
@@ -780,6 +759,40 @@ HttpStatus http_request_step(HttpRequest *req)
                                 "response body exceeds the cap");
         }
     }
+}
+
+/* Inactivity budget: armed once the request is going on the wire and
+ * pushed forward only when bytes actually move. */
+static HttpStatus request_check_idle(HttpRequest *req)
+{
+    HttpConnection *conn = req->conn;
+    if (req->timeout_ms <= 0 || !conn)
+        return HTTP_PENDING;
+    HttpConnPhase phase = http_connection_phase(conn);
+    if (phase != HTTP_CONN_SENDING && phase != HTTP_CONN_READING)
+        return HTTP_PENDING;
+    uint64_t progress = http_connection_progress(conn);
+    double now = http_monotonic_seconds();
+    if (req->deadline <= 0 || progress != req->seen_progress) {
+        req->seen_progress = progress;
+        req->deadline = now + (double)req->timeout_ms / 1000.0;
+    } else if (now >= req->deadline) {
+        return request_fail_timeout(req);
+    }
+    return HTTP_PENDING;
+}
+
+HttpStatus http_request_step(HttpRequest *req)
+{
+    if (!req)
+        return HTTP_ERR_PROTOCOL;
+    if (!req->active)
+        return req->status;
+    req->due_now = 0;
+    HttpStatus st = request_advance(req);
+    if (st != HTTP_PENDING)
+        return st; /* on_done may have freed req: do not touch it */
+    return request_check_idle(req);
 }
 
 int http_request_source(const HttpRequest *req, HttpSource *out)
@@ -802,7 +815,7 @@ int http_request_wait_ms(const HttpRequest *req)
         return -1;
     if (req->status != HTTP_PENDING)
         return 0;
-    if (!req->conn)
+    if (!req->conn || req->due_now)
         return 0;
     int ms = http_connection_wait_ms(req->conn);
     if (req->timeout_ms > 0 && req->deadline > 0) {
