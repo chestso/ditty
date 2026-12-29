@@ -98,7 +98,7 @@ struct HttpRequest
 
 HttpClient *http_client_new(const HttpClientConfig *cfg)
 {
-    HttpClient *c = GC_malloc(sizeof(*c));
+    HttpClient *c = GC_malloc_uncollectable(sizeof(*c));
     if (!c)
         return NULL;
     http_pool_init(&c->pool, cfg);
@@ -153,14 +153,17 @@ void http_client_free(HttpClient *client)
 {
     if (!client)
         return;
-    for (HttpRequest *r = client->all_requests; r; r = r->next_all) {
+    HttpRequest *r = client->all_requests;
+    while (r) {
+        HttpRequest *next = r->next_all;
         if (r->active)
             http_request_cancel(r);
         request_free_buffers(r);
+        GC_free(r);
+        r = next;
     }
-    client->all_requests = NULL;
-    client->free_requests = NULL;
     http_pool_destroy(&client->pool);
+    GC_free(client);
 }
 
 void http_client_close_idle(HttpClient *client)
@@ -183,7 +186,7 @@ static HttpRequest *request_alloc(HttpClient *client)
         req->next_free = NULL;
         req->on_free_list = 0;
     } else {
-        req = GC_malloc(sizeof(*req));
+        req = GC_malloc_uncollectable(sizeof(*req));
         if (!req)
             return NULL;
         req->next_all = client->all_requests;
