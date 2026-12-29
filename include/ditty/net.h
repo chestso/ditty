@@ -31,6 +31,16 @@ typedef struct DittyAddr
     } u;
 } DittyAddr;
 
+/* Write the numeric text of `addr` ("93.184.215.14" or an IPv6 literal)
+ * into `out` (NUL-terminated within `cap`). 0 on success, -1 when the
+ * address cannot be formatted or the buffer is too small. */
+int ditty_addr_format(const DittyAddr *addr, char *out, size_t cap);
+
+/* Parse a numeric IPv4 or IPv6 literal into `addr` (port 0). A bracketed
+ * IPv6 literal ("[::1]") is accepted. 0 on success, -1 when the text is
+ * not a numeric address. */
+int ditty_addr_parse(const char *text, DittyAddr *out);
+
 /* Resolver contract: > 0 = that many addresses written to `out`; 0 = not
  * ready, call again later; -1 = failed, reason in `err`. */
 typedef int (*DittyResolveFn)(void *ud, const char *host, int port,

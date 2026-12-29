@@ -39,6 +39,7 @@ EXTRA_DIST = \
     docstrings/bytevectors.md \
     docstrings/characters.md \
     docstrings/comparison.md \
+    docstrings/dns.md \
     docstrings/errors.md \
     docstrings/file-io.md \
     docstrings/filesystem.md \

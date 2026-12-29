@@ -183,8 +183,9 @@ callbacks.
 ### Error model
 
 The public status vocabulary is `HttpStatus`: `HTTP_PENDING`, `HTTP_OK`, and
-named transport/protocol errors (`HTTP_ERR_SOCKET`, `HTTP_ERR_TLS`,
-`HTTP_ERR_SEND`, `HTTP_ERR_PROTOCOL`, `HTTP_ERR_CLOSED`, `HTTP_ERR_NOMEM`,
+named transport/protocol errors (`HTTP_ERR_SOCKET`, `HTTP_ERR_DNS`,
+`HTTP_ERR_TLS`, `HTTP_ERR_SEND`, `HTTP_ERR_PROTOCOL`, `HTTP_ERR_CLOSED`,
+`HTTP_ERR_NOMEM`,
 `HTTP_ERR_TIMEOUT`, `HTTP_ERR_BAD_URL`, `HTTP_ERR_BODY_LIMIT`,
 `HTTP_ERR_TOO_MANY_REDIRECTS`, `HTTP_ERR_BAD_REDIRECT`,
 `HTTP_ERR_CANCELLED`, `HTTP_ERR_ABORTED`). Every failure carries a

@@ -88,6 +88,27 @@ typedef enum
 /* Built-in function pointer type */
 typedef LispObject *(*BuiltinFunc)(Lisp *L, LispObject *args, Environment *env);
 
+/* Host module export table (NULL-terminated). A module binds each export
+ * under its qualified name `module:name`; the grant is the module's
+ * registration with lisp_define_module(). */
+typedef struct LispExport
+{
+    const char *name; /* unqualified name: bound as module:name */
+    BuiltinFunc func;
+    const char *doc; /* docstring; NULL = none */
+} LispExport;
+
+/* Bind every export of a host module under its qualified name. Until
+ * package namespaces are implemented, `use-package` does not import these
+ * names; scripts call them qualified (`mud:send`). */
+void lisp_define_module(Lisp *L, const char *module, const LispExport *exports);
+
+/* Per-interpreter name-resolution cache, created on first use. */
+struct DittyDns;
+struct DittyDns *lisp_dns(Lisp *L);
+/* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. */
+void lisp_register_dns(Lisp *L);
+
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
 typedef struct LambdaInfo
@@ -245,8 +266,10 @@ struct Lisp
     CallStackFrame *frame_free_list;
     ProfileState profile;
     uint64_t random_state;
-    LispObject *handles;   /* Open file streams, closed by lisp_free() */
-    char *main_script_dir; /* Entry script directory for `require` fallback */
+    LispObject *handles;         /* Open file streams, closed by lisp_free() */
+    char *main_script_dir;       /* Entry script directory for `require` fallback */
+    struct DittyDns *dns;        /* Name-resolution cache (lazy; owned by Lisp) */
+    void (*dns_destroy)(void *); /* frees dns; keeps core from linking dns.o */
     volatile sig_atomic_t interrupted;
 };
 
@@ -440,7 +463,8 @@ SPECIAL_FORMS(DECLARE_SYM)
     X(sym_stream_error, "stream-error", sym_error)                    \
     X(sym_reader_error, "reader-error", sym_error)                    \
     X(sym_unclosed_input, "unclosed-input", sym_reader_error)         \
-    X(sym_package_error, "package-error", sym_error)
+    X(sym_package_error, "package-error", sym_error)                  \
+    X(sym_network_error, "network-error", sym_error)
 
 /* Declare error-type symbol globals (third column ignored) */
 #define DECLARE_ERROR_SYM(c_name, lisp_name, ...) extern LispObject *c_name;
