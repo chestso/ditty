@@ -165,6 +165,9 @@ struct HttpConnection
     double hs_t0;
     int hs_want_write;
 
+    unsigned want;     /* HTTP_IO_*: what the last blocked I/O needs */
+    uint64_t progress; /* bytes moved; never reset while connected */
+
     /* Response-head accumulation: the head lands in a growable,
      * connection-owned buffer (geometric growth, capacity reused across
      * exchanges on a pooled connection, capped at HTTP_RESPONSE_HEAD_MAX).

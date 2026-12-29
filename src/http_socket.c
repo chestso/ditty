@@ -1172,8 +1172,10 @@ HttpStatus http_socket_request_queue(HttpConnection *conn, const char *method,
      * finish first (the step machine runs phases in order, and stomping
      * CONNECTING/HANDSHAKE here would strand the walk or the handshake). */
     if (conn->phase != HTTP_CONN_CONNECTING &&
-        conn->phase != HTTP_CONN_HANDSHAKE)
+        conn->phase != HTTP_CONN_HANDSHAKE) {
         conn->phase = HTTP_CONN_SENDING;
+        conn->want = HTTP_IO_WRITE;
+    }
     return HTTP_OK;
 }
 
@@ -1232,6 +1234,7 @@ HttpStatus http_socket_step_send(HttpConnection *conn)
         return HTTP_ERR_SEND;
     }
     conn->phase = HTTP_CONN_READING;
+    conn->want = HTTP_IO_READ;
     return HTTP_OK;
 }
 
@@ -2086,6 +2089,9 @@ long http_conn_write(HttpConnection *conn, const char *buf, size_t len)
         n = send(conn->fd, buf, (int)len, flags);
     } while (n < 0 && errno == EINTR);
     http_sigpipe_guard_leave(&sp, n < 0);
+    if (n > 0)
+        conn->progress += (uint64_t)n;
+    conn->want = HTTP_IO_WRITE;
     return n;
 }
 
@@ -2099,6 +2105,9 @@ long http_conn_read(HttpConnection *conn, char *buf, size_t len)
     do {
         n = recv(conn->fd, buf, (int)len, 0);
     } while (n < 0 && errno == EINTR);
+    if (n > 0)
+        conn->progress += (uint64_t)n;
+    conn->want = HTTP_IO_READ;
 
 #ifdef _WIN32
     if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)

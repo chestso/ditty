@@ -408,9 +408,7 @@ HttpSource http_connection_source(HttpConnection *conn)
         i.flags = conn->hs_want_write ? HTTP_IO_WRITE : HTTP_IO_READ;
         break;
     case HTTP_CONN_SENDING:
-        /* Both: the server may start replying mid-send; the send
-         * drains on writability. */
-        i.flags = HTTP_IO_READ | HTTP_IO_WRITE;
+        i.flags = conn->want;
         break;
     case HTTP_CONN_READING:
     case HTTP_CONN_IDLE:
@@ -418,7 +416,7 @@ HttpSource http_connection_source(HttpConnection *conn)
         /* READING with a request on the wire: wait for the response.
          * IDLE after the connect completed with no request queued:
          * nothing to wait for — READ would busy-loop on EOF. */
-        i.flags = conn->phase == HTTP_CONN_READING ? HTTP_IO_READ : 0;
+        i.flags = conn->phase == HTTP_CONN_READING ? conn->want : 0;
         if (i.flags == 0)
             i.handle = -1;
         break;
@@ -835,6 +833,11 @@ void http_connection_close(HttpConnection *conn)
     if (!conn)
         return;
     http_connection_destroy_buffers(conn);
+}
+
+uint64_t http_connection_progress(const HttpConnection *conn)
+{
+    return conn ? conn->progress : 0;
 }
 
 const HttpResponse *http_response(const HttpConnection *conn)
