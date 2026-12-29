@@ -42,11 +42,15 @@ typedef enum
 typedef enum
 {
     HTTP_CONN_IDLE = 0,
+    HTTP_CONN_RESOLVING,
     HTTP_CONN_CONNECTING,
     HTTP_CONN_HANDSHAKE,
     HTTP_CONN_SENDING,
     HTTP_CONN_READING
 } HttpConnPhase;
+
+#define HTTP_RESOLVE_TIMEOUT_MS 10000
+#define HTTP_RESOLVE_POLL_MS    10
 
 /* Connect diagnostics out-parameter (internal: request failures copy
  * the detail into the request's own error buffer). */
@@ -91,6 +95,8 @@ typedef struct HttpPool
     int keepalive;
     int keepalive_idle_ms;
     DittyTlsConfig *tls_config;
+    DittyResolveFn resolve;
+    void *resolve_ud;
 } HttpPool;
 
 void http_pool_init(HttpPool *pool, const HttpClientConfig *cfg);

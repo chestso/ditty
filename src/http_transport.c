@@ -229,12 +229,49 @@ HttpSource http_connection_source(HttpConnection *conn)
     return s;
 }
 
+static HttpStatus conn_resolve_step(HttpConnection *conn)
+{
+    DittyAddr addrs[16];
+    char err[HTTP_ERR_DETAIL_MAX] = "";
+    conn->resolve_asked = 1;
+    int n = conn->resolve(conn->resolve_ud, conn->tls_host, conn->port, addrs,
+                          16, err, sizeof(err));
+    if (n == 0) {
+        if ((ditty_monotonic_seconds() - conn->resolve_t0) * 1000.0 <
+            HTTP_RESOLVE_TIMEOUT_MS)
+            return HTTP_PENDING;
+        snprintf(err, sizeof(err), "DNS: %s: timed out", conn->tls_host);
+        n = -1;
+    }
+    if (n > 16)
+        n = 16;
+    if (n > 0 && (conn->connect_policy & HTTP_CONNECT_POLICY_PUBLIC_ONLY)) {
+        n = ditty_net_keep_public(addrs, n);
+        if (n == 0) {
+            snprintf(err, sizeof(err), "non-public address refused for %s",
+                     conn->tls_host);
+            n = -1;
+        }
+    }
+    if (n < 0) {
+        conn->phase = HTTP_CONN_IDLE;
+        conn_fail(conn, HTTP_ERR_SOCKET, "%s", err);
+        return HTTP_ERR_SOCKET;
+    }
+    ditty_dial_start(&conn->dial, addrs, n, conn->connect_timeout_ms);
+    conn->phase = HTTP_CONN_CONNECTING;
+    return HTTP_PENDING; /* wait_ms is 0: the next step opens the socket */
+}
+
 HttpStatus http_connection_step(HttpConnection *conn)
 {
-    if (!conn || (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING))
+    if (!conn || (conn->fd < 0 && conn->phase != HTTP_CONN_CONNECTING &&
+                  conn->phase != HTTP_CONN_RESOLVING))
         return HTTP_ERR_SOCKET;
 
     switch (conn->phase) {
+    case HTTP_CONN_RESOLVING:
+        return conn_resolve_step(conn);
     case HTTP_CONN_CONNECTING:
     {
         int w = ditty_dial_step(&conn->dial);
@@ -377,6 +414,8 @@ HttpConnection *http_connection_alloc(HttpPool *pool, const char *host,
         pool ? pool->handshake_timeout_ms : HTTP_HANDSHAKE_TIMEOUT_MS;
     conn->keepalive = pool ? pool->keepalive : 0;
     conn->tls_config = pool ? pool->tls_config : NULL;
+    conn->resolve = pool && pool->resolve ? pool->resolve : ditty_net_resolve;
+    conn->resolve_ud = pool ? pool->resolve_ud : NULL;
     conn->phase = HTTP_CONN_IDLE;
     conn->resp.content_len = -1;
     conn->resp.status = 0;
@@ -436,6 +475,8 @@ void http_pool_init(HttpPool *pool, const HttpClientConfig *cfg)
                                   ? cfg->keepalive_idle_ms
                                   : HTTP_KEEPALIVE_IDLE_MS;
     pool->tls_config = cfg ? cfg->tls : NULL;
+    pool->resolve = (cfg && cfg->resolve) ? cfg->resolve : ditty_net_resolve;
+    pool->resolve_ud = cfg ? cfg->resolve_ud : NULL;
 }
 
 HttpConnection *http_pool_acquire(HttpPool *pool, const char *host, int port,
