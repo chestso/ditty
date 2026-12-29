@@ -13,6 +13,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #else
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -109,6 +110,67 @@ int ditty_net_resolve(void *ud, const char *host, int port, DittyAddr *out,
 static const struct sockaddr *sa(const DittyAddr *a)
 {
     return (const struct sockaddr *)(const void *)a->u.bytes;
+}
+
+int ditty_addr_format(const DittyAddr *addr, char *out, size_t cap)
+{
+    if (!addr || !out || cap == 0 || addr->len == 0 ||
+        addr->len > sizeof(addr->u.bytes))
+        return -1;
+    if (net_init() != 0)
+        return -1;
+    char host[128];
+    if (getnameinfo(sa(addr), addr->len, host, sizeof(host), NULL, 0,
+                    NI_NUMERICHOST) != 0)
+        return -1;
+    size_t len = strlen(host);
+    if (len + 1 > cap)
+        return -1;
+    memcpy(out, host, len + 1);
+    return 0;
+}
+
+int ditty_addr_parse(const char *text, DittyAddr *out)
+{
+    if (!text || !out || !text[0])
+        return -1;
+    if (net_init() != 0)
+        return -1;
+    const char *p = text;
+    size_t len = strlen(text);
+    if (len >= 2 && p[0] == '[' && p[len - 1] == ']') {
+        p++;
+        len -= 2;
+    }
+    char buf[INET6_ADDRSTRLEN];
+    if (len == 0 || len >= sizeof(buf))
+        return -1;
+    memcpy(buf, p, len);
+    buf[len] = '\0';
+
+    struct sockaddr_in v4;
+    memset(&v4, 0, sizeof(v4));
+    if (inet_pton(AF_INET, buf, &v4.sin_addr) == 1) {
+        if (sizeof(v4) > sizeof(out->u.bytes))
+            return -1;
+        v4.sin_family = AF_INET;
+        memset(out, 0, sizeof(*out));
+        memcpy(out->u.bytes, &v4, sizeof(v4));
+        out->len = (unsigned)sizeof(v4);
+        return 0;
+    }
+    struct sockaddr_in6 v6;
+    memset(&v6, 0, sizeof(v6));
+    if (inet_pton(AF_INET6, buf, &v6.sin6_addr) == 1) {
+        if (sizeof(v6) > sizeof(out->u.bytes))
+            return -1;
+        v6.sin6_family = AF_INET6;
+        memset(out, 0, sizeof(*out));
+        memcpy(out->u.bytes, &v6, sizeof(v6));
+        out->len = (unsigned)sizeof(v6);
+        return 0;
+    }
+    return -1;
 }
 
 int ditty_net_keep_public(DittyAddr *addrs, int n)
@@ -261,8 +323,7 @@ static void abandon(DittyDial *d, const char *why)
 {
     char host[64] = "?";
     const DittyAddr *a = &d->addr[d->idx];
-    if (getnameinfo(sa(a), a->len, host, sizeof(host), NULL, 0,
-                    NI_NUMERICHOST) != 0)
+    if (ditty_addr_format(a, host, sizeof(host)) != 0)
         snprintf(host, sizeof(host), "?");
     snprintf(d->reason[d->idx], sizeof(d->reason[d->idx]), "%.45s: %.45s",
              host, why);

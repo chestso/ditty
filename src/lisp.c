@@ -880,6 +880,25 @@ void lisp_handle_unregister(Lisp *L, LispObject *handle)
     }
 }
 
+void lisp_define_module(Lisp *L, const char *module, const LispExport *exports)
+{
+    if (!L || !L->env || !module || !module[0] || !exports)
+        return;
+    Symbol *pkg = LISP_SYM_VAL(lisp_intern(L, module));
+    for (const LispExport *e = exports; e->name != NULL; e++) {
+        if (!e->func || !e->name[0])
+            continue;
+        LispObject *sym = lisp_intern_qualified(L, module, e->name);
+        size_t len = strlen(module) + 1 + strlen(e->name) + 1;
+        char *full = GC_malloc(len);
+        snprintf(full, len, "%s:%s", module, e->name);
+        LispObject *fn = lisp_make_builtin(e->func, full);
+        if (e->doc)
+            LISP_SYM_VAL(sym)->docstring = GC_strdup(e->doc);
+        env_define(L->env, LISP_SYM_VAL(sym), fn, pkg);
+    }
+}
+
 Lisp *lisp_new(void)
 {
     if (!gc_initialized) {
@@ -893,6 +912,8 @@ Lisp *lisp_new(void)
     L->keyword_table = lisp_make_hash_table();
     L->export_table = lisp_make_hash_table();
     L->handles = NIL;
+    L->dns = NULL;
+    L->dns_destroy = NULL;
 
     init_well_known_symbols(L);
 
@@ -945,6 +966,12 @@ void lisp_free(Lisp *L)
     }
 
     L->handles = NIL;
+    if (L->dns) {
+        if (L->dns_destroy)
+            L->dns_destroy(L->dns);
+        L->dns = NULL;
+        L->dns_destroy = NULL;
+    }
     L->eval_frame = NULL;
     L->call_stack = NULL;
     L->frame_free_list = NULL;
