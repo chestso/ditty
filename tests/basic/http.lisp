@@ -1,7 +1,7 @@
 ;; HTTP module offline behavior: bindings, option validation, error kinds
 ;; and read-json from a string port. Loopback HTTP behavior lives in
 ;; tests/test_http_lisp.c.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; The CLI grants the http module, and its names stay qualified.
 (assert-true (bound? 'http:request) "http:request is bound")

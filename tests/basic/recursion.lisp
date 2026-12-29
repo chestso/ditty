@@ -1,7 +1,7 @@
 ;; Recursion Examples
 ;; Demonstrates recursive function definitions and common recursion patterns
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Factorial function - classic recursive example
 (define factorial (lambda (n) (if (<= n 1) 1 (* n (factorial (- n 1))))))

@@ -29,7 +29,7 @@
 
 ; Test 9: non-finite or out-of-range float indices error instead of
 ; performing an undefined float-to-integer cast
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 (assert-error (list-ref (list 1 2 3) 1000000000000000000000000000000.0)
  "list-ref huge float index")

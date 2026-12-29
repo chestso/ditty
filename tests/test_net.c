@@ -559,20 +559,23 @@ static void test_terminal_loop_key_during_slow_response(void)
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
     lisp_register_net(L);
+    lisp_register_tty(L);
+    const char *lisp_dir = DITTY_TEST_SRCDIR "/lisp";
+    lisp_set_load_path(L, &lisp_dir, 1);
     define_int(L, "port", srv.port);
     char code[4096];
     snprintf(code, sizeof(code),
              "(progn "
-             "  (load \"%s/lisp/terminal.lisp\") "
+             "  (require 'terminal) "
              "  (use-package 'terminal) "
              "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
              "  (define events nil) "
              "  (define reply nil) "
-             "  (terminal-event-loop "
+             "  (event-loop "
              "    (lambda (ev) "
              "      (cond "
-             "        ((terminal-key-event? ev) "
-             "         (set! events (cons (terminal-key-name ev) events)) "
+             "        ((key-event? ev) "
+             "         (set! events (cons (key-name ev) events)) "
              "         (net:write c \"GO\" :timeout 2000) nil) "
              "        ((equal? (cdr (assoc 'type ev)) 'handle-ready) "
              "         (set! events (cons 'ready events)) "
@@ -582,8 +585,7 @@ static void test_terminal_loop_key_during_slow_response(void)
              "          (cons :handles (lambda () (list c))))) "
              "  (net:close c) "
              "  (set! events (reverse events)) "
-             "  (list (length events) (car events) (cadr events) reply))",
-             DITTY_TEST_SRCDIR);
+             "  (list (length events) (car events) (cadr events) reply))");
     LispObject *out = eval_ok(L, code);
 
     ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 2);
@@ -709,6 +711,7 @@ static void test_starttls_injection_guards(void)
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
     lisp_register_net(L);
+    lisp_register_os(L);
     define_int(L, "port", srv.port);
     LispObject *out = eval_ok(
         L,
@@ -732,7 +735,7 @@ static void test_starttls_injection_guards(void)
         L,
         "(progn "
         "  (define c2 (net:connect \"127.0.0.1\" port :timeout 2000)) "
-        "  (sleep 100) "
+        "  (os:sleep 100) "
         "  (define kind2 (condition-case e (net:start-tls c2 :timeout 500) "
         "                  (network-error (error-data e)))) "
         "  (net:close c2) "

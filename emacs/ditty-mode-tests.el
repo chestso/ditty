@@ -353,10 +353,16 @@ LABEL identifies the builtin for the test name."
 (ditty--deftest-builtin regex-replace-all "(regex-replace-all r s t)" 2)
 (ditty--deftest-builtin regex-find "(regex-find r s)"     2)
 ;; File I/O
-(ditty--deftest-builtin open-io    "(open \"f\" :r)"      2)
+(ert-deftest ditty-test-builtin-open-io ()
+  "Qualified `fs:open' head: the package prefix gets ditty-package-face."
+  (should (eq (ditty-test-face-at "(fs:open \"f\" :r)" 2)
+              'ditty-package-face)))
 (ditty--deftest-builtin close-io   "(close s)"            2)
 (ditty--deftest-builtin read-line-io "(read-line s)"      2)
-(ditty--deftest-builtin load-io    "(load \"f\")"         2)
+(ert-deftest ditty-test-builtin-load-io ()
+  "Qualified `fs:load' head: the package prefix gets ditty-package-face."
+  (should (eq (ditty-test-face-at "(fs:load \"f\")" 2)
+              'ditty-package-face)))
 ;; Printing
 (ditty--deftest-builtin princ-p    "(princ x)"            2)
 (ditty--deftest-builtin prin1-p    "(prin1 x)"            2)
@@ -365,8 +371,14 @@ LABEL identifies the builtin for the test name."
 ;; String ports
 (ditty--deftest-builtin open-input-string "(open-input-string s)" 2)
 ;; Filesystem
-(ditty--deftest-builtin file-exists? "(file-exists? f)"   2)
-(ditty--deftest-builtin expand-path "(expand-path p)"     2)
+(ert-deftest ditty-test-builtin-file-exists? ()
+  "Qualified `fs:exists?' head: the package prefix gets ditty-package-face."
+  (should (eq (ditty-test-face-at "(fs:exists? f)" 2)
+              'ditty-package-face)))
+(ert-deftest ditty-test-builtin-expand-path ()
+  "Qualified `fs:expand' head: the package prefix gets ditty-package-face."
+  (should (eq (ditty-test-face-at "(fs:expand p)" 2)
+              'ditty-package-face)))
 ;; Time/profiling
 (ditty--deftest-builtin current-time-ms "(current-time-ms)" 2)
 ;; Errors

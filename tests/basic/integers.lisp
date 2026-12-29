@@ -1,6 +1,6 @@
 ;; Integer and mixed arithmetic examples
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Integer arithmetic
 (assert-equal 6 (+ 1 2 3) "Integer addition")

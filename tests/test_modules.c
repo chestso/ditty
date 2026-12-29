@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef DITTY_TEST_SRCDIR
+#define DITTY_TEST_SRCDIR ".."
+#endif
+
 static LispObject *builtin_mud_send(Lisp *L, LispObject *args, Environment *env)
 {
     (void)L;
@@ -250,6 +254,271 @@ static void test_package_completion_and_per_binding_docs(void)
     lisp_free(L);
 }
 
+/* ---- Step 10: fs/os/tty leave core; exit; output; host load path ---- */
+
+static void test_core_only_reaches_nothing(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    LispObject *out = NULL;
+
+    /* No file, environment or terminal access without a grant. */
+    const char *unbound[] = {
+        "fs:open",
+        "fs:load",
+        "fs:read-file",
+        "fs:write-file",
+        "fs:exists?",
+        "fs:mkdir",
+        "fs:delete",
+        "fs:save-package",
+        "fs:add-load-path",
+        "os:getenv",
+        "os:sleep",
+        "tty:raw",
+        "tty:wait",
+        "tty:read-byte",
+        "tty:write",
+        /* the old core names are gone */
+        "open",
+        "load",
+        "delete-file",
+        "read-file-raw",
+        "file-exists?",
+        "file-is-directory?",
+        "mkdir",
+        "delete-directory",
+        "expand-path",
+        "current-directory",
+        "pwd",
+        "home-directory",
+        "config-directory",
+        "data-directory",
+        "temporary-file-directory",
+        "make-temp-file",
+        "getenv",
+        "sleep",
+        "package-save",
+        "set-terminal-raw",
+        "restore-terminal",
+        "terminal-size",
+        "terminal-wait",
+        "terminal-write",
+        "read-byte",
+        "read-byte-timeout",
+    };
+    for (size_t i = 0; i < sizeof(unbound) / sizeof(unbound[0]); i++) {
+        char code[128];
+        snprintf(code, sizeof(code), "(bound? '%s)", unbound[i]);
+        ASSERT_EQ(lisp_try_eval_string(L, code, &out), LISP_OK);
+        ASSERT_EQ(out, NIL);
+    }
+    ASSERT_EQ(lisp_try_eval_string(L, "(fs:open \"x\")", &out), LISP_SIGNALED);
+    ASSERT_EQ(lisp_try_eval_string(L, "(os:getenv \"PATH\")", &out), LISP_SIGNALED);
+
+    /* Working with values you already hold stays in core, as do the pure
+     * path-name helpers and the platform identifier. */
+    const char *bound[] = {
+        "close",
+        "read-line",
+        "write-line",
+        "write-string",
+        "read-bytes",
+        "write-bytes",
+        "stream-eol",
+        "read-sexp",
+        "read-json",
+        "read-from-string",
+        "open-input-string",
+        "open-output-string",
+        "system-type",
+        "file-name-directory",
+        "file-name-nondirectory",
+        "directory-file-name",
+        "exit",
+        "quit",
+        "require",
+        "provide",
+    };
+    for (size_t i = 0; i < sizeof(bound) / sizeof(bound[0]); i++) {
+        char code[128];
+        snprintf(code, sizeof(code), "(bound? '%s)", bound[i]);
+        ASSERT_EQ(lisp_try_eval_string(L, code, &out), LISP_OK);
+        ASSERT_EQ(out, LISP_TRUE);
+    }
+
+    /* require searches only the host load path: empty path, no file —
+     * even one that exists in the working directory. */
+    FILE *f = fopen("test-modules-cwd-lib.lisp", "w");
+    ASSERT_NOT_NULL(f);
+    fputs("(provide 'test-modules-cwd-lib)\n", f);
+    fclose(f);
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'test-modules-cwd-lib)", &out),
+              LISP_SIGNALED);
+    remove("test-modules-cwd-lib.lisp");
+
+    /* Grants are per interpreter. */
+    Lisp *G = lisp_new();
+    ASSERT_NOT_NULL(G);
+    lisp_register_fs(G);
+    lisp_register_os(G);
+    lisp_register_tty(G);
+    ASSERT_EQ(lisp_try_eval_string(G, "(bound? 'fs:open)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(G, "(bound? 'os:getenv)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(G, "(bound? 'tty:wait)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    ASSERT_EQ(lisp_try_eval_string(G, "(require 'fs)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(bound? 'fs:open)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'fs)", &out), LISP_SIGNALED);
+
+    /* A granted, sealed module cannot be modified by scripts. */
+    ASSERT_EQ(lisp_try_eval_string(G, "(set! fs:open 1)", &out), LISP_SIGNALED);
+    ASSERT_EQ(lisp_try_eval_string(
+                  G, "(progn (in-package 'fs) (define open 1))", &out),
+              LISP_SIGNALED);
+
+    lisp_free(G);
+    lisp_free(L);
+}
+
+static void test_exit_unwinds_with_cleanups(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    LispObject *out = NULL;
+
+    /* exit unwinds to the try boundary with the code; cleanups run. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(progn (define cleaned nil) "
+                     "       (unwind-protect (exit 7) (set! cleaned #t)))",
+                  &out),
+              LISP_EXIT);
+    ASSERT_EQ(LISP_TYPE(out), LISP_INTEGER);
+    ASSERT_EQ(LISP_INT_VAL(out), 7);
+    ASSERT_EQ(lisp_try_eval_string(L, "cleaned", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+
+    /* condition-case cannot catch an exit, even with the catch-all. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(condition-case e (exit 3) (error 'caught))", &out),
+              LISP_EXIT);
+    ASSERT_EQ(LISP_INT_VAL(out), 3);
+
+    /* Nested cleanups run innermost-first on the way out. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(progn (define trail nil) "
+                     "  (unwind-protect "
+                     "    (unwind-protect (exit 0) "
+                     "      (set! trail (cons 'inner trail))) "
+                     "    (set! trail (cons 'outer trail))))",
+                  &out),
+              LISP_EXIT);
+    ASSERT_EQ(LISP_INT_VAL(out), 0);
+    ASSERT_EQ(lisp_try_eval_string(L, "trail", &out), LISP_OK);
+    ASSERT_EQ(lisp_car(out), lisp_intern(L, "outer"));
+    ASSERT_EQ(lisp_car(lisp_cdr(out)), lisp_intern(L, "inner"));
+
+    /* Default code is 0; the interpreter stays usable afterwards. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(exit)", &out), LISP_EXIT);
+    ASSERT_EQ(LISP_INT_VAL(out), 0);
+    ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_OK);
+    ASSERT_EQ(LISP_INT_VAL(out), 3);
+
+    /* quit is the same builtin. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(quit 2)", &out), LISP_EXIT);
+    ASSERT_EQ(LISP_INT_VAL(out), 2);
+
+    lisp_free(L);
+}
+
+typedef struct
+{
+    char buf[4096];
+    size_t len;
+} OutputCapture;
+
+static void capture_output(void *data, const char *text)
+{
+    OutputCapture *c = data;
+    size_t n = strlen(text);
+    if (c->len + n < sizeof(c->buf)) {
+        memcpy(c->buf + c->len, text, n);
+        c->len += n;
+    }
+    c->buf[c->len] = '\0';
+}
+
+static void test_output_redirect(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    OutputCapture cap = { { 0 }, 0 };
+    LispObject *out = NULL;
+
+    lisp_set_output(L, capture_output, &cap);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(progn (princ \"hi\") (terpri) "
+                     "       (prin1 \"s\") (print 'x) "
+                     "       (format #t \"~A=~S\" 42 \"v\"))",
+                  &out),
+              LISP_OK);
+    ASSERT_STR_EQ(cap.buf, "hi\n\"s\"\nx 42=\"v\"");
+
+    /* format with nil still returns a string, untouched by the sink. */
+    size_t before = cap.len;
+    ASSERT_EQ(lisp_try_eval_string(L, "(format nil \"~A\" 9)", &out), LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), "9");
+    ASSERT_EQ(cap.len, before);
+
+    /* NULL restores stdout; the sink is per interpreter. */
+    Lisp *Other = lisp_new();
+    ASSERT_NOT_NULL(Other);
+    ASSERT_EQ(lisp_try_eval_string(Other, "(bound? 'princ)", &out), LISP_OK);
+    ASSERT_EQ(out, LISP_TRUE);
+    lisp_free(Other);
+    lisp_set_output(L, NULL, NULL);
+
+    lisp_free(L);
+}
+
+static void test_load_path_host_owned(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_fs(L);
+    LispObject *out = NULL;
+
+    /* The host sets the path; *load-path* mirrors it. */
+    const char *dirs[] = { ".", DITTY_TEST_SRCDIR "/tests/fixtures/extra_lib" };
+    lisp_set_load_path(L, dirs, 2);
+    ASSERT_EQ(lisp_try_eval_string(L, "(length *load-path*)", &out), LISP_OK);
+    ASSERT_EQ(LISP_INT_VAL(out), 2);
+
+    /* Lisp cannot set! the root binding. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(set! *load-path* nil)", &out),
+              LISP_SIGNALED);
+
+    /* fs:add-load-path prepends and require honors it. */
+    char code[512];
+    snprintf(code, sizeof(code), "(fs:add-load-path \"%s/tests/fixtures/extra_lib\")",
+             DITTY_TEST_SRCDIR);
+    ASSERT_EQ(lisp_try_eval_string(L, code, &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'extra-lib)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "extra-lib:extra-lib-value", &out),
+              LISP_OK);
+    ASSERT_EQ(LISP_INT_VAL(out), 4242);
+
+    /* lisp_add_load_path is the C twin. */
+    lisp_add_load_path(L, DITTY_TEST_SRCDIR "/tests/fixtures");
+    ASSERT_EQ(lisp_try_eval_string(L, "(car *load-path*)", &out), LISP_OK);
+    ASSERT_STR_EQ(LISP_STR_VAL(out), DITTY_TEST_SRCDIR "/tests/fixtures");
+
+    lisp_free(L);
+}
+
 int main(void)
 {
     printf("test_modules:\n");
@@ -257,5 +526,9 @@ int main(void)
     RUN_TEST(test_dns_grant_and_network_error);
     RUN_TEST(test_addr_format_parse_and_dns_resolve);
     RUN_TEST(test_package_completion_and_per_binding_docs);
+    RUN_TEST(test_core_only_reaches_nothing);
+    RUN_TEST(test_exit_unwinds_with_cleanups);
+    RUN_TEST(test_output_redirect);
+    RUN_TEST(test_load_path_host_owned);
     TEST_SUMMARY();
 }

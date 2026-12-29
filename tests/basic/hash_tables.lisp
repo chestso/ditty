@@ -1,6 +1,6 @@
 ;; Hash table operations examples
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Create a hash table
 (define ht (make-hash-table))

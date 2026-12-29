@@ -1,7 +1,7 @@
 /* handle_wait.h - internal helpers for waiting on pollable generic handles
  *
  * A handle becomes waitable by passing a LispHandlePoll table to
- * lisp_make_handle_poll(). net:wait, terminal-wait and the terminal event
+ * lisp_make_handle_poll(). net:wait, tty:wait and the terminal event
  * loop share these helpers to validate handle lists, test readiness and
  * wait on sockets with poll()/select(). Validation and readiness live in
  * handle_poll.c (no platform socket code); the selector wait lives in

@@ -1,6 +1,6 @@
 ;; Collection Iteration Examples
 ;; Demonstration of iterating over hash tables, vectors, and lists using do loops
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Hash Table Iteration

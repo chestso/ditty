@@ -1,7 +1,7 @@
 ;; read-from-string: parse the first S-expression from a string as data.
 ;; Parse failures raise the reader's typed errors (reader-error and its
 ;; child unclosed-input); empty/comment-only input returns nil.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;;; Reads forms as data, without evaluating them
 (assert-equal '(+ 1 2) (read-from-string "(+ 1 2)") "list form")

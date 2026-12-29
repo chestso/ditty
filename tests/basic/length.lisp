@@ -1,6 +1,6 @@
 ;; Tests for length and substring functions
 ;; Both work with Unicode code points (not graphemes)
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ============================================================
 ;; Length tests

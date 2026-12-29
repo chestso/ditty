@@ -1,6 +1,6 @@
 ;; List Reverse Tests
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Basic List Reversal
 (assert-nil (reverse 'nil) "reverse of empty list is nil")

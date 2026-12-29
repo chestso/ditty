@@ -74,4 +74,5 @@
 
 ;; Test helper macros are defined in the user package; export them so tests
 ;; that switch packages can `(use-package 'user)` to keep using assertions.
-(export 'assert-equal 'assert-true 'assert-false 'assert-error 'assert-nil 'approx=)
+(export 'assert-equal 'assert-true 'assert-false 'assert-error 'assert-nil
+ 'approx=)

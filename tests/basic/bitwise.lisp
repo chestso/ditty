@@ -1,6 +1,6 @@
 ;; Bitwise operations
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ---- logand (bitwise AND) ----
 

@@ -1,47 +1,10 @@
 # File I/O
 
+Streams and ports you already hold. Obtaining a file stream is
+`fs:open` (the `fs` module); these operations work on the stream value
+and stay in core.
+
 File reading, writing, and loading.
-
-## `open`
-
-Open a file for reading or writing.
-
-### Parameters
-
-- `filename` - Path to file (string)
-- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append)
-- `eol` - Optional explicit end-of-line style: `"\n"` or `"\r\n"`.
-  If omitted, read-mode streams auto-detect the EOL by peeking up to
-  4 KB of the file; write-mode streams default to `"\n"`.
-
-### Returns
-
-File stream object for use with `read-line`, `write-line`, `write-string`,
-`close`, etc. Returns error if file cannot be opened.
-
-### Examples
-
-```lisp
-(define f (open "test.txt" "r"))          ; Open for reading, auto-detect EOL
-(define f (open "out.txt" "w"))           ; Open for writing, defaults to LF
-(define f (open "out.txt" "w" "\r\n"))    ; Open for writing with CRLF
-(define f (open "log.txt" "a"))           ; Open for appending
-```
-
-### Notes
-
-- Always close files with `(close stream)` when done. Files are not auto-closed.
-- The EOL style is stored on the stream and drives `write-line` and
-  `write-string`: both translate any `\n` in their input to the stored
-  EOL, Emacs-Lisp-style.
-
-### See Also
-
-- `close` - Close file stream
-- `read-line` - Read line from file
-- `write-line` - Write line to file
-- `write-string` - Write string verbatim (with EOL translation)
-- `stream-eol` - Query the stream's current EOL style
 
 ## `close`
 
@@ -49,7 +12,7 @@ Close a file stream.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 ### Returns
 
@@ -58,7 +21,7 @@ Close a file stream.
 ### Examples
 
 ```lisp
-(define f (open "test.txt" "r"))
+(define f (fs:open "test.txt" "r"))
 (read-line f)
 (close f)
 ```
@@ -69,7 +32,7 @@ Always close files when done. Closing an already-closed stream is safe (no-op).
 
 ### See Also
 
-- `open` - Open file stream
+- `fs:open` - Open file stream
 
 ## `read-line`
 
@@ -77,7 +40,7 @@ Read one line from file stream.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 ### Returns
 
@@ -86,7 +49,7 @@ String containing the line (without newline), or `nil` at end-of-file.
 ### Examples
 
 ```lisp
-(define f (open "test.txt" "r"))
+(define f (fs:open "test.txt" "r"))
 (define line (read-line f))  ; => "first line"
 (read-line f)                ; => "second line"
 (read-line f)                ; => nil (EOF)
@@ -102,7 +65,7 @@ String containing the line (without newline), or `nil` at end-of-file.
 ### See Also
 
 - `write-line` - Write line to file
-- `read-sexp` - Read S-expressions from file
+- `read-sexp` - Read S-expressions from a stream or port
 
 ## `write-line`
 
@@ -110,7 +73,7 @@ Write string to file stream with a trailing newline.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `text` - String to write
 
 ### Returns
@@ -120,7 +83,7 @@ The text that was written.
 ### Examples
 
 ```lisp
-(define f (open "out.txt" "w"))
+(define f (fs:open "out.txt" "w"))
 (write-line f "first line")
 (write-line f "second line")
 (close f)
@@ -130,7 +93,7 @@ The text that was written.
 
 - Automatically appends the stream's EOL after the text. This is
   `"\n"` by default for write-mode streams, `"\r\n"` for CRLF streams
-  (auto-detected on read, or passed explicitly to `open`).
+  (auto-detected on read, or passed explicitly to `fs:open`).
 - Any `\n` inside `text` is also translated to the stream's EOL.
 - Flushes output immediately.
 
@@ -146,7 +109,7 @@ Any `\n` in the string is translated to the stream's stored EOL.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `text` - String to write
 
 ### Returns
@@ -157,10 +120,10 @@ The text that was written.
 
 ```lisp
 ;; Round-trip a CRLF file without double newlines at EOF:
-(let* ((in (open "src.txt" "r"))           ; auto-detects CRLF
+(let* ((in (fs:open "src.txt" "r"))           ; auto-detects CRLF
        (eol (stream-eol in)))
   (close in)
-  (let ((out (open "dest.txt" "w" eol)))   ; inherit the style
+  (let ((out (fs:open "dest.txt" "w" eol)))   ; inherit the style
     (write-string out "line1\nline2\n")     ; "\n" becomes "\r\n"
     (close out)))                           ; file ends with exactly one \r\n
 ```
@@ -177,7 +140,7 @@ The text that was written.
 
 - `write-line` - Write a line with a trailing terminator
 - `stream-eol` - Query the stream's EOL style
-- `open` - Set the EOL style explicitly
+- `fs:open` - Set the EOL style explicitly
 
 ## `stream-eol`
 
@@ -185,7 +148,7 @@ Return the EOL style stored on a file stream.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 ### Returns
 
@@ -194,63 +157,65 @@ Return the EOL style stored on a file stream.
 ### Examples
 
 ```lisp
-(define f (open "windows.txt" "r"))
+(define f (fs:open "windows.txt" "r"))
 (stream-eol f)  ; => "\r\n"  (auto-detected)
 (close f)
 
-(define g (open "unix.txt" "r"))
+(define g (fs:open "unix.txt" "r"))
 (stream-eol g)  ; => "\n"
 (close g)
 ```
 
 ### Notes
 
-- On read-mode streams the EOL is auto-detected at `open` time by
+- On read-mode streams the EOL is auto-detected at `fs:open` time by
   peeking the first 4 KB of the file for a `\r\n` pair.
 - On write-mode streams the EOL is either `"\n"` (default) or the
-  explicit string passed as the third argument to `open`.
-- The returned value is safe to pass as the third argument of `open`
+  explicit string passed as the third argument to `fs:open`.
+- The returned value is safe to pass as the third argument of `fs:open`
   when creating a matching write stream — this is the normal pattern
   for tools that want to round-trip a file's line-ending style.
 
 ### See Also
 
-- `open` - Set the EOL explicitly via the third argument
+- `fs:open` - Set the EOL explicitly via the third argument
 - `write-line` / `write-string` - Both respect the stream's EOL
 
 ## `read-sexp`
 
-Read S-expressions from file.
+Read S-expressions from a file stream or input string port, as data.
 
 ### Parameters
 
-- `stream-or-filename` - File stream or filename string
+- `stream-or-port` - File stream or input string port. Reading a string
+  port consumes its remaining source.
 
 ### Returns
 
-Single S-expression if file contains one, or list of all S-expressions.
-Returns error if parse fails.
+Single S-expression if the source contains one, or list of all
+S-expressions. Raises the reader's typed error if parsing fails.
 
 ### Examples
 
 ```lisp
-; File contains: (+ 1 2) (* 3 4)
-(read-sexp "math.lisp")  ; => ((+ 1 2) (* 3 4))
+(read-sexp (open-input-string "(+ 1 2) (* 3 4)"))  ; => ((+ 1 2) (* 3 4))
+(read-sexp (open-input-string "(define x 10)"))    ; => (define x 10)
 
-; File contains: (define x 10)
-(read-sexp "single.lisp")  ; => (define x 10)
+(define f (fs:open "math.lisp" "r"))
+(read-sexp f)
+(close f)
 ```
 
 ### Notes
 
-- Accepts filename string or open file stream
-- Auto-closes file if filename provided
-- Returns single expr if file has one, list if multiple
+- Obtaining a file stream is `fs:open` (the `fs` module); this function
+  works on a stream you already hold, so it stays in core
+- Returns single expr if the source has one, list if multiple
 
 ### See Also
 
-- `load` - Load and evaluate file
-- `read-json` - Read JSON from file
+- `fs:load` - Load and evaluate file
+- `read-json` - Read JSON from a stream or string port
 - `read-from-string` - Read an S-expression from a string
 
 ## `read-from-string`
@@ -290,17 +255,17 @@ empty or contains only whitespace and comments. Raises `reader-error`
 
 ### See Also
 
-- `read-sexp` - Read S-expressions from file
+- `read-sexp` - Read S-expressions from a stream or port
 - `eval` - Evaluate an expression
 
 ## `read-json`
 
-Read JSON from a file stream, input string port or file (basic parser).
+Read JSON from a file stream or input string port (basic parser).
 
 ### Parameters
 
-- `stream-or-filename` - File stream, input string port or filename string.
-  Reading a string port consumes its remaining source.
+- `stream-or-port` - File stream or input string port. Reading a string
+  port consumes its remaining source.
 
 ### Returns
 
@@ -316,13 +281,13 @@ Lisp object representing JSON:
 ### Examples
 
 ```lisp
-; File contains: {"name": "Alice", "age": 30}
-(define obj (read-json "data.json"))
+(define obj (read-json (open-input-string "{\"name\": \"Alice\"}")))
 (hash-ref obj "name")  ; => "Alice"
-(hash-ref obj "age")   ; => 30
 
-;; Parse a string without a file
-(read-json (open-input-string "{\"q\": 1}"))
+;; From an open file stream
+(define f (fs:open "data.json" "r"))
+(define data (read-json f))
+(close f)
 ```
 
 ### Limitations
@@ -332,7 +297,7 @@ Lisp object representing JSON:
 
 ### See Also
 
-- `read-sexp` - Read Lisp S-expressions from file
+- `read-sexp` - Read Lisp S-expressions from a stream or port
 
 ## `read-bytes`
 
@@ -340,7 +305,7 @@ Read up to N bytes from a file stream into a bytevector.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `n` - Maximum number of bytes to read (non-negative integer)
 
 ### Returns
@@ -351,7 +316,7 @@ when `n` is 0, or `nil` at end-of-file.
 ### Examples
 
 ```lisp
-(define f (open "data.bin" "rb"))
+(define f (fs:open "data.bin" "rb"))
 (define chunk (read-bytes f 4))   ; => #u8(97 0 98 255)
 (read-bytes f 4)                  ; => nil at EOF
 (close f)
@@ -375,7 +340,7 @@ Write a bytevector's bytes to a file stream verbatim.
 
 ### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `bytevector` - The bytes to write
 
 ### Returns
@@ -385,7 +350,7 @@ The bytevector that was written.
 ### Examples
 
 ```lisp
-(define f (open "data.bin" "wb"))
+(define f (fs:open "data.bin" "wb"))
 (write-bytes f #u8(97 0 98 255 13 10))
 (close f)
 ```
@@ -399,101 +364,3 @@ The bytevector that was written.
 
 Returns an error if `stream` is not a file stream, is closed, the argument is
 not a bytevector, or the write fails.
-
-## `read-file-raw`
-
-Read an entire file into a string verbatim, preserving every byte
-including carriage returns.
-
-### Parameters
-
-- `filename` - Path to file (string)
-
-### Returns
-
-String containing the exact file contents (no newline normalisation).
-Returns error if file cannot be opened.
-
-### Examples
-
-```lisp
-(read-file-raw "unix.txt")     ; => "line1\nline2\n"
-(read-file-raw "windows.txt")  ; => "line1\r\nline2\r\n"
-```
-
-### Notes
-
-- Unlike `read-line`, this preserves CRLF sequences — useful for tools
-  that need to detect or round-trip the original line-ending style.
-- Opens the file in binary mode; suitable for text files only (the
-  return type is a Lisp string).
-- Reads the entire file into memory; avoid on very large files.
-
-### See Also
-
-- `read-line` - Read line by line with newline normalisation
-- `read-sexp` - Read Lisp S-expressions
-
-## `delete-file`
-
-Delete a file from filesystem. Refuses to delete directories — use `delete-directory` instead.
-
-### Parameters
-
-- `filename` - Path to file (string)
-
-### Returns
-
-`nil` on success, error if deletion fails.
-
-### Examples
-
-```lisp
-(delete-file "temp.txt")  ; => nil
-(delete-file "/no/such/file")  ; => Error: ...
-```
-
-### Notes
-
-Permanent operation - deleted files cannot be recovered.
-If the path is a directory, an error is raised directing you to `delete-directory`.
-
-### Errors
-
-Returns error with system message if deletion fails (permission denied, file not found, is a directory, etc.)
-
-### See Also
-
-- `delete-directory` - Delete a directory
-
-## `load`
-
-Load and evaluate Lisp file.
-
-### Parameters
-
-- `filename` - Path to Lisp file (string)
-
-### Returns
-
-Result of last expression in file, or error if load fails.
-
-### Examples
-
-```lisp
-(load "utils.lisp")       ; Load utility functions
-(load "~/.lisprc")         ; Load config file
-```
-
-### Notes
-
-- Evaluates all expressions in file sequentially
-- Returns value of last expression
-- File must be valid Lisp syntax
-- Definitions are added to current environment
-- Use `expand-path` to handle `~/` in paths
-
-### See Also
-
-- `read-sexp` - Read without evaluating
-- ``expand-path`` - Expand `~/ paths

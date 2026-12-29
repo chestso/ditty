@@ -6,9 +6,9 @@
 ;;   1. Error propagation in read_list() (lines 210-212 of reader.c)
 ;;   2. Input advancement for unknown # syntax (lines 381-382 of reader.c)
 ;; This test verifies the parser fails cleanly at all nesting levels
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
-(define tmpdir (temporary-file-directory))
+(define tmpdir (fs:temp-directory))
 
 ;; Helper function to test that parsing code with unknown # syntax fails cleanly
 ;; We must use a temp file approach because parse errors occur during reading,
@@ -16,10 +16,10 @@
 (defun test-parse-error (code-str description)
   (let ((temp-file (string-append tmpdir "/ditty-parse-test.tmp")))
     ;; Write test code to temp file
-    (let ((f (open temp-file "w"))) (write-line f code-str) (close f))
+    (let ((f (fs:open temp-file "w"))) (write-line f code-str) (close f))
     ;; Try to load it - should fail with parse error
-    (assert-error (load temp-file) description)
-    (delete-file temp-file)))
+    (assert-error (fs:load temp-file) description)
+    (fs:delete temp-file)))
 
 ;; Top level should fail cleanly
 (test-parse-error "#q" "Top level unknown hash syntax")

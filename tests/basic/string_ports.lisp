@@ -1,6 +1,6 @@
 ;; String Port Tests
 ;; Tests for string ports providing efficient character-by-character reading
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Creating String Ports

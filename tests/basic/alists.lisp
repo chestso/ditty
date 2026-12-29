@@ -1,6 +1,6 @@
 ;;; Test alist operations
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Create a simple alist
 (define simple-alist '(("a" . 1) ("b" . 2) ("c" . 3)))

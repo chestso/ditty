@@ -5,8 +5,6 @@
 
 #include <stdio.h>
 
-struct Lisp;
-
 /* Cross-platform file open with UTF-8 path support.
  * On Windows: converts UTF-8 path to UTF-16 and uses _wfopen()
  * On Unix/macOS: calls fopen() directly
@@ -139,39 +137,12 @@ const char *file_absolute_path(const char *path, char *buf, size_t size);
  */
 const char *file_dirname(const char *path, char *buf, size_t size);
 
-/* Resolve a library name by searching load paths for name.lisp or name/name.lisp.
- * Search order (first match wins):
- *   1. Main script's directory (lisp_set_main_script_dir(L, ...), if non-empty)
- *   2. Current working directory
- *   3. Each dir in DITTY_LISP_PATH (colon-separated on Unix, semicolon on Windows)
- *   4. $XDG_DATA_HOME/ditty/lisp/ (default: ~/.local/share/ditty/lisp/)
- *   5. Each dir in $XDG_DATA_DIRS/ditty/lisp/ (default: /usr/local/share:/usr/share)
- * On Windows:
- *   4. %APPDATA%\ditty\lisp\
- *   5. Exe-relative ..\share\ditty\lisp\
- *
- * For each search directory, tries:
- *   a. <dir>/<name>.lisp        (single-file library)
- *   b. <dir>/<name>/<name>.lisp (directory-based library)
- *
- * Parameters:
- *   name - Library name (without path or extension)
- *   resolved - Output buffer for resolved path
- *   resolved_size - Size of output buffer
- *
- * Returns:
- *   resolved on success (points to the found path), NULL if not found
- */
-const char *file_resolve_library(struct Lisp *L, const char *name,
-                                 char *resolved, size_t resolved_size);
-
 /* Resolve a library name by searching an explicit list of directories.
  * Walks `dirs` in order and tries, for each directory:
  *   a. <dir>/<name>.lisp        (single-file library)
  *   b. <dir>/<name>/<name>.lisp (directory-based library)
- * Returns the first match. This is the pure core of file_resolve_library
- * without any env-var / XDG consultation; callers that already have a
- * directory list (e.g. the Lisp `*load-path*` value) can use it directly.
+ * Returns the first match. No env-var / XDG consultation: `require`
+ * passes the host-owned load path (the root *load-path* value) here.
  *
  * Parameters:
  *   name - Library name (without path or extension)

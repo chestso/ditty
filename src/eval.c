@@ -540,6 +540,12 @@ static LispObject *eval_set_bang(Lisp *L, LispObject *args, Environment *env)
                  binding->owner->name->name);
         return lisp_raise_typed(L, sym_package_error, msg);
     }
+    /* The load path belongs to the host. A local shadow (let/lambda) is an
+     * ordinary binding; the root special is read-only from Lisp. */
+    if (binding == env_lookup_local(L->env, LISP_SYM_VAL(sym_star_load_path_star))) {
+        return lisp_raise_typed(L, sym_program_error,
+                                "set!: *load-path* is owned by the host; use fs:add-load-path");
+    }
     binding->value = value;
 
     return value;
@@ -1843,6 +1849,10 @@ static LispObject *eval_condition_case(Lisp *L, LispObject *args, Environment *e
 
     frame_unwind(L, &frame); /* pop BEFORE running the handler */
     LispObject *error = frame.error;
+    /* An exit is not a condition: it unwinds past every handler to the
+     * host's lisp_try_* boundary. */
+    if (L->exit_pending)
+        lisp_raise(L, error);
     LispObject *handler = condition_find_handler(L, handlers, error);
     if (handler == NIL)
         lisp_raise(L, error); /* no match: keep raising, same object, same trace */

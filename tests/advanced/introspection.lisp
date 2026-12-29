@@ -1,5 +1,5 @@
 ;; Tests for type predicates and function introspection
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ============================================
 ;; Type predicates

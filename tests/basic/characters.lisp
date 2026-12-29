@@ -1,6 +1,6 @@
 ;; Character Type Tests
 ;; Tests for the LISP_CHAR type, reader syntax, and character operations
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Character Literals

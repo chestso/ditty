@@ -1,7 +1,7 @@
 ;; Multi-line Expression Parsing
 ;; Demonstrates that the reader correctly handles expressions split across multiple lines
 ;; This is important for parsing input from files or pipes
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Test 1: Simple multi-line arithmetic

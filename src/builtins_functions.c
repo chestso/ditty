@@ -138,8 +138,8 @@ static LispObject *builtin_exit(Lisp *L, LispObject *args, Environment *env)
             return lisp_raise_typed(L, sym_type_error, "exit: argument must be a number");
         }
     }
-    exit(code);
-    return NIL; /* unreachable */
+    /* Unwind to the host's lisp_try_* boundary, running cleanups. */
+    lisp_exit(L, code);
 }
 
 void register_functions_builtins(Lisp *L, Environment *env)

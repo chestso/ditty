@@ -74,43 +74,6 @@ Return a list of distinct package names as symbols.
 (list-packages) ; => (core user)
 ```
 
-## `package-save`
-
-Save a package's own bindings to a file as valid Lisp source.
-
-### Parameters
-
-- `filename` - Path to write (string)
-- `package` (optional) - Package name (symbol). Defaults to current package.
-- `:defun` (optional) - Extract lambdas into named `defun` forms for readability.
-- `:format` (optional) - Pretty-print the output (requires lisp-fmt.lisp to be loaded).
-
-### Returns
-
-`#t` on success.
-
-### Examples
-
-```lisp
-(define x 42)
-(package-save "my-pkg.lisp")
-(package-save "math.lisp" 'math)
-(package-save "my-pkg.lisp" :defun)
-(package-save "math.lisp" 'math :defun)
-(package-save "my-pkg.lisp" :defun :format)
-```
-
-### Notes
-
-The output file can be loaded with `(load filename)`. Strings are also accepted
-for the package name and converted to symbols internally.
-
-With `:defun`, top-level lambdas emit as `(defun name ...)` and nested lambdas
-are extracted into separate defun forms referenced by name.
-
-With `:format`, the output is pretty-printed using `format-file` from lisp-fmt.lisp.
-Load lisp-fmt.lisp first: `(load "lisp/lisp-fmt.lisp")`.
-
 ## `provide`
 
 Register a feature as loaded by adding it to `*features*`.
@@ -138,39 +101,42 @@ The feature symbol.
 Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
-Host modules granted by the host (for example `dns`, `net`, `http`) succeed
-here only when granted, without loading a file. Otherwise, searches load paths
-for the library file, loads it (which should call `provide`), and verifies the
-feature was provided.
+Host modules granted by the host (for example `fs`, `os`, `tty`, `dns`,
+`net`, `http`) succeed here only when granted, without loading a file.
+Otherwise, searches the host-owned load path for the library file, loads it
+(which should call `provide`), and verifies the feature was provided.
 
 Granted modules are not imported automatically: call their exports with a
 qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 ### Load Path Search Order
 
-`require` consults the Lisp variable `*load-path*` when it is a non-empty
-list of directory strings; entries are searched in list order (first match
-wins). When `*load-path*` is nil (e.g. embedded use without CLI startup),
-`require` falls back to the environment-derived search list below.
+`require` searches only the host-owned load path, mirrored in the root
+binding of `*load-path*`: a list of directory strings searched in order
+(first match wins). Library names must be bare — no path separators, no
+`..`. There is no working-directory or environment-variable fallback: a
+core-only interpreter with an empty load path reaches no file.
 
-The CLI populates `*load-path*` at startup with, in order:
+The host sets the path with `lisp_set_load_path`. The `ditty` CLI derives it
+at startup from, in order:
 
-1. Directory of the entry script (so a self-contained app can `require`
-   libraries sitting next to it, regardless of the current working
-   directory). Only the first file's directory is added when multiple
-   files are given on the command line.
-2. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
-3. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
-4. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
+1. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
+2. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
+3. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
 
 On Windows: `%APPDATA%\ditty\lisp\` (user) and exe-relative `..\share\ditty\lisp\` (system).
+
+The CLI then prepends the entry script's directory (so a self-contained app
+can `require` libraries sitting next to it, regardless of the current
+working directory). Only the first file's directory is added when multiple
+files are given on the command line.
 
 For each directory, `require` tries `<dir>/<name>.lisp` then
 `<dir>/<name>/<name>.lisp`.
 
-Mutating `*load-path*` at runtime (e.g.
-`(set! *load-path* (cons "/path/to/plugins" *load-path*))`) is supported and
-takes effect on the next `require` call.
+Lisp code cannot `set!` `*load-path*` (it signals `program-error`);
+`fs:add-load-path` prepends a directory and takes effect on the next
+`require` call.
 
 ### Parameters
 

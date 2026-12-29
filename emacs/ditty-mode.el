@@ -178,39 +178,42 @@
     ;; --- Printing (src/builtins_printing.c) ---
     "princ" "prin1" "print" "format" "terpri"
     ;; --- File I/O (src/builtins_file_io.c) ---
-    "open" "close" "read-line" "write-line" "write-string"
-    "stream-eol" "read-sexp" "read-from-string" "read-json" "read-file-raw"
-    "delete-file" "load"
+    "close" "read-line" "write-line" "write-string"
+    "stream-eol" "read-sexp" "read-from-string" "read-json"
+    "read-bytes" "write-bytes"
     ;; --- String ports (src/builtins_string_ports.c) ---
     "open-input-string" "open-output-string"
     "port-peek-char" "port-read-char" "port-write-char"
     "port-write-string"
     "port-position" "port-source" "port-eof?" "string-port?"
     "get-output-string"
-    ;; --- Filesystem (src/builtins_filesystem.c) ---
-    "home-directory" "expand-path" "getenv" "data-directory"
-    "config-directory" "file-exists?" "mkdir" "delete-directory"
-    "file-is-directory?" "system-type" "current-directory" "pwd"
+    ;; --- Path names (src/builtins_filesystem.c) ---
+    "system-type"
     "directory-file-name" "file-name-directory" "file-name-nondirectory"
-    "temporary-file-directory" "make-temp-file"
     ;; --- Time / profiling (src/builtins_time_profiling.c) ---
     "current-time-ms" "profile-start" "profile-stop"
     "profile-report" "profile-reset"
-    ;; --- Terminal primitives (src/builtins_terminal.c) ---
-    "sleep" "set-terminal-raw" "restore-terminal" "terminal-size"
-    "terminal-pixel-size" "terminal-input-available-p" "terminal-resized-p"
-    "read-byte" "read-byte-timeout"
+
     ;; --- Errors (src/builtins_errors.c) ---
     "error?" "error-type" "error-message" "error-stack" "error-data"
     "signal" "error"
     ;; --- Packages (src/builtins_packages.c) ---
     "in-package" "current-package" "package-symbols"
-    "list-packages" "package-save" "provide" "require" "provided?"
+    "list-packages" "provide" "require" "provided?"
     "export" "use-package" "package-exports"
     ;; --- Aliases created via defalias in src/lisp.c ---
     "doc" "doc-set!" "string-append" "string-split" "string-join"
     "string-length" "package-set" "package-current" "package-list"
     ;; --- Host modules (qualified exports) ---
+    "fs:open" "fs:delete" "fs:load" "fs:read-file" "fs:write-file"
+    "fs:exists?" "fs:directory?" "fs:mkdir" "fs:delete-directory"
+    "fs:expand" "fs:current-directory" "fs:home-directory"
+    "fs:data-directory" "fs:config-directory" "fs:temp-directory"
+    "fs:make-temp-file" "fs:save-package" "fs:add-load-path"
+    "os:getenv" "os:sleep"
+    "tty:raw" "tty:restore" "tty:size" "tty:pixel-size" "tty:tty?"
+    "tty:wait" "tty:input-available?" "tty:resized?"
+    "tty:read-byte" "tty:read-byte-timeout" "tty:write"
     "dns:resolve" "dns:flush" "dns:public?"
     "net:connect" "net:write" "net:read" "net:read-line" "net:wait"
     "net:start-tls" "net:close" "net:connection?" "net:tls-backend"

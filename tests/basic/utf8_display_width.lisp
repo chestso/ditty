@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ASCII
 (assert-equal (utf8-display-width "ABCD") 4 "ascii width")

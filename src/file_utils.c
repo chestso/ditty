@@ -1,7 +1,6 @@
 /* Cross-platform file utilities with UTF-8 support */
 
 #include "../include/file_utils.h"
-#include "../include/lisp.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -640,117 +639,6 @@ const char *file_resolve_library_in_dirs(const char *name,
         if (try_library_in_dir(dir, name, resolved, resolved_size))
             return resolved;
     }
-    return NULL;
-}
-
-const char *file_resolve_library(struct Lisp *L, const char *name,
-                                 char *resolved, size_t resolved_size)
-{
-    if (!name || !name[0] || !resolved || resolved_size == 0)
-        return NULL;
-    if (!library_name_is_bare(name))
-        return NULL;
-
-    char path_buf[4096];
-
-    /* 0. Try the main script's directory (set by the host on startup). */
-    const char *main_dir = L ? lisp_get_main_script_dir(L) : "";
-    if (main_dir[0]) {
-        if (try_library_in_dir(main_dir, name, resolved, resolved_size))
-            return resolved;
-    }
-
-    /* 1. Try current working directory */
-    if (try_library_in_dir(".", name, resolved, resolved_size))
-        return resolved;
-
-    /* 2. Try DITTY_LISP_PATH directories */
-    const char *lisp_path = getenv("DITTY_LISP_PATH");
-    if (lisp_path && lisp_path[0]) {
-        size_t path_len = strlen(lisp_path);
-        char *path_copy = malloc(path_len + 1);
-        if (path_copy) {
-            memcpy(path_copy, lisp_path, path_len + 1);
-            char *saveptr = NULL;
-#ifdef _WIN32
-            const char *sep = ";";
-#else
-            const char *sep = ":";
-#endif
-            char *dir = strtok_r(path_copy, sep, &saveptr);
-            while (dir) {
-                if (try_library_in_dir(dir, name, resolved, resolved_size)) {
-                    free(path_copy);
-                    return resolved;
-                }
-                dir = strtok_r(NULL, sep, &saveptr);
-            }
-            free(path_copy);
-        }
-    }
-
-#ifdef _WIN32
-    /* 3. Try %APPDATA%\ditty\lisp\ */
-    const char *appdata = getenv("APPDATA");
-    if (appdata && appdata[0]) {
-        snprintf(path_buf, sizeof(path_buf), "%s\\ditty\\lisp", appdata);
-        if (try_library_in_dir(path_buf, name, resolved, resolved_size))
-            return resolved;
-    }
-
-    /* 4. Try exe-relative ..\share\ditty\lisp\ */
-    wchar_t wpath[MAX_PATH];
-    if (GetModuleFileNameW(NULL, wpath, MAX_PATH) > 0) {
-        char exe_path[MAX_PATH];
-        WideCharToMultiByte(CP_UTF8, 0, wpath, -1, exe_path, MAX_PATH, NULL, NULL);
-        /* Strip filename to get exe directory */
-        char *last_sep = strrchr(exe_path, '\\');
-        if (last_sep) {
-            *last_sep = '\0';
-            snprintf(path_buf, sizeof(path_buf), "%s\\share\\ditty\\lisp", exe_path);
-            if (try_library_in_dir(path_buf, name, resolved, resolved_size))
-                return resolved;
-        }
-    }
-#else
-    /* 3. Try XDG_DATA_HOME/ditty/lisp/ */
-    const char *data_home = getenv("XDG_DATA_HOME");
-    if (data_home && data_home[0]) {
-        snprintf(path_buf, sizeof(path_buf), "%s/ditty/lisp", data_home);
-        if (try_library_in_dir(path_buf, name, resolved, resolved_size))
-            return resolved;
-    } else {
-        const char *home = getenv("HOME");
-        if (home) {
-            snprintf(path_buf, sizeof(path_buf), "%s/.local/share/ditty/lisp", home);
-            if (try_library_in_dir(path_buf, name, resolved, resolved_size))
-                return resolved;
-        }
-    }
-
-    /* 4. Try each dir in XDG_DATA_DIRS/ditty/lisp/ */
-    const char *data_dirs = getenv("XDG_DATA_DIRS");
-    if (!data_dirs || !data_dirs[0])
-        data_dirs = "/usr/local/share:/usr/share";
-
-    size_t dirs_len = strlen(data_dirs);
-    char *dirs_copy = malloc(dirs_len + 1);
-    if (dirs_copy) {
-        memcpy(dirs_copy, data_dirs, dirs_len + 1);
-        char *saveptr = NULL;
-        char *dir = strtok_r(dirs_copy, ":", &saveptr);
-        while (dir) {
-            snprintf(path_buf, sizeof(path_buf), "%s/ditty/lisp", dir);
-            if (try_library_in_dir(path_buf, name, resolved, resolved_size)) {
-                free(dirs_copy);
-                return resolved;
-            }
-            dir = strtok_r(NULL, ":", &saveptr);
-        }
-        free(dirs_copy);
-    }
-#endif
-
     return NULL;
 }
 

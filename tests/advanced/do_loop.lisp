@@ -1,6 +1,6 @@
 ;; do loop examples
 ;; Demonstrate the do loop construct for efficient iteration
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Simple counter from 0 to 9
 (assert-equal 10 (do ((i 0 (+ i 1))) ((>= i 10) i))

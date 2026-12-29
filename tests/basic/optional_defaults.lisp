@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Simple optional default
 (define f1 (lambda (x &optional (y 10)) (+ x y)))

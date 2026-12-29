@@ -6,7 +6,7 @@ static LispObject *builtin_princ(Lisp *L, LispObject *args, Environment *env)
     CHECK_ARGS_1("princ");
 
     LispObject *obj = lisp_car(args);
-    lisp_princ(obj);
+    lisp_output_write(L, lisp_princ_string(obj));
 
     /* Return the object (Common Lisp convention) */
     return obj;
@@ -18,7 +18,7 @@ static LispObject *builtin_prin1(Lisp *L, LispObject *args, Environment *env)
     CHECK_ARGS_1("prin1");
 
     LispObject *obj = lisp_car(args);
-    lisp_prin1(obj);
+    lisp_output_write(L, lisp_print(obj));
 
     /* Return the object (Common Lisp convention) */
     return obj;
@@ -30,7 +30,10 @@ static LispObject *builtin_print_cl(Lisp *L, LispObject *args, Environment *env)
     CHECK_ARGS_1("print");
 
     LispObject *obj = lisp_car(args);
-    lisp_print_cl(obj);
+    /* Common Lisp print: newline before, space after. */
+    lisp_output_write(L, "\n");
+    lisp_output_write(L, lisp_print(obj));
+    lisp_output_write(L, " ");
 
     /* Return the object (Common Lisp convention) */
     return obj;
@@ -155,9 +158,8 @@ static LispObject *builtin_format(Lisp *L, LispObject *args, Environment *env)
         /* Return as string */
         return lisp_make_string(output);
     } else if (LISP_TYPE(dest) == LISP_BOOLEAN && LISP_BOOL_VAL(dest)) {
-        /* Output to stdout */
-        printf("%s", output);
-        fflush(stdout);
+        /* Output to the interpreter's sink (stdout unless redirected) */
+        lisp_output_write(L, output);
         return NIL;
     } else {
         return lisp_raise_typed(L, sym_type_error, "format: invalid destination (use nil for string or #t for stdout)");
@@ -168,8 +170,7 @@ static LispObject *builtin_terpri(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     (void)args;
-    printf("\n");
-    fflush(stdout);
+    lisp_output_write(L, "\n");
     return NIL;
 }
 

@@ -1,9 +1,9 @@
 ;; Package system tests
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Helper: read all lines from a file into a list
 (defun read-all-lines (filename)
-  (let ((f (open filename "r"))
+  (let ((f (fs:open filename "r"))
         (lines '()))
     (do ((line (read-line f) (read-line f)))
       ((null? line) (close f) (reverse lines))
@@ -74,9 +74,12 @@
 ;; Unqualified names are private unless used
 ;; ===========================================
 (assert-equal 'user (current-package) "still in user package")
+
 (assert-nil (bound? 'math-add)
  "an unexported/unused package name is not visible unqualified")
+
 (use-package 'math)
+
 (assert-equal 30 (math-add 10 20)
  "use-package makes exported names visible unqualified")
 
@@ -145,7 +148,7 @@
 (set-documentation! 'rt-doc-var "A variable with a docstring.")
 
 (unwind-protect
-  (progn (package-save save-file)
+  (progn (fs:save-package save-file)
     (define content-str (read-file-string save-file))
     (assert-true (> (length (split content-str "\n")) 0)
      "package-save file has content")
@@ -163,7 +166,7 @@
      "package-save has rt-ht")
     (assert-true (regex-match? "\\(set-documentation! 'rt-doc-var" content-str)
      "package-save preserves a variable's binding docstring"))
-  (delete-file save-file))
+  (fs:delete save-file))
 
 ;; ===========================================
 ;; package-save with specific package argument
@@ -171,13 +174,13 @@
 (define pkg-save-file "tests/basic/_test_pkg_save2.lisp")
 
 (unwind-protect
-  (progn (package-save pkg-save-file 'math)
+  (progn (fs:save-package pkg-save-file 'math)
     (define content-str (read-file-string pkg-save-file))
     (assert-true (regex-match? "math-pi" content-str)
      "package-save with package arg saves that package")
     (assert-false (regex-match? "rt-int" content-str)
      "package-save with package arg does not save other packages"))
-  (delete-file pkg-save-file))
+  (fs:delete pkg-save-file))
 
 ;; ===========================================
 ;; Docstrings with special characters roundtrip
@@ -191,16 +194,16 @@
 (defmacro mac-with-quotes (x) "A macro with \"quotes\" inside." `(+ ,x 1))
 
 (unwind-protect
-  (progn (package-save docstring-test-file)
+  (progn (fs:save-package docstring-test-file)
     (let ((content (read-file-string docstring-test-file)))
       (assert-true (string-contains? content "\\\"hello\\\"")
        "docstring quotes are escaped in saved file")
       (assert-true (string-contains? content "\\\\")
        "docstring backslashes are escaped in saved file"))
-    (load docstring-test-file)
+    (fs:load docstring-test-file)
     (assert-equal 6 (fn-with-quotes 5)
      "function with quoted docstring works after reload"))
-  (delete-file docstring-test-file))
+  (fs:delete docstring-test-file))
 
 ;; ===========================================
 ;; User shadowing a builtin in its own package
@@ -214,9 +217,9 @@
   (progn (define my-plus +) (define + 42)
     (assert-equal 42 + "shadowing a builtin in user package works")
     (assert-equal 3 (core:+ 1 2) "core's definition is unchanged")
-    (package-save test-shadow-file)
+    (fs:save-package test-shadow-file)
     (let ((content (read-file-string test-shadow-file)))
       (assert-true (regex-match? "\\(define \\+ 42\\)" content)
        "package-save includes the user-package shadowing binding"))
     (define + my-plus))
-  (delete-file test-shadow-file))
+  (fs:delete test-shadow-file))

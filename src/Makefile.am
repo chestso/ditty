@@ -53,6 +53,9 @@ DOC_FILES = \
     $(top_srcdir)/docstrings/errors.md \
     $(top_srcdir)/docstrings/file-io.md \
     $(top_srcdir)/docstrings/filesystem.md \
+    $(top_srcdir)/docstrings/fs.md \
+    $(top_srcdir)/docstrings/os.md \
+    $(top_srcdir)/docstrings/tty.md \
     $(top_srcdir)/docstrings/functions.md \
     $(top_srcdir)/docstrings/hash-tables.md \
     $(top_srcdir)/docstrings/lists.md \
@@ -100,7 +103,9 @@ libditty_a_SOURCES = \
     builtins_packages.c \
     builtins_filesystem.c \
     builtins_time_profiling.c \
-    builtins_terminal.c \
+    builtins_fs.c \
+    builtins_os.c \
+    builtins_tty.c \
     builtins_dns.c \
     builtins_net.c \
     builtins_http.c \

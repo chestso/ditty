@@ -1,6 +1,6 @@
 ;; Tail Recursion and Tail Call Optimization Tests
 ;; Tests that tail-recursive functions don't exhaust the stack
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test 1: Tail-recursive factorial
 ;; Traditional recursive factorial would stack overflow at large N

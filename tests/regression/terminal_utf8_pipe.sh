@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test: UTF-8 terminal input arrives as one key event over a real pipe.
 # The deterministic split coverage lives in tests/basic/terminal_loop.lisp;
-# this checks the whole read-byte/terminal-wait path end to end.
+# this checks the whole tty:tty:read-byte/tty:wait path end to end.
 
 set -e
 

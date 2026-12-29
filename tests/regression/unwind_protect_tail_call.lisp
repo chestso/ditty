@@ -1,7 +1,7 @@
 ;; Test: unwind-protect with tail-recursive calls
 ;; Regression test for bug where cleanup forms don't run when errors occur
 ;; in tail-recursive loops. The trampoline-based TCO bypasses cleanup.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ---- Case 1: Error in tail-recursive loop (FAILS before fix) ----
 (define cleanup-case1 #f)

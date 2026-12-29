@@ -86,6 +86,7 @@ test_modules_CPPFLAGS = \
     -I$(top_srcdir)/include \
     -I$(top_srcdir)/src \
     -I$(top_builddir)/src \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
 test_modules_LDADD = \
@@ -303,6 +304,7 @@ TESTS = \
     basic/http.lisp \
     basic/net.lisp \
     basic/error-types.lisp \
+    basic/exit.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \
     basic/format.lisp \
@@ -443,6 +445,7 @@ EXTRA_DIST = \
     basic/http.lisp \
     basic/net.lisp \
     basic/error-types.lisp \
+    basic/exit.lisp \
     basic/filesystem.lisp \
     basic/floor_modulo.lisp \
     basic/format.lisp \

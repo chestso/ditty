@@ -1,7 +1,7 @@
 ;; Test: caught errors are values, not diagnostics
 ;; A captured error object is ordinary data: it prints as #<error ...> like
 ;; any other value, and only an uncaught signal produces the ERROR: report.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ---- Case 1: Caught error returns handler value, not error output ----
 ;; Handler returns 'ok, so result should be 'ok with no ERROR: prefix

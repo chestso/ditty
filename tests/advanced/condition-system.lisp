@@ -1,6 +1,6 @@
 ;; Condition System Tests
 ;; Tests for Emacs Lisp-style error handling with signal, condition-case, and unwind-protect
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;;; Basic error introspection (capture error with condition-case)
 (define err nil)

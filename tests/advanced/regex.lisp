@@ -1,6 +1,6 @@
 ;; Regular Expression Operations
 ;; Demonstration of PCRE2 regex pattern matching and manipulation
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Basic Regex Matching

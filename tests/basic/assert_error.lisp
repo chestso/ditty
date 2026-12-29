@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; passes when EXPR raises, however it raises
 (assert-error (floor 7 0) "builtin error")

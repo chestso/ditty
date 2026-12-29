@@ -1,3 +1,7 @@
+/* builtins_tty.c - the `tty` module (granted by lisp_register_tty):
+ * raw mode, terminal input and output. The higher-level event loop
+ * lives in lisp/terminal.lisp (the `terminal` library). */
+
 #include "builtins_internal.h"
 #include "handle_wait.h"
 #include "ditty/net.h"
@@ -18,37 +22,6 @@
 #include <time.h>
 #include <unistd.h>
 #endif
-
-/* ========================================================================== */
-/* Sleep                                                                      */
-/* ========================================================================== */
-
-static LispObject *builtin_sleep(Lisp *L, LispObject *args, Environment *env)
-{
-    (void)env;
-
-    if (args == NIL)
-        return lisp_raise_typed(L, sym_program_error, "sleep requires 1 argument");
-
-    LispObject *arg = LISP_CAR(args);
-    if (LISP_TYPE(arg) != LISP_INTEGER)
-        return lisp_raise_typed(L, sym_type_error, "sleep: argument must be an integer");
-
-    long long ms = LISP_INT_VAL(arg);
-    if (ms < 0)
-        return lisp_raise_typed(L, sym_type_error, "sleep: duration cannot be negative");
-
-#ifdef _WIN32
-    Sleep((DWORD)ms);
-#else
-    struct timespec ts;
-    ts.tv_sec = ms / 1000;
-    ts.tv_nsec = (ms % 1000) * 1000000;
-    nanosleep(&ts, NULL);
-#endif
-
-    return LISP_TRUE;
-}
 
 /* ========================================================================== */
 /* Terminal state                                                             */
@@ -137,7 +110,7 @@ static int is_tty_input(void)
 #endif
 
 #ifdef _WIN32
-/* terminal-tty-p needs both streams to be terminals. */
+/* tty:tty? needs both streams to be terminals. */
 static int is_tty_output(void)
 {
     win_resolve_streams();
@@ -159,8 +132,8 @@ static int is_tty_output(void)
  *
  * ReadConsoleInputW reports UTF-16 code units in UnicodeChar, independent of
  * the console input code page. The queue holds their UTF-8 encoding, so
- * read-byte is byte-exact for any character, and terminal-input-available-p
- * and terminal-wait agree with what read-byte will return. These are plain C
+ * tty:read-byte is byte-exact for any character, and tty:input-available?
+ * and tty:wait agree with what tty:read-byte will return. These are plain C
  * statics holding no Lisp objects, so the GC never needs to scan them. */
 #define WIN_INPUT_QUEUE_CAP 256
 
@@ -473,9 +446,10 @@ static void win_install_ctrl_handler(void)
 }
 #endif
 
-/* set-terminal-raw: disable line buffering and local echo on stdin. */
+/* tty:raw: disable line buffering and local echo on stdin. */
 static LispObject *builtin_set_terminal_raw(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -529,9 +503,10 @@ static LispObject *builtin_set_terminal_raw(Lisp *L, LispObject *args, Environme
     return LISP_TRUE;
 }
 
-/* restore-terminal: restore the terminal state saved by set-terminal-raw. */
+/* tty:restore: restore the terminal state saved by tty:raw. */
 static LispObject *builtin_restore_terminal(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -556,9 +531,10 @@ static LispObject *builtin_restore_terminal(Lisp *L, LispObject *args, Environme
     return LISP_TRUE;
 }
 
-/* terminal-size: return the current terminal size as (rows . cols). */
+/* tty:size: return the current terminal size as (rows . cols). */
 static LispObject *builtin_terminal_size(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -586,9 +562,10 @@ static LispObject *builtin_terminal_size(Lisp *L, LispObject *args, Environment 
     return NIL;
 }
 
-/* terminal-pixel-size: return the text area size in pixels as (width . height). */
+/* tty:pixel-size: return the text area size in pixels as (width . height). */
 static LispObject *builtin_terminal_pixel_size(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -607,9 +584,10 @@ static LispObject *builtin_terminal_pixel_size(Lisp *L, LispObject *args, Enviro
 #endif
 }
 
-/* terminal-input-available-p: return #t if stdin has data ready to read. */
+/* tty:input-available?: return #t if stdin has data ready to read. */
 static LispObject *builtin_terminal_input_available_p(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -631,18 +609,20 @@ static LispObject *builtin_terminal_input_available_p(Lisp *L, LispObject *args,
     return lisp_make_boolean(available);
 }
 
-/* terminal-tty-p: return #t if stdin and stdout are both terminals. */
+/* tty:tty?: return #t if stdin and stdout are both terminals. */
 static LispObject *builtin_terminal_tty_p(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
     return lisp_make_boolean(is_tty_input() && is_tty_output());
 }
 
-/* terminal-resized-p: return #t once after each terminal resize. */
+/* tty:resized?: return #t once after each terminal resize. */
 static LispObject *builtin_terminal_resized_p(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -665,7 +645,7 @@ static LispObject *builtin_terminal_resized_p(Lisp *L, LispObject *args, Environ
     return NIL;
 }
 
-/* terminal-wait with handles: wait on stdin, resize, the timeout and every
+/* tty:wait with handles: wait on stdin, resize, the timeout and every
  * pollable handle together. Returns resize/input/timeout, or the list of
  * ready handles. */
 #ifdef _WIN32
@@ -675,10 +655,10 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
                                          LispObject *handles)
 {
     LispWaitHandle *ws = NULL;
-    (void)lisp_wait_prepare(L, handles, "terminal-wait", &ws);
+    (void)lisp_wait_prepare(L, handles, "tty:wait", &ws);
     if (!L->wait_handles)
         return lisp_raise_typed(L, sym_type_error,
-                                "terminal-wait: no waitable handles are registered");
+                                "tty:wait: no waitable handles are registered");
     win_resolve_streams();
     double deadline = 0.0;
     if (timeout >= 0)
@@ -710,7 +690,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
                 slice = left;
         }
         LispObject *ready =
-            L->wait_handles(L, handles, slice, "terminal-wait");
+            L->wait_handles(L, handles, slice, "tty:wait");
         waited = 1;
         if (ready != NIL)
             return ready;
@@ -721,7 +701,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
                                          LispObject *handles)
 {
     LispWaitHandle *ws = NULL;
-    int n = lisp_wait_prepare(L, handles, "terminal-wait", &ws);
+    int n = lisp_wait_prepare(L, handles, "tty:wait", &ws);
     int *ready = GC_malloc_atomic(sizeof(int) * (size_t)(n > 0 ? n : 1));
     struct pollfd *fds =
         GC_malloc_atomic(sizeof(struct pollfd) * (size_t)(n + 2));
@@ -810,7 +790,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
         if (rc < 0) {
             if (errno == EINTR)
                 continue;
-            return lisp_raise_error(L, "terminal-wait: poll failed");
+            return lisp_raise_error(L, "tty:wait: poll failed");
         }
         if (rc == 0) {
             if (any)
@@ -840,7 +820,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
 }
 #endif
 
-/* terminal-wait: block until input, a resize, a waitable handle, or the
+/* tty:wait: block until input, a resize, a waitable handle, or the
  * timeout (ms). Without handles returns resize, input or timeout; with a
  * handle list returns those symbols or the list of ready handles. */
 static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment *env)
@@ -856,10 +836,10 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
         LispObject *arg = LISP_CAR(rest);
         if (arg != NIL) {
             if (LISP_TYPE(arg) != LISP_INTEGER)
-                return lisp_raise_typed(L, sym_type_error, "terminal-wait: timeout must be a non-negative integer, or nil");
+                return lisp_raise_typed(L, sym_type_error, "tty:wait: timeout must be a non-negative integer, or nil");
             timeout = LISP_INT_VAL(arg);
             if (timeout < 0)
-                return lisp_raise_typed(L, sym_type_error, "terminal-wait: timeout cannot be negative");
+                return lisp_raise_typed(L, sym_type_error, "tty:wait: timeout cannot be negative");
         }
         rest = LISP_CDR(rest);
     }
@@ -868,7 +848,7 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
         rest = LISP_CDR(rest);
     }
     if (rest != NIL)
-        return lisp_raise_typed(L, sym_program_error, "terminal-wait takes at most 2 arguments");
+        return lisp_raise_typed(L, sym_program_error, "tty:wait takes at most 2 arguments");
 
     if (handles != NIL)
         return terminal_wait_handles(L, timeout, handles);
@@ -878,7 +858,7 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
 
     if (stdin_is_file ||
         (conin == INVALID_HANDLE_VALUE && stdin_pipe == INVALID_HANDLE_VALUE)) {
-        /* Redirected stdin: the caller's read-byte observes data or EOF. */
+        /* Redirected stdin: the caller's tty:read-byte observes data or EOF. */
         return lisp_intern(L, "input");
     }
 
@@ -953,7 +933,7 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
             return lisp_intern(L, "timeout");
         if (ready < 0) {
             if (errno != EINTR)
-                return lisp_raise_error(L, "terminal-wait: select failed");
+                return lisp_raise_error(L, "tty:wait: select failed");
             /* Recompute what is left of the timeout. */
             if (timeout >= 0) {
                 struct timespec now;
@@ -984,9 +964,10 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
 /* Raw input                                                                  */
 /* ========================================================================== */
 
-/* read-byte: read a single byte from stdin. Returns nil on EOF. */
+/* tty:read-byte: read a single byte from stdin. Returns nil on EOF. */
 static LispObject *builtin_read_byte(Lisp *L, LispObject *args, Environment *env)
 {
+    (void)L;
     (void)args;
     (void)env;
 
@@ -1004,22 +985,22 @@ static LispObject *builtin_read_byte(Lisp *L, LispObject *args, Environment *env
 #endif
 }
 
-/* read-byte-timeout: read a single byte from stdin with a timeout in ms.
+/* tty:tty:read-byte-timeout: read a single byte from stdin with a timeout in ms.
    Returns nil if no input is available before the timeout expires. */
 static LispObject *builtin_read_byte_timeout(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
 
     if (args == NIL)
-        return lisp_raise_typed(L, sym_program_error, "read-byte-timeout requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "tty:tty:read-byte-timeout requires 1 argument");
 
     LispObject *arg = LISP_CAR(args);
     if (LISP_TYPE(arg) != LISP_INTEGER)
-        return lisp_raise_typed(L, sym_type_error, "read-byte-timeout: argument must be an integer");
+        return lisp_raise_typed(L, sym_type_error, "tty:tty:read-byte-timeout: argument must be an integer");
 
     long long ms = LISP_INT_VAL(arg);
     if (ms < 0)
-        return lisp_raise_typed(L, sym_type_error, "read-byte-timeout: timeout cannot be negative");
+        return lisp_raise_typed(L, sym_type_error, "tty:tty:read-byte-timeout: timeout cannot be negative");
 
 #ifdef _WIN32
     int ch = win_next_byte(ms);
@@ -1101,7 +1082,7 @@ static int write_all_stdout(const char *buf, size_t len)
     return rc;
 }
 
-/* terminal-write: write a string to stdout without stdio's line buffering, so
+/* tty:write: write a string to stdout without stdio's line buffering, so
  * a whole frame goes out in one write(2) however long it is or whatever
  * newlines it holds. Returns the string, like princ. */
 static LispObject *builtin_terminal_write(Lisp *L, LispObject *args, Environment *env)
@@ -1109,34 +1090,44 @@ static LispObject *builtin_terminal_write(Lisp *L, LispObject *args, Environment
     (void)env;
 
     if (args == NIL || LISP_CDR(args) != NIL)
-        return lisp_raise_typed(L, sym_program_error, "terminal-write requires 1 argument");
+        return lisp_raise_typed(L, sym_program_error, "tty:write requires 1 argument");
 
     LispObject *arg = LISP_CAR(args);
     if (LISP_TYPE(arg) != LISP_STRING)
-        return lisp_raise_typed(L, sym_type_error, "terminal-write: argument must be a string");
+        return lisp_raise_typed(L, sym_type_error, "tty:write: argument must be a string");
 
     const char *text = LISP_STR_VAL(arg);
 
     /* Anything princ or format left in the stdio buffer goes out first. */
     fflush(stdout);
     if (write_all_stdout(text, strlen(text)) != 0)
-        return lisp_raise_error(L, "terminal-write: write failed");
+        return lisp_raise_error(L, "tty:write: write failed");
 
     return arg;
 }
 
-void register_terminal_builtins(Lisp *L, Environment *env)
+static const LispExport tty_exports[] = {
+    { "raw", builtin_set_terminal_raw, "Put the terminal in raw mode." },
+    { "restore", builtin_restore_terminal, "Restore the terminal mode saved by tty:raw." },
+    { "size", builtin_terminal_size, "Return (cols . rows) of the terminal." },
+    { "pixel-size", builtin_terminal_pixel_size, "Return (width . height) in pixels, or nil." },
+    { "tty?", builtin_terminal_tty_p, "Return #t when stdin is a terminal." },
+    { "wait", builtin_terminal_wait,
+      "Wait for input, resize, timeout, or ready handles." },
+    { "input-available?", builtin_terminal_input_available_p,
+      "Return #t when terminal input is pending." },
+    { "resized?", builtin_terminal_resized_p,
+      "Return #t when a resize arrived since the last check." },
+    { "read-byte", builtin_read_byte, "Read one input byte (blocking), or nil at EOF." },
+    { "read-byte-timeout", builtin_read_byte_timeout,
+      "Read one input byte with a millisecond timeout; 'timeout or nil at EOF." },
+    { "write", builtin_terminal_write, "Write a string or bytevector to the terminal." },
+    { NULL, NULL, NULL },
+};
+
+void lisp_register_tty(Lisp *L)
 {
-    REGISTER("sleep", builtin_sleep);
-    REGISTER("set-terminal-raw", builtin_set_terminal_raw);
-    REGISTER("restore-terminal", builtin_restore_terminal);
-    REGISTER("terminal-size", builtin_terminal_size);
-    REGISTER("terminal-pixel-size", builtin_terminal_pixel_size);
-    REGISTER("terminal-tty-p", builtin_terminal_tty_p);
-    REGISTER("terminal-wait", builtin_terminal_wait);
-    REGISTER("terminal-input-available-p", builtin_terminal_input_available_p);
-    REGISTER("terminal-resized-p", builtin_terminal_resized_p);
-    REGISTER("read-byte", builtin_read_byte);
-    REGISTER("read-byte-timeout", builtin_read_byte_timeout);
-    REGISTER("terminal-write", builtin_terminal_write);
+    if (!L)
+        return;
+    lisp_define_module(L, "tty", tty_exports);
 }

@@ -1,6 +1,6 @@
 ;; Named Functions Examples
 ;; Demonstrate how function names appear in stack traces and REPL output
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Basic Named Functions

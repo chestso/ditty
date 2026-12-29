@@ -1,6 +1,6 @@
 ;; let* Special Form Examples
 ;; Demonstrates sequential binding where later bindings can reference earlier ones
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; let* allows bindings to reference previous bindings in the same form
 ;; This enables sequential computation patterns

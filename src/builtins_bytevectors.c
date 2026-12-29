@@ -188,7 +188,7 @@ static LispObject *builtin_bytevector(Lisp *L, LispObject *args, Environment *en
     size_t i = 0;
     for (LispObject *cur = args; cur != NIL && cur != NULL; cur = lisp_cdr(cur))
         LISP_BYTEVECTOR_DATA(bv)
-        [i++] = (unsigned char)LISP_INT_VAL(lisp_car(cur));
+    [i++] = (unsigned char)LISP_INT_VAL(lisp_car(cur));
     return bv;
 }
 

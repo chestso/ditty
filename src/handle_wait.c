@@ -3,7 +3,7 @@
  * Sockets come from each handle's LispHandlePoll source() callback. The
  * wait uses poll() on POSIX and select() on Windows; no DNS, TLS or HTTP
  * code is referenced here. On Windows the winsock dependency is why
- * builtins_terminal.c calls lisp_wait_handles through L->wait_handles
+ * builtins_tty.c calls lisp_wait_handles through L->wait_handles
  * rather than linking this object into core-only programs; the validation
  * helpers live in handle_poll.c, which has no platform socket code.
  */

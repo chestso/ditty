@@ -1,5 +1,5 @@
 ;; Tests for (apply fn args-list)
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Apply with builtins
 (assert-equal 6 (apply + (list 1 2 3)) "apply builtin +")

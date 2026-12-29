@@ -1,7 +1,7 @@
 ;; Integer operations: remainder, even?, odd?
 ;; Demonstrate the new integer utility functions
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Remainder (modulo) operation
 (assert-equal 2 (remainder 17 5) "remainder of 17 divided by 5")

@@ -96,7 +96,6 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `signal`
   - `error`
 - [File I/O](#file-io)
-  - `open`
   - `close`
   - `read-line`
   - `write-line`
@@ -107,28 +106,31 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `read-json`
   - `read-bytes`
   - `write-bytes`
-  - `read-file-raw`
-  - `delete-file`
-  - `load`
-- [Filesystem](#filesystem)
-  - `home-directory`
-  - `expand-path`
-  - `getenv`
-  - `data-directory`
-  - `config-directory`
-  - `file-exists?`
-  - `mkdir`
-  - `file-is-directory?`
+- [Path Names](#path-names)
   - `file-name-directory`
   - `directory-file-name`
   - `file-name-nondirectory`
-  - `delete-directory`
   - `system-type`
-  - `current-directory`
-  - `pwd`
-  - `temporary-file-directory`
-  - `make-temp-file`
   - `*load-pathname*`
+- [Filesystem (fs module)](#filesystem-fs-module)
+  - `fs:open`
+  - `fs:delete`
+  - `fs:load`
+  - `fs:read-file`
+  - `fs:home-directory`
+  - `fs:expand`
+  - `fs:data-directory`
+  - `fs:config-directory`
+  - `fs:exists?`
+  - `fs:mkdir`
+  - `fs:delete-directory`
+  - `fs:directory?`
+  - `fs:temp-directory`
+  - `fs:make-temp-file`
+  - `fs:current-directory`
+  - `fs:save-package`
+  - `fs:write-file`
+  - `fs:add-load-path`
 - [Functions](#functions)
   - `function-params`
   - `function-body`
@@ -198,12 +200,14 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `net:close`
   - `net:connection?`
   - `net:tls-backend`
+- [OS (os module)](#os-os-module)
+  - `os:getenv`
+  - `os:sleep`
 - [Packages](#packages)
   - `in-package`
   - `current-package`
   - `package-symbols`
   - `list-packages`
-  - `package-save`
   - `provide`
   - `require`
   - `provided?`
@@ -292,24 +296,24 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `gensym`
 - [Terminal](#terminal)
   - `terminal`
-  - `sleep`
-  - `set-terminal-raw`
-  - `restore-terminal`
-  - `terminal-size`
-  - `terminal-pixel-size`
-  - `terminal-tty-p`
-  - `terminal-wait`
-  - `terminal-input-available-p`
-  - `terminal-resized-p`
-  - `read-byte`
-  - `read-byte-timeout`
-  - `terminal-write`
 - [Time and Profiling](#time-and-profiling)
   - `current-time-ms`
   - `profile-start`
   - `profile-stop`
   - `profile-report`
   - `profile-reset`
+- [TTY (tty module)](#tty-tty-module)
+  - `tty:raw`
+  - `tty:restore`
+  - `tty:size`
+  - `tty:pixel-size`
+  - `tty:tty?`
+  - `tty:wait`
+  - `tty:input-available?`
+  - `tty:resized?`
+  - `tty:read-byte`
+  - `tty:read-byte-timeout`
+  - `tty:write`
 - [Type Predicates](#type-predicates)
   - `null?`
   - `atom?`
@@ -2744,19 +2748,19 @@ Each type has a parent chain ending at `error`; `condition-case` matches a
 handler against the whole chain, so a handler for a parent type catches its
 children. Clauses are tried in order and the first match wins.
 
-| Type               | Parent             | Signaled when                                      |
-| ------------------ | ------------------ | -------------------------------------------------- |
-| `simple-error`     | `error`            | Generic error (the type `error` signals); fallback |
-| `type-error`       | `error`            | Wrong-type operand, or an index out of bounds      |
-| `program-error`    | `error`            | Arity mismatch or a malformed special form         |
-| `unbound-variable` | `error`            | Undefined symbol (data: the symbol)                |
-| `arithmetic-error` | `error`            | Non-finite result or a math domain violation       |
-| `division-by-zero` | `arithmetic-error` | Integer division by zero                           |
-| `file-error`       | `error`            | File I/O failure (data: the pathname)              |
-| `stream-error`     | `error`            | Operation on a closed stream                       |
-| `reader-error`     | `error`            | Reader/parse syntax failure                        |
-| `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string |
-| `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
+| Type               | Parent             | Signaled when                                                        |
+| ------------------ | ------------------ | -------------------------------------------------------------------- |
+| `simple-error`     | `error`            | Generic error (the type `error` signals); fallback                   |
+| `type-error`       | `error`            | Wrong-type operand, or an index out of bounds                        |
+| `program-error`    | `error`            | Arity mismatch or a malformed special form                           |
+| `unbound-variable` | `error`            | Undefined symbol (data: the symbol)                                  |
+| `arithmetic-error` | `error`            | Non-finite result or a math domain violation                         |
+| `division-by-zero` | `arithmetic-error` | Integer division by zero                                             |
+| `file-error`       | `error`            | File I/O failure (data: the pathname)                                |
+| `stream-error`     | `error`            | Operation on a closed stream                                         |
+| `reader-error`     | `error`            | Reader/parse syntax failure                                          |
+| `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string                   |
+| `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
@@ -2834,48 +2838,11 @@ This is equivalent to `(signal 'simple-error message)`. For typed errors, use `s
 
 ## File I/O
 
+Streams and ports you already hold. Obtaining a file stream is
+`fs:open` (the `fs` module); these operations work on the stream value
+and stay in core.
+
 File reading, writing, and loading.
-
-### `open`
-
-Open a file for reading or writing.
-
-#### Parameters
-
-- `filename` - Path to file (string)
-- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append)
-- `eol` - Optional explicit end-of-line style: `"\n"` or `"\r\n"`.
-  If omitted, read-mode streams auto-detect the EOL by peeking up to
-  4 KB of the file; write-mode streams default to `"\n"`.
-
-#### Returns
-
-File stream object for use with `read-line`, `write-line`, `write-string`,
-`close`, etc. Returns error if file cannot be opened.
-
-#### Examples
-
-```lisp
-(define f (open "test.txt" "r"))          ; Open for reading, auto-detect EOL
-(define f (open "out.txt" "w"))           ; Open for writing, defaults to LF
-(define f (open "out.txt" "w" "\r\n"))    ; Open for writing with CRLF
-(define f (open "log.txt" "a"))           ; Open for appending
-```
-
-#### Notes
-
-- Always close files with `(close stream)` when done. Files are not auto-closed.
-- The EOL style is stored on the stream and drives `write-line` and
-  `write-string`: both translate any `\n` in their input to the stored
-  EOL, Emacs-Lisp-style.
-
-#### See Also
-
-- `close` - Close file stream
-- `read-line` - Read line from file
-- `write-line` - Write line to file
-- `write-string` - Write string verbatim (with EOL translation)
-- `stream-eol` - Query the stream's current EOL style
 
 ### `close`
 
@@ -2883,7 +2850,7 @@ Close a file stream.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 #### Returns
 
@@ -2892,7 +2859,7 @@ Close a file stream.
 #### Examples
 
 ```lisp
-(define f (open "test.txt" "r"))
+(define f (fs:open "test.txt" "r"))
 (read-line f)
 (close f)
 ```
@@ -2903,7 +2870,7 @@ Always close files when done. Closing an already-closed stream is safe (no-op).
 
 #### See Also
 
-- `open` - Open file stream
+- `fs:open` - Open file stream
 
 ### `read-line`
 
@@ -2911,7 +2878,7 @@ Read one line from file stream.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 #### Returns
 
@@ -2920,7 +2887,7 @@ String containing the line (without newline), or `nil` at end-of-file.
 #### Examples
 
 ```lisp
-(define f (open "test.txt" "r"))
+(define f (fs:open "test.txt" "r"))
 (define line (read-line f))  ; => "first line"
 (read-line f)                ; => "second line"
 (read-line f)                ; => nil (EOF)
@@ -2944,7 +2911,7 @@ Write string to file stream with a trailing newline.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `text` - String to write
 
 #### Returns
@@ -2954,7 +2921,7 @@ The text that was written.
 #### Examples
 
 ```lisp
-(define f (open "out.txt" "w"))
+(define f (fs:open "out.txt" "w"))
 (write-line f "first line")
 (write-line f "second line")
 (close f)
@@ -2964,7 +2931,7 @@ The text that was written.
 
 - Automatically appends the stream's EOL after the text. This is
   `"\n"` by default for write-mode streams, `"\r\n"` for CRLF streams
-  (auto-detected on read, or passed explicitly to `open`).
+  (auto-detected on read, or passed explicitly to `fs:open`).
 - Any `\n` inside `text` is also translated to the stream's EOL.
 - Flushes output immediately.
 
@@ -2980,7 +2947,7 @@ Any `\n` in the string is translated to the stream's stored EOL.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `text` - String to write
 
 #### Returns
@@ -2991,10 +2958,10 @@ The text that was written.
 
 ```lisp
 ;; Round-trip a CRLF file without double newlines at EOF:
-(let* ((in (open "src.txt" "r"))           ; auto-detects CRLF
+(let* ((in (fs:open "src.txt" "r"))           ; auto-detects CRLF
        (eol (stream-eol in)))
   (close in)
-  (let ((out (open "dest.txt" "w" eol)))   ; inherit the style
+  (let ((out (fs:open "dest.txt" "w" eol)))   ; inherit the style
     (write-string out "line1\nline2\n")     ; "\n" becomes "\r\n"
     (close out)))                           ; file ends with exactly one \r\n
 ```
@@ -3011,7 +2978,7 @@ The text that was written.
 
 - `write-line` - Write a line with a trailing terminator
 - `stream-eol` - Query the stream's EOL style
-- `open` - Set the EOL style explicitly
+- `fs:open` - Set the EOL style explicitly
 
 ### `stream-eol`
 
@@ -3019,7 +2986,7 @@ Return the EOL style stored on a file stream.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 
 #### Returns
 
@@ -3028,63 +2995,65 @@ Return the EOL style stored on a file stream.
 #### Examples
 
 ```lisp
-(define f (open "windows.txt" "r"))
+(define f (fs:open "windows.txt" "r"))
 (stream-eol f)  ; => "\r\n"  (auto-detected)
 (close f)
 
-(define g (open "unix.txt" "r"))
+(define g (fs:open "unix.txt" "r"))
 (stream-eol g)  ; => "\n"
 (close g)
 ```
 
 #### Notes
 
-- On read-mode streams the EOL is auto-detected at `open` time by
+- On read-mode streams the EOL is auto-detected at `fs:open` time by
   peeking the first 4 KB of the file for a `\r\n` pair.
 - On write-mode streams the EOL is either `"\n"` (default) or the
-  explicit string passed as the third argument to `open`.
-- The returned value is safe to pass as the third argument of `open`
+  explicit string passed as the third argument to `fs:open`.
+- The returned value is safe to pass as the third argument of `fs:open`
   when creating a matching write stream — this is the normal pattern
   for tools that want to round-trip a file's line-ending style.
 
 #### See Also
 
-- `open` - Set the EOL explicitly via the third argument
+- `fs:open` - Set the EOL explicitly via the third argument
 - `write-line` / `write-string` - Both respect the stream's EOL
 
 ### `read-sexp`
 
-Read S-expressions from file.
+Read S-expressions from a file stream or input string port, as data.
 
 #### Parameters
 
-- `stream-or-filename` - File stream or filename string
+- `stream-or-port` - File stream or input string port. Reading a string
+  port consumes its remaining source.
 
 #### Returns
 
-Single S-expression if file contains one, or list of all S-expressions.
-Returns error if parse fails.
+Single S-expression if the source contains one, or list of all
+S-expressions. Raises the reader's typed error if parsing fails.
 
 #### Examples
 
 ```lisp
-; File contains: (+ 1 2) (* 3 4)
-(read-sexp "math.lisp")  ; => ((+ 1 2) (* 3 4))
+(read-sexp (open-input-string "(+ 1 2) (* 3 4)"))  ; => ((+ 1 2) (* 3 4))
+(read-sexp (open-input-string "(define x 10)"))    ; => (define x 10)
 
-; File contains: (define x 10)
-(read-sexp "single.lisp")  ; => (define x 10)
+(define f (fs:open "math.lisp" "r"))
+(read-sexp f)
+(close f)
 ```
 
 #### Notes
 
-- Accepts filename string or open file stream
-- Auto-closes file if filename provided
-- Returns single expr if file has one, list if multiple
+- Obtaining a file stream is `fs:open` (the `fs` module); this function
+  works on a stream you already hold, so it stays in core
+- Returns single expr if the source has one, list if multiple
 
 #### See Also
 
-- `load` - Load and evaluate file
-- `read-json` - Read JSON from file
+- `fs:load` - Load and evaluate file
+- `read-json` - Read JSON from a stream or string port
 - `read-from-string` - Read an S-expression from a string
 
 ### `read-from-string`
@@ -3129,12 +3098,12 @@ empty or contains only whitespace and comments. Raises `reader-error`
 
 ### `read-json`
 
-Read JSON from a file stream, input string port or file (basic parser).
+Read JSON from a file stream or input string port (basic parser).
 
 #### Parameters
 
-- `stream-or-filename` - File stream, input string port or filename string.
-  Reading a string port consumes its remaining source.
+- `stream-or-port` - File stream or input string port. Reading a string
+  port consumes its remaining source.
 
 #### Returns
 
@@ -3150,13 +3119,13 @@ Lisp object representing JSON:
 #### Examples
 
 ```lisp
-; File contains: {"name": "Alice", "age": 30}
-(define obj (read-json "data.json"))
+(define obj (read-json (open-input-string "{\"name\": \"Alice\"}")))
 (hash-ref obj "name")  ; => "Alice"
-(hash-ref obj "age")   ; => 30
 
-;; Parse a string without a file
-(read-json (open-input-string "{\"q\": 1}"))
+;; From an open file stream
+(define f (fs:open "data.json" "r"))
+(define data (read-json f))
+(close f)
 ```
 
 #### Limitations
@@ -3166,7 +3135,7 @@ Lisp object representing JSON:
 
 #### See Also
 
-- `read-sexp` - Read Lisp S-expressions from file
+- `read-sexp` - Read Lisp S-expressions from a stream or port
 
 ### `read-bytes`
 
@@ -3174,7 +3143,7 @@ Read up to N bytes from a file stream into a bytevector.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `n` - Maximum number of bytes to read (non-negative integer)
 
 #### Returns
@@ -3185,7 +3154,7 @@ when `n` is 0, or `nil` at end-of-file.
 #### Examples
 
 ```lisp
-(define f (open "data.bin" "rb"))
+(define f (fs:open "data.bin" "rb"))
 (define chunk (read-bytes f 4))   ; => #u8(97 0 98 255)
 (read-bytes f 4)                  ; => nil at EOF
 (close f)
@@ -3209,7 +3178,7 @@ Write a bytevector's bytes to a file stream verbatim.
 
 #### Parameters
 
-- `stream` - File stream object from `open`
+- `stream` - File stream object from `fs:open`
 - `bytevector` - The bytes to write
 
 #### Returns
@@ -3219,7 +3188,7 @@ The bytevector that was written.
 #### Examples
 
 ```lisp
-(define f (open "data.bin" "wb"))
+(define f (fs:open "data.bin" "wb"))
 (write-bytes f #u8(97 0 98 255 13 10))
 (close f)
 ```
@@ -3234,349 +3203,15 @@ The bytevector that was written.
 Returns an error if `stream` is not a file stream, is closed, the argument is
 not a bytevector, or the write fails.
 
-### `read-file-raw`
-
-Read an entire file into a string verbatim, preserving every byte
-including carriage returns.
-
-#### Parameters
-
-- `filename` - Path to file (string)
-
-#### Returns
-
-String containing the exact file contents (no newline normalisation).
-Returns error if file cannot be opened.
-
-#### Examples
-
-```lisp
-(read-file-raw "unix.txt")     ; => "line1\nline2\n"
-(read-file-raw "windows.txt")  ; => "line1\r\nline2\r\n"
-```
-
-#### Notes
-
-- Unlike `read-line`, this preserves CRLF sequences — useful for tools
-  that need to detect or round-trip the original line-ending style.
-- Opens the file in binary mode; suitable for text files only (the
-  return type is a Lisp string).
-- Reads the entire file into memory; avoid on very large files.
-
-#### See Also
-
-- `read-line` - Read line by line with newline normalisation
-- `read-sexp` - Read Lisp S-expressions
-
-### `delete-file`
-
-Delete a file from filesystem. Refuses to delete directories — use `delete-directory` instead.
-
-#### Parameters
-
-- `filename` - Path to file (string)
-
-#### Returns
-
-`nil` on success, error if deletion fails.
-
-#### Examples
-
-```lisp
-(delete-file "temp.txt")  ; => nil
-(delete-file "/no/such/file")  ; => Error: ...
-```
-
-#### Notes
-
-Permanent operation - deleted files cannot be recovered.
-If the path is a directory, an error is raised directing you to `delete-directory`.
-
-#### Errors
-
-Returns error with system message if deletion fails (permission denied, file not found, is a directory, etc.)
-
-#### See Also
-
-- `delete-directory` - Delete a directory
-
-### `load`
-
-Load and evaluate Lisp file.
-
-#### Parameters
-
-- `filename` - Path to Lisp file (string)
-
-#### Returns
-
-Result of last expression in file, or error if load fails.
-
-#### Examples
-
-```lisp
-(load "utils.lisp")       ; Load utility functions
-(load "~/.lisprc")         ; Load config file
-```
-
-#### Notes
-
-- Evaluates all expressions in file sequentially
-- Returns value of last expression
-- File must be valid Lisp syntax
-- Definitions are added to current environment
-- Use `expand-path` to handle `~/` in paths
-
-#### See Also
-
-- `read-sexp` - Read without evaluating
-- ``expand-path`` - Expand `~/ paths
-
 ---
 
-## Filesystem
+## Path Names
+
+Pure path-name manipulation and the platform identifier. These reach
+nothing, so they stay in core; touching the filesystem itself is the
+`fs` module.
 
 Path expansion, environment variables, and filesystem operations.
-
-### `home-directory`
-
-Get the user's home directory path.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-String with home directory path, or `nil` if home directory cannot be determined.
-
-#### Examples
-
-```lisp
-(home-directory)                    ; => "/home/alice" (Unix)
-(home-directory)                    ; => "C:\\Users\\Alice" (Windows)
-
-; Use in paths
-(define config-dir (concat (home-directory) "/.config"))
-; => "/home/alice/.config"
-```
-
-#### Platform Behavior
-
-- **Unix/Linux/macOS**: Uses `$HOME` environment variable
-- **Windows**: Uses `%USERPROFILE%` or `%HOMEDRIVE%%HOMEPATH%`
-
-#### See Also
-
-- `expand-path` - Expand `~/` prefix in paths
-
-### `expand-path`
-
-Expand `~/` prefix in file paths to the user's home directory.
-
-#### Parameters
-
-- `path` - File path (string), may start with `~/`
-
-#### Returns
-
-String with expanded path (if path starts with `~/`), or original string (if path does not start with `~/`).
-
-#### Examples
-
-```lisp
-; Basic expansion
-(expand-path "~/config.lisp")
-; => "/home/alice/config.lisp" (Unix)
-; => "C:\\Users\\Alice\\config.lisp" (Windows)
-
-; Subdirectories
-(expand-path "~/Documents/notes.txt")
-; => "/home/alice/Documents/notes.txt" (Unix)
-
-; No expansion (no ~/ prefix)
-(expand-path "/etc/config")         ; => "/etc/config"
-(expand-path "relative/path")       ; => "relative/path"
-(expand-path "./local.lisp")        ; => "./local.lisp"
-
-; Just ~ expands to home directory
-(expand-path "~")                   ; => "/home/alice"
-
-; Use with file I/O
-(define file (open (expand-path "~/my-config.lisp") "r"))
-(load (expand-path "~/scripts/init.lisp"))
-```
-
-#### Notes
-
-- Detects `~/` at start of path
-- Replaces `~/` with home directory from `home-directory`
-- Handles cross-platform path separators
-- Works with both forward and backslashes after `~`
-
-#### Errors
-
-Returns error if:
-
-- Home directory cannot be determined
-- Argument is not a string
-
-#### Use Cases
-
-- Reading/writing user configuration files
-- Loading user-specific scripts
-- Saving data to user directories
-- Cross-platform file operations
-
-#### See Also
-
-- `home-directory` - Get home directory path
-- `open` - Open file
-- `load` - Load Lisp file
-
-### `getenv`
-
-Read an environment variable.
-
-#### Parameters
-
-- `name` - Environment variable name (string)
-
-#### Returns
-
-String value of the variable, or nil if not set.
-
-#### Examples
-
-```lisp
-(getenv "HOME")            ; => "/home/alice"
-(getenv "NONEXISTENT")     ; => nil
-(getenv "PATH")            ; => "/usr/bin:/bin:..."
-```
-
-### `data-directory`
-
-Return the platform-specific user data directory for an application.
-
-#### Parameters
-
-- `app` - Application name (string)
-
-#### Returns
-
-String path. Does not create the directory.
-
-#### Platform Behavior
-
-- **Linux/macOS**: `$XDG_DATA_HOME/app` or `~/.local/share/app`
-- **Windows**: `%LOCALAPPDATA%\app` or `%APPDATA%\app`
-
-#### Examples
-
-```lisp
-(data-directory "my-app")  ; => "/home/alice/.local/share/my-app"
-(mkdir (data-directory "my-app"))  ; create it if needed
-```
-
-#### See Also
-
-- `config-directory` - Get platform config directory
-- `mkdir` - Create directories
-- `getenv` - Read environment variables
-
-### `config-directory`
-
-Return the platform-specific user config directory for an application.
-
-#### Parameters
-
-- `app` - Application name (string)
-
-#### Returns
-
-String path. Does not create the directory.
-
-#### Platform Behavior
-
-- **Linux/macOS**: `$XDG_CONFIG_HOME/app` or `~/.config/app`
-- **Windows**: `%APPDATA%\app`
-
-#### Examples
-
-```lisp
-(config-directory "my-app")  ; => "/home/alice/.config/my-app"
-(mkdir (config-directory "my-app"))  ; create it if needed
-```
-
-#### See Also
-
-- `data-directory` - Get platform data directory
-- `mkdir` - Create directories
-- `getenv` - Read environment variables
-
-### `file-exists?`
-
-Check if a file or directory exists.
-
-#### Parameters
-
-- `path` - File path (string)
-
-#### Returns
-
-#t if path exists, nil otherwise.
-
-#### Examples
-
-```lisp
-(file-exists? "/tmp")          ; => #t
-(file-exists? "/no/such/path") ; => nil
-```
-
-### `mkdir`
-
-Create a directory and all parent directories (like mkdir -p).
-
-#### Parameters
-
-- `path` - Directory path (string)
-
-#### Returns
-
-#t on success. Succeeds silently if directory already exists.
-
-#### Examples
-
-```lisp
-(mkdir "/tmp/my-app/data")  ; creates /tmp/my-app and /tmp/my-app/data
-(mkdir (data-directory "my-app"))  ; create app data dir
-```
-
-#### See Also
-
-- `data-directory` - Get platform data directory
-- `config-directory` - Get platform config directory
-- `file-exists?` - Check if path exists
-
-### `file-is-directory?`
-
-Check if a path is a directory.
-
-#### Parameters
-
-- `path` - File path (string)
-
-#### Returns
-
-`#t` if path is a directory, nil otherwise (or if path doesn't exist).
-
-#### Examples
-
-```lisp
-(file-is-directory? "/tmp")          ; => #t
-(file-is-directory? "/etc/passwd")   ; => nil
-(file-is-directory? "/no/such/path") ; => nil
-```
 
 ### `file-name-directory`
 
@@ -3659,59 +3294,21 @@ Test whether a path is a directory.
 #### Examples
 
 ```lisp
-(file-is-directory? "/tmp")            ; => #t
-(file-is-directory? "/etc/hosts")      ; => nil (regular file)
-(file-is-directory? "/no/such/path")   ; => nil (does not exist)
+(fs:directory? "/tmp")            ; => #t
+(fs:directory? "/etc/hosts")      ; => nil (regular file)
+(fs:directory? "/no/such/path")   ; => nil (does not exist)
 
 ; Use to check before calling delete-directory
-(if (file-is-directory? path)
-    (delete-directory path :recursive)
-    (delete-file path))
+(if (fs:directory? path)
+    (fs:delete-directory path :recursive)
+    (fs:delete path))
 ```
 
 #### See Also
 
-- `file-exists?` - Check if path exists (file or directory)
-- `delete-directory` - Delete a directory
-- `mkdir` - Create a directory
-
-### `delete-directory`
-
-Delete a directory. Like Emacs Lisp's `delete-directory`.
-
-#### Parameters
-
-- `path` - Directory path (string)
-- `:recursive` - Optional keyword; if present, delete directory and all its contents
-
-#### Returns
-
-`nil` on success, error if deletion fails.
-
-#### Examples
-
-```lisp
-(delete-directory "/tmp/empty-dir")                  ; remove empty directory
-(delete-directory "/tmp/parent-dir" :recursive)     ; remove directory and all contents
-```
-
-#### Notes
-
-Without `:recursive`, only empty directories can be removed (like `rmdir`).
-With `:recursive`, the directory and all files and subdirectories inside it are deleted.
-Use `delete-file` for files — `delete-file` will refuse to delete directories.
-
-#### Errors
-
-- Error if path is not a directory
-- Error if directory is not empty and `:recursive` is not specified
-- Error if deletion fails (permission denied, etc.)
-
-#### See Also
-
-- `delete-file` - Delete a file
-- `mkdir` - Create a directory
-- `file-exists?` - Check if path exists
+- `fs:exists?` - Check if path exists (file or directory)
+- `fs:delete-directory` - Delete a directory
+- `fs:mkdir` - Create a directory
 
 ### `system-type`
 
@@ -3745,12 +3342,12 @@ Symbol identifying the OS:
 
 ;; Branch on platform
 (if (eq? (system-type) 'windows-nt)
-    (load "windows-init.lisp")
-    (load "unix-init.lisp"))
+    (fs:load "windows-init.lisp")
+    (fs:load "unix-init.lisp"))
 
 ;; Guard case-sensitive-filesystem assertions
 (unless (eq? (system-type) 'msys)
-  (assert-false (file-exists? "MIXED-CASE-File")
+  (assert-false (fs:exists? "MIXED-CASE-File")
     "case-sensitive filesystem distinguishes case"))
 ```
 
@@ -3764,130 +3361,10 @@ Symbol identifying the OS:
 
 #### See Also
 
-- `home-directory` - Get home directory (platform-specific)
-- `config-directory` - Get config directory (platform-specific)
-- `data-directory` - Get data directory (platform-specific)
-- `current-directory` - Get current working directory
-
-### `current-directory`
-
-Return the current working directory. Racket style.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-String with the current working directory path.
-
-#### Platform Behavior
-
-- **Unix/Linux/macOS**: Standard `getcwd()` system call
-- **Windows**: `GetCurrentDirectoryA()` (ANSI path)
-
-#### Examples
-
-```lisp
-(current-directory)  ; => "/home/user/projects"
-(current-directory)  ; => "C:\\Users\\Alice\\Projects" (Windows)
-```
-
-#### See Also
-
-- `home-directory` - Get home directory (platform-specific)
-- `config-directory` - Get config directory (platform-specific)
-- `data-directory` - Get data directory (platform-specific)
-- `*load-pathname*` - Get path of currently loading file
-
-### `pwd`
-
-Alias for `current-directory`. See `current-directory`.
-
-### `temporary-file-directory`
-
-Return the directory used for temporary files. Emacs Lisp style.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-String with the system temporary directory path.
-
-#### Platform Behavior
-
-- **Unix/Linux/macOS**: `$TMPDIR` environment variable, or `/tmp` if unset
-- **Windows**: `GetTempPath()` (checks `%TEMP%`, `%TMP%`, `%USERPROFILE%` in order)
-
-#### Examples
-
-```lisp
-(temporary-file-directory)  ; => "/tmp" (Unix)
-(temporary-file-directory)  ; => "C:\\Users\\Alice\\AppData\\Local\\Temp" (Windows)
-
-;; Use with make-temp-file for explicit temp path
-(define tmp (make-temp-file "myapp-"))
-```
-
-#### See Also
-
-- `make-temp-file` - Create a unique temporary file or directory
-
-### `make-temp-file`
-
-Create a unique temporary file (or directory) and return its path. Emacs Lisp style.
-
-The file or directory is created atomically with a unique name derived from the given prefix. The caller is responsible for deleting the file or directory when done (using `delete-file` or `delete-directory`).
-
-#### Parameters
-
-- `prefix` - String prefix for the generated name (may be empty)
-- `:directory` - Optional keyword; if present, create a directory instead of a file
-
-#### Returns
-
-String with the path to the created file or directory.
-
-#### Examples
-
-```lisp
-;; Create a temp file
-(define tmp (make-temp-file "ditty-"))
-;; => "/tmp/ditty-a1B2c3"
-
-;; Write and read
-(define f (open tmp "w"))
-(write-line f "hello")
-(close f)
-(delete-file tmp)
-
-;; Create a temp directory
-(define tmpdir (make-temp-file "ditty-dir-" :directory))
-;; => "/tmp/ditty-dir-Xy7z8q"
-(delete-directory tmpdir :recursive)
-```
-
-#### Notes
-
-- The returned path includes the system temp directory prefix from `temporary-file-directory`
-- On Unix, files are created with `0600` permissions and directories with `0700`
-- The caller must clean up the created file or directory
-
-#### Errors
-
-Returns error if:
-
-- No prefix argument is provided
-- Prefix is not a string
-- Temp file or directory cannot be created (permissions, disk full, etc.)
-
-#### See Also
-
-- `temporary-file-directory` - Get the system temp directory
-- `delete-file` - Delete a file
-- `delete-directory` - Delete a directory
+- `fs:home-directory` - Get home directory (platform-specific)
+- `fs:config-directory` - Get config directory (platform-specific)
+- `fs:data-directory` - Get data directory (platform-specific)
+- `fs:current-directory` - Get current working directory
 
 ### `*load-pathname*`
 
@@ -3913,8 +3390,627 @@ String with the absolute or resolved path of the file currently being loaded, or
 
 #### See Also
 
-- `load` - Load and evaluate a Lisp file
-- `current-directory` - Get current working directory
+- `fs:load` - Load and evaluate a Lisp file
+- `fs:current-directory` - Get current working directory
+
+---
+
+## Filesystem (fs module)
+
+Files and directories. Granted by the host with `lisp_register_fs(L)`; the
+`ditty` CLI grants it by default. A core-only interpreter has no way to
+open a file or inspect the filesystem. Working with a stream you already
+hold (`close`, `read-line`, `write-string`, `read-bytes`, ...) stays in
+core — see the File I/O category.
+
+### `fs:open`
+
+Open a file for reading or writing.
+
+#### Parameters
+
+- `filename` - Path to file (string)
+- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append)
+- `eol` - Optional explicit end-of-line style: `"\n"` or `"\r\n"`.
+  If omitted, read-mode streams auto-detect the EOL by peeking up to
+  4 KB of the file; write-mode streams default to `"\n"`.
+
+#### Returns
+
+File stream object for use with `read-line`, `write-line`, `write-string`,
+`close`, etc. Returns error if file cannot be opened.
+
+#### Examples
+
+```lisp
+(define f (fs:open "test.txt" "r"))          ; Open for reading, auto-detect EOL
+(define f (fs:open "out.txt" "w"))           ; Open for writing, defaults to LF
+(define f (fs:open "out.txt" "w" "\r\n"))    ; Open for writing with CRLF
+(define f (fs:open "log.txt" "a"))           ; Open for appending
+```
+
+#### Notes
+
+- Always close files with `(close stream)` when done. Files are not auto-closed.
+- The EOL style is stored on the stream and drives `write-line` and
+  `write-string`: both translate any `\n` in their input to the stored
+  EOL, Emacs-Lisp-style.
+
+#### See Also
+
+- `close` - Close file stream
+- `read-line` - Read line from file
+- `write-line` - Write line to file
+- `write-string` - Write string verbatim (with EOL translation)
+- `stream-eol` - Query the stream's current EOL style
+
+### `fs:delete`
+
+Delete a file from filesystem. Refuses to delete directories — use `fs:delete-directory` instead.
+
+#### Parameters
+
+- `filename` - Path to file (string)
+
+#### Returns
+
+`nil` on success, error if deletion fails.
+
+#### Examples
+
+```lisp
+(fs:delete "temp.txt")  ; => nil
+(fs:delete "/no/such/file")  ; => Error: ...
+```
+
+#### Notes
+
+Permanent operation - deleted files cannot be recovered.
+If the path is a directory, an error is raised directing you to `fs:delete-directory`.
+
+#### Errors
+
+Returns error with system message if deletion fails (permission denied, file not found, is a directory, etc.)
+
+#### See Also
+
+- `fs:delete-directory` - Delete a directory
+
+### `fs:load`
+
+Load and evaluate Lisp file.
+
+#### Parameters
+
+- `filename` - Path to Lisp file (string)
+
+#### Returns
+
+Result of last expression in file, or error if load fails.
+
+#### Examples
+
+```lisp
+(fs:load "utils.lisp")       ; Load utility functions
+(fs:load "~/.lisprc")         ; Load config file
+```
+
+#### Notes
+
+- Evaluates all expressions in file sequentially
+- Returns value of last expression
+- File must be valid Lisp syntax
+- Definitions are added to current environment
+- Use `fs:expand` to handle `~/` in paths
+
+#### See Also
+
+- `read-sexp` - Read without evaluating
+- `fs:expand` - Expand `~/` paths
+
+### `fs:read-file`
+
+Read an entire file as exact bytes, preserving every byte including NUL,
+0xFF and carriage returns.
+
+#### Parameters
+
+- `filename` - Path to file (string)
+
+#### Returns
+
+A bytevector with the exact file contents (no newline normalisation).
+
+#### Errors
+
+Signals `file-error` if the file cannot be opened or read.
+
+#### Examples
+
+```lisp
+(fs:read-file "unix.txt")     ; => #u8(108 105 110 101 49 10 ...)
+(fs:read-file "windows.txt")  ; => bytes with 13 10 pairs preserved
+(utf8->string-lossy (fs:read-file "note.txt"))  ; text, decoded lossily
+```
+
+#### Notes
+
+- Unlike `read-line`, this preserves CRLF sequences — useful for tools
+  that need to detect or round-trip the original line-ending style.
+- Opens the file in binary mode; the result is a bytevector, so binary
+  files round-trip exactly. Decode text with `utf8->string` (strict) or
+  `utf8->string-lossy`.
+- Reads the entire file into memory; avoid on very large files.
+
+#### See Also
+
+- `fs:write-file` - Write a string or bytevector to a file
+- `read-line` - Read line by line with newline normalisation
+- `read-bytes` - Read bytes from an open stream
+
+### `fs:home-directory`
+
+Get the user's home directory path.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+String with home directory path, or `nil` if home directory cannot be determined.
+
+#### Examples
+
+```lisp
+(fs:home-directory)                    ; => "/home/alice" (Unix)
+(fs:home-directory)                    ; => "C:\\Users\\Alice" (Windows)
+
+; Use in paths
+(define config-dir (concat (fs:home-directory) "/.config"))
+; => "/home/alice/.config"
+```
+
+#### Platform Behavior
+
+- **Unix/Linux/macOS**: Uses `$HOME` environment variable
+- **Windows**: Uses `%USERPROFILE%` or `%HOMEDRIVE%%HOMEPATH%`
+
+#### See Also
+
+- `fs:expand` - Expand `~/` prefix in paths
+
+### `fs:expand`
+
+Expand `~/` prefix in file paths to the user's home directory.
+
+#### Parameters
+
+- `path` - File path (string), may start with `~/`
+
+#### Returns
+
+String with expanded path (if path starts with `~/`), or original string (if path does not start with `~/`).
+
+#### Examples
+
+```lisp
+; Basic expansion
+(fs:expand "~/config.lisp")
+; => "/home/alice/config.lisp" (Unix)
+; => "C:\\Users\\Alice\\config.lisp" (Windows)
+
+; Subdirectories
+(fs:expand "~/Documents/notes.txt")
+; => "/home/alice/Documents/notes.txt" (Unix)
+
+; No expansion (no ~/ prefix)
+(fs:expand "/etc/config")         ; => "/etc/config"
+(fs:expand "relative/path")       ; => "relative/path"
+(fs:expand "./local.lisp")        ; => "./local.lisp"
+
+; Just ~ expands to home directory
+(fs:expand "~")                   ; => "/home/alice"
+
+; Use with file I/O
+(define file (fs:open (fs:expand "~/my-config.lisp") "r"))
+(fs:load (fs:expand "~/scripts/init.lisp"))
+```
+
+#### Notes
+
+- Detects `~/` at start of path
+- Replaces `~/` with home directory from `fs:home-directory`
+- Handles cross-platform path separators
+- Works with both forward and backslashes after `~`
+
+#### Errors
+
+Returns error if:
+
+- Home directory cannot be determined
+- Argument is not a string
+
+#### Use Cases
+
+- Reading/writing user configuration files
+- Loading user-specific scripts
+- Saving data to user directories
+- Cross-platform file operations
+
+#### See Also
+
+- `fs:home-directory` - Get home directory path
+- `fs:open` - Open file
+- `fs:load` - Load Lisp file
+
+### `fs:data-directory`
+
+Return the platform-specific user data directory for an application.
+
+#### Parameters
+
+- `app` - Application name (string)
+
+#### Returns
+
+String path. Does not create the directory.
+
+#### Platform Behavior
+
+- **Linux/macOS**: `$XDG_DATA_HOME/app` or `~/.local/share/app`
+- **Windows**: `%LOCALAPPDATA%\app` or `%APPDATA%\app`
+
+#### Examples
+
+```lisp
+(fs:data-directory "my-app")  ; => "/home/alice/.local/share/my-app"
+(fs:mkdir (fs:data-directory "my-app"))  ; create it if needed
+```
+
+#### See Also
+
+- `fs:config-directory` - Get platform config directory
+- `fs:mkdir` - Create directories
+- `os:getenv` - Read environment variables
+
+### `fs:config-directory`
+
+Return the platform-specific user config directory for an application.
+
+#### Parameters
+
+- `app` - Application name (string)
+
+#### Returns
+
+String path. Does not create the directory.
+
+#### Platform Behavior
+
+- **Linux/macOS**: `$XDG_CONFIG_HOME/app` or `~/.config/app`
+- **Windows**: `%APPDATA%\app`
+
+#### Examples
+
+```lisp
+(fs:config-directory "my-app")  ; => "/home/alice/.config/my-app"
+(fs:mkdir (fs:config-directory "my-app"))  ; create it if needed
+```
+
+#### See Also
+
+- `fs:data-directory` - Get platform data directory
+- `fs:mkdir` - Create directories
+- `os:getenv` - Read environment variables
+
+### `fs:exists?`
+
+Check if a file or directory exists.
+
+#### Parameters
+
+- `path` - File path (string)
+
+#### Returns
+
+#t if path exists, nil otherwise.
+
+#### Examples
+
+```lisp
+(fs:exists? "/tmp")          ; => #t
+(fs:exists? "/no/such/path") ; => nil
+```
+
+### `fs:mkdir`
+
+Create a directory and all parent directories (like mkdir -p).
+
+#### Parameters
+
+- `path` - Directory path (string)
+
+#### Returns
+
+#t on success. Succeeds silently if directory already exists.
+
+#### Examples
+
+```lisp
+(fs:mkdir "/tmp/my-app/data")  ; creates /tmp/my-app and /tmp/my-app/data
+(fs:mkdir (fs:data-directory "my-app"))  ; create app data dir
+```
+
+#### See Also
+
+- `fs:data-directory` - Get platform data directory
+- `fs:config-directory` - Get platform config directory
+- `fs:exists?` - Check if path exists
+
+### `fs:delete-directory`
+
+Delete a directory. Like Emacs Lisp's `fs:delete-directory`.
+
+#### Parameters
+
+- `path` - Directory path (string)
+- `:recursive` - Optional keyword; if present, delete directory and all its contents
+
+#### Returns
+
+`nil` on success, error if deletion fails.
+
+#### Examples
+
+```lisp
+(fs:delete-directory "/tmp/empty-dir")                  ; remove empty directory
+(fs:delete-directory "/tmp/parent-dir" :recursive)     ; remove directory and all contents
+```
+
+#### Notes
+
+Without `:recursive`, only empty directories can be removed (like `rmdir`).
+With `:recursive`, the directory and all files and subdirectories inside it are deleted.
+Use `fs:delete` for files — `fs:delete` will refuse to delete directories.
+
+#### Errors
+
+- Error if path is not a directory
+- Error if directory is not empty and `:recursive` is not specified
+- Error if deletion fails (permission denied, etc.)
+
+#### See Also
+
+- `fs:delete` - Delete a file
+- `fs:mkdir` - Create a directory
+- `fs:exists?` - Check if path exists
+
+### `fs:directory?`
+
+Check if a path is a directory.
+
+#### Parameters
+
+- `path` - File path (string)
+
+#### Returns
+
+`#t` if path is a directory, nil otherwise (or if path doesn't exist).
+
+#### Examples
+
+```lisp
+(fs:directory? "/tmp")          ; => #t
+(fs:directory? "/etc/passwd")   ; => nil
+(fs:directory? "/no/such/path") ; => nil
+```
+
+### `fs:temp-directory`
+
+Return the directory used for temporary files. Emacs Lisp style.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+String with the system temporary directory path.
+
+#### Platform Behavior
+
+- **Unix/Linux/macOS**: `$TMPDIR` environment variable, or `/tmp` if unset
+- **Windows**: `GetTempPath()` (checks `%TEMP%`, `%TMP%`, `%USERPROFILE%` in order)
+
+#### Examples
+
+```lisp
+(fs:temp-directory)  ; => "/tmp" (Unix)
+(fs:temp-directory)  ; => "C:\\Users\\Alice\\AppData\\Local\\Temp" (Windows)
+
+;; Use with fs:make-temp-file for explicit temp path
+(define tmp (fs:make-temp-file "myapp-"))
+```
+
+#### See Also
+
+- `fs:make-temp-file` - Create a unique temporary file or directory
+
+### `fs:make-temp-file`
+
+Create a unique temporary file (or directory) and return its path. Emacs Lisp style.
+
+The file or directory is created atomically with a unique name derived from the given prefix. The caller is responsible for deleting the file or directory when done (using `fs:delete` or `fs:delete-directory`).
+
+#### Parameters
+
+- `prefix` - String prefix for the generated name (may be empty)
+- `:directory` - Optional keyword; if present, create a directory instead of a file
+
+#### Returns
+
+String with the path to the created file or directory.
+
+#### Examples
+
+```lisp
+;; Create a temp file
+(define tmp (fs:make-temp-file "ditty-"))
+;; => "/tmp/ditty-a1B2c3"
+
+;; Write and read
+(define f (fs:open tmp "w"))
+(write-line f "hello")
+(close f)
+(fs:delete tmp)
+
+;; Create a temp directory
+(define tmpdir (fs:make-temp-file "ditty-dir-" :directory))
+;; => "/tmp/ditty-dir-Xy7z8q"
+(fs:delete-directory tmpdir :recursive)
+```
+
+#### Notes
+
+- The returned path includes the system temp directory prefix from `fs:temp-directory`
+- On Unix, files are created with `0600` permissions and directories with `0700`
+- The caller must clean up the created file or directory
+
+#### Errors
+
+Returns error if:
+
+- No prefix argument is provided
+- Prefix is not a string
+- Temp file or directory cannot be created (permissions, disk full, etc.)
+
+#### See Also
+
+- `fs:temp-directory` - Get the system temp directory
+- `fs:delete` - Delete a file
+- `fs:delete-directory` - Delete a directory
+
+### `fs:current-directory`
+
+Return the current working directory. Racket style.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+String with the current working directory path.
+
+#### Platform Behavior
+
+- **Unix/Linux/macOS**: Standard `getcwd()` system call
+- **Windows**: `GetCurrentDirectoryA()` (ANSI path)
+
+#### Examples
+
+```lisp
+(fs:current-directory)  ; => "/home/user/projects"
+(fs:current-directory)  ; => "C:\\Users\\Alice\\Projects" (Windows)
+```
+
+#### See Also
+
+- `fs:home-directory` - Get home directory (platform-specific)
+- `fs:config-directory` - Get config directory (platform-specific)
+- `fs:data-directory` - Get data directory (platform-specific)
+- `*load-pathname*` - Get path of currently loading file
+
+### `fs:save-package`
+
+Save a package's own bindings to a file as valid Lisp source.
+
+#### Parameters
+
+- `filename` - Path to write (string)
+- `package` (optional) - Package name (symbol). Defaults to current package.
+- `:defun` (optional) - Extract lambdas into named `defun` forms for readability.
+- `:format` (optional) - Pretty-print the output (requires `(require 'lisp-fmt)` first).
+
+#### Returns
+
+`#t` on success.
+
+#### Examples
+
+```lisp
+(define x 42)
+(fs:save-package "my-pkg.lisp")
+(fs:save-package "math.lisp" 'math)
+(fs:save-package "my-pkg.lisp" :defun)
+(fs:save-package "math.lisp" 'math :defun)
+(fs:save-package "my-pkg.lisp" :defun :format)
+```
+
+#### Notes
+
+The output file can be loaded with `(fs:load filename)`. Strings are also accepted
+for the package name and converted to symbols internally.
+
+With `:defun`, top-level lambdas emit as `(defun name ...)` and nested lambdas
+are extracted into separate defun forms referenced by name.
+
+With `:format`, the output is pretty-printed using `lisp-fmt:format-file`
+from the `lisp-fmt` library.
+Load lisp-fmt.lisp first: `(fs:load "lisp/lisp-fmt.lisp")`.
+
+### `fs:write-file`
+
+Write a string (its UTF-8 bytes, without the terminating NUL) or a
+bytevector to a file, replacing its contents. Binary: no EOL translation.
+
+#### Parameters
+
+- `path` - File path (string).
+- `data` - String or bytevector.
+
+#### Returns
+
+`#t` on success.
+
+#### Errors
+
+Signals `file-error` when the file cannot be opened or written.
+
+#### Examples
+
+```lisp
+(fs:write-file "out.bin" #u8(0 255 13 10))
+(fs:write-file "note.txt" "hello\n")
+```
+
+### `fs:add-load-path`
+
+Prepend a directory to the host-owned library load path. This is the
+Lisp-level extension point: `require` searches `*load-path*`, which Lisp
+code can read but not `set!`.
+
+#### Parameters
+
+- `dir` - Directory path (string).
+
+#### Returns
+
+The new `*load-path*` list.
+
+#### Examples
+
+```lisp
+(fs:add-load-path "/opt/my-app/plugins")
+(require 'my-plugin)
+```
+
+#### Notes
+
+The host sets the initial path with `lisp_set_load_path`. The `ditty` CLI
+derives it from `DITTY_LISP_PATH` and the platform data directories, and
+prepends the entry script's directory.
 
 ---
 
@@ -4146,7 +4242,11 @@ Useful for evaluating quoted expressions and symbols to get their bound values.
 
 `(exit)` or `(exit code)`
 
-Terminates the process with the given exit code (default 0). `quit` is an alias.
+Unwinds evaluation to the host with the given exit code (default 0).
+`unwind-protect` cleanups run on the way out; `condition-case` cannot catch
+an exit. At the C API boundary, `lisp_try_*` returns `LISP_EXIT` with the
+code as an integer in `*out`; the `ditty` CLI leaves with that code after
+the interpreter's cleanups. `quit` is an alias.
 
 ### `quit`
 
@@ -4480,7 +4580,7 @@ Start a streaming request. The response head and body are pulled lazily with
 #### Returns
 
 An http stream handle. It is a waitable handle: `net:wait` and
-`terminal-wait` accept it and report it ready when a body chunk is buffered,
+`tty:wait` accept it and report it ready when a body chunk is buffered,
 the stream finished, or the request needs its next step.
 
 #### Errors
@@ -5644,6 +5744,58 @@ Report the compiled TLS backend.
 
 ---
 
+## OS (os module)
+
+Environment variables and sleeping. Granted by the host with
+`lisp_register_os(L)`; the `ditty` CLI grants it by default.
+
+### `os:getenv`
+
+Read an environment variable.
+
+#### Parameters
+
+- `name` - Environment variable name (string)
+
+#### Returns
+
+String value of the variable, or nil if not set.
+
+#### Examples
+
+```lisp
+(os:getenv "HOME")            ; => "/home/alice"
+(os:getenv "NONEXISTENT")     ; => nil
+(os:getenv "PATH")            ; => "/usr/bin:/bin:..."
+```
+
+### `os:sleep`
+
+Suspend execution for the given number of milliseconds.
+
+#### Parameters
+
+- `milliseconds` - Non-negative integer duration
+
+#### Returns
+
+`#t`
+
+#### Examples
+
+```lisp
+(os:sleep 100)                  ; pause for 100ms
+(let ((start (current-time-ms)))
+  (os:sleep 50)
+  (- (current-time-ms) start)) ; => ~50
+```
+
+#### Errors
+
+Returns an error if the argument is not an integer or is negative.
+
+---
+
 ## Packages
 
 Package namespaces and library management.
@@ -5720,43 +5872,6 @@ Return a list of distinct package names as symbols.
 (list-packages) ; => (core user)
 ```
 
-### `package-save`
-
-Save a package's own bindings to a file as valid Lisp source.
-
-#### Parameters
-
-- `filename` - Path to write (string)
-- `package` (optional) - Package name (symbol). Defaults to current package.
-- `:defun` (optional) - Extract lambdas into named `defun` forms for readability.
-- `:format` (optional) - Pretty-print the output (requires lisp-fmt.lisp to be loaded).
-
-#### Returns
-
-`#t` on success.
-
-#### Examples
-
-```lisp
-(define x 42)
-(package-save "my-pkg.lisp")
-(package-save "math.lisp" 'math)
-(package-save "my-pkg.lisp" :defun)
-(package-save "math.lisp" 'math :defun)
-(package-save "my-pkg.lisp" :defun :format)
-```
-
-#### Notes
-
-The output file can be loaded with `(load filename)`. Strings are also accepted
-for the package name and converted to symbols internally.
-
-With `:defun`, top-level lambdas emit as `(defun name ...)` and nested lambdas
-are extracted into separate defun forms referenced by name.
-
-With `:format`, the output is pretty-printed using `format-file` from lisp-fmt.lisp.
-Load lisp-fmt.lisp first: `(load "lisp/lisp-fmt.lisp")`.
-
 ### `provide`
 
 Register a feature as loaded by adding it to `*features*`.
@@ -5784,39 +5899,42 @@ The feature symbol.
 Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
-Host modules granted by the host (for example `dns`, `net`, `http`) succeed
-here only when granted, without loading a file. Otherwise, searches load paths
-for the library file, loads it (which should call `provide`), and verifies the
-feature was provided.
+Host modules granted by the host (for example `fs`, `os`, `tty`, `dns`,
+`net`, `http`) succeed here only when granted, without loading a file.
+Otherwise, searches the host-owned load path for the library file, loads it
+(which should call `provide`), and verifies the feature was provided.
 
 Granted modules are not imported automatically: call their exports with a
 qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 #### Load Path Search Order
 
-`require` consults the Lisp variable `*load-path*` when it is a non-empty
-list of directory strings; entries are searched in list order (first match
-wins). When `*load-path*` is nil (e.g. embedded use without CLI startup),
-`require` falls back to the environment-derived search list below.
+`require` searches only the host-owned load path, mirrored in the root
+binding of `*load-path*`: a list of directory strings searched in order
+(first match wins). Library names must be bare — no path separators, no
+`..`. There is no working-directory or environment-variable fallback: a
+core-only interpreter with an empty load path reaches no file.
 
-The CLI populates `*load-path*` at startup with, in order:
+The host sets the path with `lisp_set_load_path`. The `ditty` CLI derives it
+at startup from, in order:
 
-1. Directory of the entry script (so a self-contained app can `require`
-   libraries sitting next to it, regardless of the current working
-   directory). Only the first file's directory is added when multiple
-   files are given on the command line.
-2. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
-3. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
-4. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
+1. Directories in `DITTY_LISP_PATH` (colon-separated on Unix, semicolon on Windows)
+2. `$XDG_DATA_HOME/ditty/lisp/` (default: `~/.local/share/ditty/lisp/`)
+3. Each dir in `$XDG_DATA_DIRS/ditty/lisp/` (default: `/usr/local/share:/usr/share`)
 
 On Windows: `%APPDATA%\ditty\lisp\` (user) and exe-relative `..\share\ditty\lisp\` (system).
+
+The CLI then prepends the entry script's directory (so a self-contained app
+can `require` libraries sitting next to it, regardless of the current
+working directory). Only the first file's directory is added when multiple
+files are given on the command line.
 
 For each directory, `require` tries `<dir>/<name>.lisp` then
 `<dir>/<name>/<name>.lisp`.
 
-Mutating `*load-path*` at runtime (e.g.
-`(set! *load-path* (cons "/path/to/plugins" *load-path*))`) is supported and
-takes effect on the next `require` call.
+Lisp code cannot `set!` `*load-path*` (it signals `program-error`);
+`fs:add-load-path` prepends a directory and takes effect on the next
+`require` call.
 
 #### Parameters
 
@@ -6010,6 +6128,10 @@ The following aliases are defined in the standard library for tab-completion dis
 ---
 
 ## Printing
+
+Output goes to stdout by default; an embedding host can redirect it with
+`lisp_set_output(L, fn, data)`. The sink applies to `princ`, `prin1`,
+`print`, `format` with a `#t` destination, and `terpri`.
 
 Output functions (Common Lisp style).
 
@@ -8015,13 +8137,13 @@ Returns error if `prefix` is not a string.
 
 ## Terminal
 
-Terminal primitives. These functions provide the minimal
-OS-level support needed for interactive terminal applications: raw mode, byte
-input, unbuffered output, size, resize notification, and a blocking wait that
-an event loop can build on. The higher-level features (keyboard decoding, mouse and focus events,
-bracketed paste, clipboard integration, capability probes, and the event loop
-itself) are implemented in the `terminal.lisp` library by parsing the raw byte
-sequences produced by these primitives.
+The `terminal` library (`lisp/terminal.lisp`, loaded with
+`(require 'terminal)`). It builds the higher-level terminal features —
+keyboard decoding, mouse and focus events, bracketed paste, clipboard
+integration, capability probes, and the event loop — on the raw-byte
+primitives of the `tty` module (see the TTY category), by parsing the raw
+byte sequences those primitives produce. It needs the `tty` grant; the
+`ditty` CLI grants it by default.
 
 ### `terminal` library
 
@@ -8033,9 +8155,9 @@ so it can be loaded with `require`:
 (require 'terminal)
 (use-package 'terminal)
 
-(terminal-event-loop
+(event-loop
   (lambda (ev)
-    (cond ((terminal-key-event? ev) (princ (terminal-key-name ev)))
+    (cond ((key-event? ev) (princ (key-name ev)))
           ((eq? (cdr (assoc 'type ev)) 'resize) (redraw))))
   '((:mouse . #t) (:tick-ms 100)))
 ```
@@ -8043,44 +8165,44 @@ so it can be loaded with `require`:
 #### Design rules
 
 - **No blocking waits, no polling.** The loop blocks in exactly one place,
-  `terminal-wait`, which wakes on input, resize, a ready handle, or the next
-  timer deadline. It never calls `sleep` and never spins on
-  `terminal-input-available-p`.
+  `tty:wait`, which wakes on input, resize, a ready handle, or the next
+  timer deadline. It never calls `os:sleep` and never spins on
+  `tty:input-available?`.
 - **Escape is not guessed with a timeout.** A lone Escape is detected because
   no continuation byte is already available, and the kitty keyboard protocol
   (flag 1, "disambiguate") makes Escape arrive as `ESC [ 27 u`. No timer is
   involved.
 - **Queries are events too.** Inside the loop, capability replies arrive as
-  `reply` events. The blocking `terminal-query` exists only for plain scripts.
+  `reply` events. The blocking `query` exists only for plain scripts.
 - **Errors unwind to the loop.** An error raised by the handler, the event
-  reader, `terminal-wait` or `:on-start` unwinds the loop (running its
+  reader, `tty:wait` or `:on-start` unwinds the loop (running its
   cleanups) to the loop's own `condition-case`, which returns the error
   object. The loop never prints an error and never exits the process.
 
 #### Public symbols exported from the `terminal` package
 
-- `terminal-read-event`, `terminal-read-escape-sequence`,
-  `terminal-make-decoder`
-- `terminal-key-event?`, `terminal-key-name`, `terminal-key-code`,
-  `terminal-key-text`, `terminal-key-mods`
-- `terminal-reply-event?`, `terminal-parse-csi-reply`
-- `terminal-mouse-event?`, `terminal-focus-event?`
-- `terminal-paste-start?`, `terminal-paste-end?`
-- `terminal-enable-mouse`, `terminal-disable-mouse`
-- `terminal-enable-focus-events`, `terminal-disable-focus-events`
-- `terminal-enable-bracketed-paste`, `terminal-disable-bracketed-paste`
-- `terminal-set-clipboard`, `terminal-request-clipboard`
-- `terminal-enter-alt-screen`, `terminal-exit-alt-screen`,
-  `terminal-hide-cursor`, `terminal-show-cursor`
-- `terminal-enable-autowrap`, `terminal-disable-autowrap`
-- `terminal-push-keyboard-flags`, `terminal-pop-keyboard-flags`,
-  `terminal-query-keyboard-flags`
-- `terminal-call-with-raw`, `terminal-event-loop`
-- `terminal-env-capabilities`, `terminal-capabilities-from-replies`,
-  `terminal-capabilities`, `terminal-query`
+- `read-event`, `read-escape-sequence`,
+  `make-decoder`
+- `key-event?`, `key-name`, `key-code`,
+  `key-text`, `key-mods`
+- `reply-event?`, `parse-csi-reply`
+- `mouse-event?`, `focus-event?`
+- `paste-start?`, `paste-end?`
+- `enable-mouse`, `disable-mouse`
+- `enable-focus-events`, `disable-focus-events`
+- `enable-bracketed-paste`, `disable-bracketed-paste`
+- `set-clipboard`, `request-clipboard`
+- `enter-alt-screen`, `exit-alt-screen`,
+  `hide-cursor`, `show-cursor`
+- `enable-autowrap`, `disable-autowrap`
+- `push-keyboard-flags`, `pop-keyboard-flags`,
+  `query-keyboard-flags`
+- `call-with-raw`, `event-loop`
+- `env-capabilities`, `capabilities-from-replies`,
+  `capabilities`, `query`
 
 Internal helpers are not exported and can only be accessed via the private
-`terminal::` package syntax (for example, `terminal::terminal-last`).
+`terminal::` package syntax (for example, `terminal::last`).
 
 #### Event shapes
 
@@ -8096,7 +8218,7 @@ Every event is an alist. The `type` field decides the shape:
 | `reply`        | `prefix` (`"?"`, `">"`, `"<"`, `"="`, or `""`), `params` (list), `final`, optional `intermediates`      |
 | `tick`         | -                                                                                                       |
 | `resize`       | `rows`, `cols`                                                                                          |
-| `capabilities` | `caps` (the alist from `terminal-capabilities-from-replies`)                                            |
+| `capabilities` | `caps` (the alist from `capabilities-from-replies`)                                                     |
 | `handle-ready` | `handle` (ready net connection, HTTP stream, or other waitable handle, from `:handles`)                 |
 | `unknown`      | `data` (the raw list of code points)                                                                    |
 
@@ -8119,7 +8241,7 @@ never keys: `ESC [ ? 64 ; 1 ; 4 c` arrives as a `reply` event with prefix
 Intermediate bytes (0x20-0x2F) between the parameters and the final byte are
 reported in the optional `intermediates` string and never leak into the
 parameters: the DECRQM reply `ESC [ ? 2026 ; 2 $ y` has params `(2026 2)`,
-final `"y"`, and `intermediates` `"$"`. `terminal-parse-csi-reply` returns the
+final `"y"`, and `intermediates` `"$"`. `parse-csi-reply` returns the
 same as an optional fourth element, `("?" (2026 2) "y" "$")`; replies without
 intermediates stay three-element triples.
 
@@ -8132,8 +8254,8 @@ Every sequence byte is below 0x80, so the grammar itself is unchanged, and
 OSC payloads (titles, clipboard replies) carry real characters rather than
 Latin-1 lookalikes.
 
-Decoding is split-safe: `terminal-make-decoder` returns a mutable decoder,
-and `(terminal-read-event READ-BYTE [DECODER])` keeps its state when the byte
+Decoding is split-safe: `make-decoder` returns a mutable decoder,
+and `(read-event READ-BYTE [DECODER])` keeps its state when the byte
 source runs dry in the middle of a character. The event loop owns one decoder
 for its lifetime. Omitting the decoder uses a fresh one, which is right for
 finite input: a truncated character simply yields no event. Nothing flushes a
@@ -8164,14 +8286,14 @@ key events, and text widgets own cluster-aware editing.
 
 #### The loop contract
 
-`(terminal-event-loop HANDLER [OPTS])` calls `HANDLER` with one event per call
+`(event-loop HANDLER [OPTS])` calls `HANDLER` with one event per call
 and returns `nil` after a clean stop or stdin EOF, or the error object.
 
 `OPTS` is an alist:
 
 - Session modes (`:mouse`, `:focus`, `:paste`, `:alt-screen`,
   `:hide-cursor`, `:no-wrap`), all off by default, applied through
-  `terminal-call-with-raw`. `:no-wrap` turns autowrap off, so a line longer
+  `call-with-raw`. `:no-wrap` turns autowrap off, so a line longer
   than the screen is clipped instead of spilling onto the next row; it is set
   last on entry and restored first on exit.
 - `:tick-ms` delivers `((type . tick))` at that interval.
@@ -8212,9 +8334,9 @@ recognised), status 4 (permanently reset) or no answer. Emitting
 `ESC[?2026h` ... `ESC[?2026l` is harmless on a terminal that does not know the
 mode, so the flag is for callers that want to skip the wrapper there.
 
-`terminal-call-with-raw` tracks nesting with its own depth counter, so only
-the outermost session calls `set-terminal-raw`/`restore-terminal`. Code that
-calls `set-terminal-raw` directly bypasses the counter.
+`call-with-raw` tracks nesting with its own depth counter, so only
+the outermost session calls `tty:raw`/`tty:restore`. Code that
+calls `tty:raw` directly bypasses the counter.
 
 #### Legacy Escape limit
 
@@ -8224,366 +8346,9 @@ continuation byte, without a timer. A sequence split across two writes reads as
 `escape` followed by text. Terminals write a sequence in one `write`, and the
 kitty keyboard protocol removes the issue wherever it is supported.
 
-### `sleep`
-
-Suspend execution for the given number of milliseconds.
-
-#### Parameters
-
-- `milliseconds` - Non-negative integer duration
-
-#### Returns
-
-`#t`
-
-#### Examples
-
-```lisp
-(sleep 100)                  ; pause for 100ms
-(let ((start (current-time-ms)))
-  (sleep 50)
-  (- (current-time-ms) start)) ; => ~50
-```
-
-#### Errors
-
-Returns an error if the argument is not an integer or is negative.
-
-### `set-terminal-raw`
-
-Put the terminal into raw (non-canonical) mode. Disables line buffering and
-echo so that single keypresses can be read without waiting for Enter.
-
-On Windows this enables `ENABLE_VIRTUAL_TERMINAL_INPUT` (arrow keys and other
-special keys arrive as their escape sequences), clears
-`ENABLE_PROCESSED_INPUT` and quick-edit, switches the console code pages to
-UTF-8 for the raw session (restored by `restore-terminal`), and installs a
-ctrl handler that restores the console when the window closes, where no Lisp
-unwind ever runs. Ctrl+C and Ctrl+Break therefore arrive as the bytes `3`
-(and `0`), i.e. the keys `"C-c"` and `"C-@"`, instead of killing the process.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-`#t` on success. Returns `#t` even if stdin is not a tty (no-op).
-
-#### Examples
-
-```lisp
-(set-terminal-raw)
-(restore-terminal)
-```
-
-### `restore-terminal`
-
-Restore the terminal state saved by the most recent `set-terminal-raw` call.
-This is a no-op if raw mode was never set or if stdin is not a tty.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-`#t`
-
-#### Examples
-
-```lisp
-(condition-case err
-  (progn
-    (set-terminal-raw)
-    (read-char))
-  (t (restore-terminal)))
-```
-
-### `terminal-size`
-
-Return the current terminal size as `(rows . cols)`.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-A cons pair `(rows . cols)` on success, or `nil` if the size cannot be
-determined.
-
-#### Examples
-
-```lisp
-(terminal-size)              ; => (24 . 80)
-(car (terminal-size))          ; number of rows
-(cdr (terminal-size))          ; number of columns
-```
-
-### `terminal-pixel-size`
-
-Return the size of the terminal text area in pixels as `(width . height)`.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-A cons pair `(width . height)` on success, or `nil` if the size cannot be
-determined. This is the pixel size of the whole text area, not of one
-character cell: divide by the `terminal-size` columns and rows to get the cell
-size. Many terminals do not report pixel dimensions (the values are 0), so
-callers must handle `nil`.
-
-#### Examples
-
-```lisp
-;; Size of one character cell in pixels
-(define px (terminal-pixel-size))
-(when px
-  (let ((size (terminal-size)))
-    (list (floor (/ (car px) (cdr size)))     ; cell width
-          (floor (/ (cdr px) (car size))))))  ; cell height
-```
-
-### `terminal-tty-p`
-
-Return `#t` if both standard input and standard output are terminals.
-
-On Windows the console is reached through the process console, not only the
-std handles: a ConPTY host (VS Code and other embedders) hands the child
-pipes that never carry terminal bytes, while a genuine console exists behind
-`CONIN$`/`CONOUT$`. When a std handle is a pipe and the process has a
-console, that console counts, so those sessions report `#t`. A deliberate
-redirect (a file, `NUL`, a closed handle) does not, so redirected runs keep
-reporting `nil` however they are launched.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-`#t` when stdin and stdout are both terminals, `nil` otherwise (for example
-when either stream is redirected to a file or a pipe). Use this to decide
-whether terminal queries make sense: writing an escape sequence when stdout is
-a file would corrupt it.
-
-#### Examples
-
-```lisp
-(when (terminal-tty-p)
-  (princ "\033[?u"))          ; only ask a real terminal
-```
-
-### `terminal-wait`
-
-Block until input arrives, the terminal is resized, a waitable handle becomes
-ready, or a timeout expires.
-
-This is the single blocking point of an event loop: it never polls and never
-sleeps, so the process uses no CPU while idle and reacts to input immediately.
-It does not read any byte itself; after it returns `input`, call `read-byte`.
-It also accepts net connections and HTTP streams (any waitable handle), so a
-terminal event loop can wait on the network and the keyboard together.
-
-#### Parameters
-
-- `timeout-ms` - Optional non-negative integer maximum wait in milliseconds.
-  Omitted or `nil` waits forever.
-- `handles` - Optional list of waitable handles (net connections, HTTP
-  streams). An empty or `nil` list behaves as if no handles were given.
-
-#### Returns
-
-Without handles, one of the symbols:
-
-- `resize` - the terminal was resized (pending resize flag cleared)
-- `input` - stdin is readable; this includes end-of-file, which the following
-  `read-byte` reports as `nil`
-- `timeout` - the timeout expired with nothing to report
-
-With a non-empty handle list, a resize or stdin input still returns `resize`
-or `input` as without handles, an expired timeout with nothing ready returns
-`timeout`, and otherwise the result is a non-empty list of the ready handles
-in input order. Readiness includes buffered connection data, decrypted TLS
-plaintext, end of file, readable sockets, and HTTP streams that have a chunk,
-finished, or need their next step.
-
-On Windows the wait sleeps in bounded slices even without a timeout,
-re-checking the console size in between: hosts that do not deliver a resize
-event still produce a `resize` wake-up within a slice.
-
-#### Examples
-
-```lisp
-;; Event loop skeleton: no sleeping, no polling.
-(set-terminal-raw)
-(let loop ()
-  (let ((why (terminal-wait)))
-    (cond ((eq? why 'resize) (redraw))
-          ((eq? why 'input)
-           (let ((b (read-byte)))
-             (when b (handle-byte b))))
-          (#t nil))
-    (loop)))
-
-;; Wait for stdin, resize, and a connection together.
-(define ready (terminal-wait 1000 (list conn)))
-```
-
-#### Errors
-
-Returns an error if the timeout is neither a non-negative integer nor `nil`,
-or if `handles` is not a list of waitable handles (a closed handle signals
-`network-error` `:closed`). An interpreter interrupt raises an error and
-clears the interrupt flag.
-
-### `terminal-input-available-p`
-
-Return `#t` if stdin has input ready to read without blocking.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-`#t` if input is available, `nil` otherwise. Prefer `terminal-wait` in an
-event loop: this function is a zero-timeout poll. On Windows, only keys that
-can produce input count.
-
-#### Examples
-
-```lisp
-;; Non-blocking event loop
-(let loop ()
-  (when (terminal-input-available-p)
-    (handle-key (read-char)))
-  (sleep 10)
-  (loop))
-```
-
-### `terminal-resized-p`
-
-Return `#t` once after each terminal resize. The flag is cleared by calling
-this function, so a second call returns `nil` unless another resize occurred.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-`#t` if the terminal was resized since the last call, `nil` otherwise. On
-Windows, only real input and resize records count.
-
-#### Examples
-
-```lisp
-(when (terminal-resized-p)
-  (redraw-screen))
-```
-
-### `read-byte`
-
-Read a single byte from standard input.
-
-The byte is the UTF-8 encoding of typed input, not a character: a non-ASCII
-key arrives as several bytes. The `terminal` library's decoder reassembles
-them (see "Text input and UTF-8"); use `read-byte` directly only when raw
-bytes are what you want. On Windows the read is byte-exact for any typed
-character (UTF-8 is built from the console's UTF-16 key records) and honours
-redirected stdin.
-
-#### Parameters
-
-None.
-
-#### Returns
-
-An integer in the range 0-255, or `nil` on end-of-file.
-
-#### Examples
-
-```lisp
-(set-terminal-raw)
-(define b (read-byte))     ; wait for a keypress
-(restore-terminal)
-```
-
-### `read-byte-timeout`
-
-Read a single byte from standard input, waiting at most the given number of
-milliseconds.
-
-#### Parameters
-
-- `milliseconds` - Maximum time to wait for input
-
-#### Returns
-
-An integer in the range 0-255, or `nil` if the timeout expires or EOF is
-reached.
-
-On Windows a redirected stdin still honours the timeout: a pipe is polled
-(`PeekNamedPipe`) until a byte, the timeout, or a broken pipe; a file or
-character device reads directly, and those handles never stall.
-
-#### Examples
-
-```lisp
-;; Non-blocking event loop
-(let loop ()
-  (define b (read-byte-timeout 50))
-  (when b (handle-input b))
-  (loop))
-```
-
-#### Errors
-
-Returns an error if the timeout is not a non-negative integer.
-
-### `terminal-write`
-
-Write a string to standard output with as few `write(2)` calls as possible.
-
-`princ` goes through stdio, which is line-buffered on a terminal with a small
-buffer (1024 bytes on Linux): a long string is cut into several writes, and a
-string holding a newline is cut at the newline. A screen frame written that way
-reaches the terminal in pieces, which can show as flicker.
-`terminal-write` flushes anything stdio still holds, then writes the whole
-string straight to the file descriptor, retrying on short writes and
-interruption, so the terminal sees the frame as one contiguous byte run.
-
-One `write(2)` is still not an atomic screen update: the kernel and the
-terminal may split a large write. Wrap a frame in the synchronized-output mode
-(`ESC[?2026h` ... `ESC[?2026l`) to make the terminal present it all at once.
-
-#### Parameters
-
-- `string` - The text to write, escape sequences included
-
-#### Returns
-
-`string`, like `princ`.
-
-#### Examples
-
-```lisp
-(terminal-write (concat "\033[?2026h" frame "\033[?2026l"))
-```
-
-#### Errors
-
-Returns an error if the argument is not a string, or if the write fails (for
-example when the terminal has gone away).
-
 ### Known limitations
 
-- On Windows, `terminal-pixel-size` returns `nil`: classic consoles expose no
+- On Windows, `tty:pixel-size` returns `nil`: classic consoles expose no
   portable pixel dimensions. A terminal that answers the `CSI 14t` query
   (Windows Terminal does) still fills `pixel-size` in the `terminal`
   library's capabilities.
@@ -8591,7 +8356,7 @@ example when the terminal has gone away).
   runs in its non-tty mode there (no raw mode, line-based input). Run ditty
   from cmd, PowerShell, Windows Terminal or a classic console window for
   interactive terminal applications.
-- `terminal-wait` waits on the console and the stdin pipe together, so a
+- `tty:wait` waits on the console and the stdin pipe together, so a
   process that has both a console and a deliberately piped stdin receives
   keyboard events from the console alongside the piped bytes. Uncommon, and
   benign: the piped bytes arrive either way.
@@ -8710,6 +8475,347 @@ Clears accumulated profiling data without stopping the profiler.
 #### See Also
 
 - `profile-start` - Start profiling
+
+---
+
+## TTY (tty module)
+
+Raw mode, terminal input and output. Granted by the host with
+`lisp_register_tty(L)`; the `ditty` CLI grants it by default. The
+higher-level event loop, key decoding and capability probes live in the
+`terminal` library (`(require 'terminal)`), built on these primitives.
+
+### `tty:raw`
+
+Put the terminal into raw (non-canonical) mode. Disables line buffering and
+echo so that single keypresses can be read without waiting for Enter.
+
+On Windows this enables `ENABLE_VIRTUAL_TERMINAL_INPUT` (arrow keys and other
+special keys arrive as their escape sequences), clears
+`ENABLE_PROCESSED_INPUT` and quick-edit, switches the console code pages to
+UTF-8 for the raw session (restored by `tty:restore`), and installs a
+ctrl handler that restores the console when the window closes, where no Lisp
+unwind ever runs. Ctrl+C and Ctrl+Break therefore arrive as the bytes `3`
+(and `0`), i.e. the keys `"C-c"` and `"C-@"`, instead of killing the process.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+`#t` on success. Returns `#t` even if stdin is not a tty (no-op).
+
+#### Examples
+
+```lisp
+(tty:raw)
+(tty:restore)
+```
+
+### `tty:restore`
+
+Restore the terminal state saved by the most recent `tty:raw` call.
+This is a no-op if raw mode was never set or if stdin is not a tty.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+`#t`
+
+#### Examples
+
+```lisp
+(condition-case err
+  (progn
+    (tty:raw)
+    (read-char))
+  (t (tty:restore)))
+```
+
+### `tty:size`
+
+Return the current terminal size as `(rows . cols)`.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+A cons pair `(rows . cols)` on success, or `nil` if the size cannot be
+determined.
+
+#### Examples
+
+```lisp
+(tty:size)              ; => (24 . 80)
+(car (tty:size))          ; number of rows
+(cdr (tty:size))          ; number of columns
+```
+
+### `tty:pixel-size`
+
+Return the size of the terminal text area in pixels as `(width . height)`.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+A cons pair `(width . height)` on success, or `nil` if the size cannot be
+determined. This is the pixel size of the whole text area, not of one
+character cell: divide by the `tty:size` columns and rows to get the cell
+size. Many terminals do not report pixel dimensions (the values are 0), so
+callers must handle `nil`.
+
+#### Examples
+
+```lisp
+;; Size of one character cell in pixels
+(define px (tty:pixel-size))
+(when px
+  (let ((size (tty:size)))
+    (list (floor (/ (car px) (cdr size)))     ; cell width
+          (floor (/ (cdr px) (car size))))))  ; cell height
+```
+
+### `tty:tty?`
+
+Return `#t` if both standard input and standard output are terminals.
+
+On Windows the console is reached through the process console, not only the
+std handles: a ConPTY host (VS Code and other embedders) hands the child
+pipes that never carry terminal bytes, while a genuine console exists behind
+`CONIN$`/`CONOUT$`. When a std handle is a pipe and the process has a
+console, that console counts, so those sessions report `#t`. A deliberate
+redirect (a file, `NUL`, a closed handle) does not, so redirected runs keep
+reporting `nil` however they are launched.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+`#t` when stdin and stdout are both terminals, `nil` otherwise (for example
+when either stream is redirected to a file or a pipe). Use this to decide
+whether terminal queries make sense: writing an escape sequence when stdout is
+a file would corrupt it.
+
+#### Examples
+
+```lisp
+(when (tty:tty?)
+  (princ "\033[?u"))          ; only ask a real terminal
+```
+
+### `tty:wait`
+
+Block until input arrives, the terminal is resized, a waitable handle becomes
+ready, or a timeout expires.
+
+This is the single blocking point of an event loop: it never polls and never
+sleeps, so the process uses no CPU while idle and reacts to input immediately.
+It does not read any byte itself; after it returns `input`, call `tty:read-byte`.
+It also accepts net connections and HTTP streams (any waitable handle), so a
+terminal event loop can wait on the network and the keyboard together.
+
+#### Parameters
+
+- `timeout-ms` - Optional non-negative integer maximum wait in milliseconds.
+  Omitted or `nil` waits forever.
+- `handles` - Optional list of waitable handles (net connections, HTTP
+  streams). An empty or `nil` list behaves as if no handles were given.
+
+#### Returns
+
+Without handles, one of the symbols:
+
+- `resize` - the terminal was resized (pending resize flag cleared)
+- `input` - stdin is readable; this includes end-of-file, which the following
+  `tty:read-byte` reports as `nil`
+- `timeout` - the timeout expired with nothing to report
+
+With a non-empty handle list, a resize or stdin input still returns `resize`
+or `input` as without handles, an expired timeout with nothing ready returns
+`timeout`, and otherwise the result is a non-empty list of the ready handles
+in input order. Readiness includes buffered connection data, decrypted TLS
+plaintext, end of file, readable sockets, and HTTP streams that have a chunk,
+finished, or need their next step.
+
+On Windows the wait sleeps in bounded slices even without a timeout,
+re-checking the console size in between: hosts that do not deliver a resize
+event still produce a `resize` wake-up within a slice.
+
+#### Examples
+
+```lisp
+;; Event loop skeleton: no sleeping, no polling.
+(tty:raw)
+(let loop ()
+  (let ((why (tty:wait)))
+    (cond ((eq? why 'resize) (redraw))
+          ((eq? why 'input)
+           (let ((b (tty:read-byte)))
+             (when b (handle-byte b))))
+          (#t nil))
+    (loop)))
+
+;; Wait for stdin, resize, and a connection together.
+(define ready (tty:wait 1000 (list conn)))
+```
+
+#### Errors
+
+Returns an error if the timeout is neither a non-negative integer nor `nil`,
+or if `handles` is not a list of waitable handles (a closed handle signals
+`network-error` `:closed`). An interpreter interrupt raises an error and
+clears the interrupt flag.
+
+### `tty:input-available?`
+
+Return `#t` if stdin has input ready to read without blocking.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+`#t` if input is available, `nil` otherwise. Prefer `tty:wait` in an
+event loop: this function is a zero-timeout poll. On Windows, only keys that
+can produce input count.
+
+#### Examples
+
+```lisp
+;; Non-blocking event loop
+(let loop ()
+  (when (tty:input-available?)
+    (handle-key (read-char)))
+  (os:sleep 10)
+  (loop))
+```
+
+### `tty:resized?`
+
+Return `#t` once after each terminal resize. The flag is cleared by calling
+this function, so a second call returns `nil` unless another resize occurred.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+`#t` if the terminal was resized since the last call, `nil` otherwise. On
+Windows, only real input and resize records count.
+
+#### Examples
+
+```lisp
+(when (tty:resized?)
+  (redraw-screen))
+```
+
+### `tty:read-byte`
+
+Read a single byte from standard input.
+
+The byte is the UTF-8 encoding of typed input, not a character: a non-ASCII
+key arrives as several bytes. The `terminal` library's decoder reassembles
+them (see "Text input and UTF-8"); use `tty:read-byte` directly only when raw
+bytes are what you want. On Windows the read is byte-exact for any typed
+character (UTF-8 is built from the console's UTF-16 key records) and honours
+redirected stdin.
+
+#### Parameters
+
+None.
+
+#### Returns
+
+An integer in the range 0-255, or `nil` on end-of-file.
+
+#### Examples
+
+```lisp
+(tty:raw)
+(define b (tty:read-byte))     ; wait for a keypress
+(tty:restore)
+```
+
+### `tty:read-byte-timeout`
+
+Read a single byte from standard input, waiting at most the given number of
+milliseconds.
+
+#### Parameters
+
+- `milliseconds` - Maximum time to wait for input
+
+#### Returns
+
+An integer in the range 0-255, or `nil` if the timeout expires or EOF is
+reached.
+
+On Windows a redirected stdin still honours the timeout: a pipe is polled
+(`PeekNamedPipe`) until a byte, the timeout, or a broken pipe; a file or
+character device reads directly, and those handles never stall.
+
+#### Examples
+
+```lisp
+;; Non-blocking event loop
+(let loop ()
+  (define b (tty:read-byte-timeout 50))
+  (when b (handle-input b))
+  (loop))
+```
+
+#### Errors
+
+Returns an error if the timeout is not a non-negative integer.
+
+### `tty:write`
+
+Write a string to standard output with as few `write(2)` calls as possible.
+
+`princ` goes through stdio, which is line-buffered on a terminal with a small
+buffer (1024 bytes on Linux): a long string is cut into several writes, and a
+string holding a newline is cut at the newline. A screen frame written that way
+reaches the terminal in pieces, which can show as flicker.
+`tty:write` flushes anything stdio still holds, then writes the whole
+string straight to the file descriptor, retrying on short writes and
+interruption, so the terminal sees the frame as one contiguous byte run.
+
+One `write(2)` is still not an atomic screen update: the kernel and the
+terminal may split a large write. Wrap a frame in the synchronized-output mode
+(`ESC[?2026h` ... `ESC[?2026l`) to make the terminal present it all at once.
+
+#### Parameters
+
+- `string` - The text to write, escape sequences included
+
+#### Returns
+
+`string`, like `princ`.
+
+#### Examples
+
+```lisp
+(tty:write (concat "\033[?2026h" frame "\033[?2026l"))
+```
+
+#### Errors
+
+Returns an error if the argument is not a string, or if the write fails (for
+example when the terminal has gone away).
 
 ---
 

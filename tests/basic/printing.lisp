@@ -2,7 +2,7 @@
 ;; Tests for princ, prin1, and print functions
 ;; Note: These functions print to stdout and return the object being printed
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; princ - prints without quotes (human-readable), returns the object
 (assert-equal "Hello, World!" (princ "Hello, World!") "princ returns string")

@@ -1,4 +1,4 @@
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 (require 'terminal)
 
@@ -8,54 +8,54 @@
 ;; argument), so the exact escape sequences can be checked without capturing
 ;; output.  Each helper is immediately undone by its counterpart so that a
 ;; manual run in a terminal ends in the state it started in.
-(assert-equal "\033[?1049h" (terminal-enter-alt-screen)
+(assert-equal "\033[?1049h" (enter-alt-screen)
  "enter alt screen writes ESC[?1049h")
-(assert-equal "\033[?1049l" (terminal-exit-alt-screen)
+(assert-equal "\033[?1049l" (exit-alt-screen)
  "exit alt screen writes ESC[?1049l")
-(assert-equal "\033[?25l" (terminal-hide-cursor)
+(assert-equal "\033[?25l" (hide-cursor)
  "hide cursor writes ESC[?25l")
-(assert-equal "\033[?25h" (terminal-show-cursor)
+(assert-equal "\033[?25h" (show-cursor)
  "show cursor writes ESC[?25h")
-(assert-equal "\033[?1003h\033[?1006h" (terminal-enable-mouse)
+(assert-equal "\033[?1003h\033[?1006h" (enable-mouse)
  "enable mouse writes button + SGR tracking")
-(assert-equal "\033[?1003l\033[?1006l" (terminal-disable-mouse)
+(assert-equal "\033[?1003l\033[?1006l" (disable-mouse)
  "disable mouse writes button + SGR tracking off")
-(assert-equal "\033[?1004h" (terminal-enable-focus-events)
+(assert-equal "\033[?1004h" (enable-focus-events)
  "enable focus events writes ESC[?1004h")
-(assert-equal "\033[?1004l" (terminal-disable-focus-events)
+(assert-equal "\033[?1004l" (disable-focus-events)
  "disable focus events writes ESC[?1004l")
-(assert-equal "\033[?2004h" (terminal-enable-bracketed-paste)
+(assert-equal "\033[?2004h" (enable-bracketed-paste)
  "enable bracketed paste writes ESC[?2004h")
-(assert-equal "\033[?2004l" (terminal-disable-bracketed-paste)
+(assert-equal "\033[?2004l" (disable-bracketed-paste)
  "disable bracketed paste writes ESC[?2004l")
-(assert-equal "\033[?7l" (terminal-disable-autowrap)
+(assert-equal "\033[?7l" (disable-autowrap)
  "disable autowrap writes ESC[?7l")
-(assert-equal "\033[?7h" (terminal-enable-autowrap)
+(assert-equal "\033[?7h" (enable-autowrap)
  "enable autowrap writes ESC[?7h")
-(assert-equal "\033[>1u" (terminal-push-keyboard-flags 1)
+(assert-equal "\033[>1u" (push-keyboard-flags 1)
  "push keyboard flags writes ESC[>1u")
-(assert-equal "\033[<u" (terminal-pop-keyboard-flags)
+(assert-equal "\033[<u" (pop-keyboard-flags)
  "pop keyboard flags writes ESC[<u")
-(assert-equal "\033[?u" (terminal-query-keyboard-flags)
+(assert-equal "\033[?u" (query-keyboard-flags)
  "query keyboard flags writes ESC[?u")
 
 ;; Clipboard helpers write several pieces; only their callability is checked.
-(assert-true (callable? terminal-set-clipboard)
- "terminal-set-clipboard is callable")
-(assert-true (callable? terminal-request-clipboard)
- "terminal-request-clipboard is callable")
+(assert-true (callable? set-clipboard)
+ "set-clipboard is callable")
+(assert-true (callable? request-clipboard)
+ "request-clipboard is callable")
 
 ;; A session returns the thunk's value.
-(assert-equal 42 (terminal-call-with-raw (lambda () 42))
- "terminal-call-with-raw returns the thunk value")
+(assert-equal 42 (call-with-raw (lambda () 42))
+ "call-with-raw returns the thunk value")
 (assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero before any nested session")
 
 ;; A session is re-entrant: the inner call must not end the outer one.
 (define nested
-  (terminal-call-with-raw
+  (call-with-raw
    (lambda ()
-     (let ((inner (terminal-call-with-raw (lambda () 7))))
+     (let ((inner (call-with-raw (lambda () 7))))
        (list inner terminal::*terminal-raw-depth*)))))
 
 (assert-equal '(7 1) nested
@@ -66,7 +66,7 @@
 ;; An error inside the thunk propagates, but cleanup still runs.
 (define failure
   (condition-case err
-    (terminal-call-with-raw
+    (call-with-raw
      (lambda () (error "boom"))
      '((:mouse . #t)))
     (error err)))
@@ -77,14 +77,13 @@
  "depth is restored after an error")
 
 ;; ... and a following session still works.
-(assert-equal 'ok (terminal-call-with-raw (lambda () 'ok))
+(assert-equal 'ok (call-with-raw (lambda () 'ok))
  "a session after an error still runs")
 
 ;; Session modes are requested from the opts alist and do not leak.
 (assert-equal 5
- (terminal-call-with-raw
-  (lambda ()
-    (terminal-call-with-raw (lambda () 5) '((:paste . #t) (:focus . #t))))
+ (call-with-raw
+  (lambda () (call-with-raw (lambda () 5) '((:paste . #t) (:focus . #t))))
   '((:hide-cursor . #t)))
  "sessions with mode options return the thunk value")
 (assert-equal 0 terminal::*terminal-raw-depth*
@@ -94,14 +93,14 @@
 ;; the depth is restored, and an error inside still unwinds. The order of the
 ;; escape sequences is checked byte for byte by
 ;; regression/terminal_output_pipe.sh.
-(assert-equal 9 (terminal-call-with-raw (lambda () 9) '((:no-wrap . #t)))
+(assert-equal 9 (call-with-raw (lambda () 9) '((:no-wrap . #t)))
  "a :no-wrap session returns the thunk value")
 (assert-equal 0 terminal::*terminal-raw-depth*
  "depth is zero after a :no-wrap session")
 
 (define no-wrap-failure
   (condition-case err
-    (terminal-call-with-raw (lambda () (error "boom")) '((:no-wrap . #t)))
+    (call-with-raw (lambda () (error "boom")) '((:no-wrap . #t)))
     (error err)))
 
 (assert-true (error? no-wrap-failure)

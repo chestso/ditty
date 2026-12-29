@@ -1,6 +1,6 @@
 ;; Package namespaces: isolation, private/exported access, use-package,
 ;; sealed core/modules, per-binding docs, and package-aware macro hygiene.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; ===========================================
 ;; Two packages may define the same name

@@ -2,7 +2,7 @@
 ;; Regression tests for error-as-value propagation: a signal must transfer
 ;; control to the innermost matching handler, and nothing between the signal
 ;; and the handler may run.
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 (define (boom) (error "boom"))
 

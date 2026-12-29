@@ -1,6 +1,6 @@
 ;;; Test symbol operations
 ;; Load test helper macros
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
 
 ;; Test symbol? predicate
 (assert-true (symbol? 'foo) "symbol? recognizes 'foo")

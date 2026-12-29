@@ -1,5 +1,9 @@
 ;; Test for require/provide library system
-(load "tests/test-helpers.lisp")
+(fs:load "tests/test-helpers.lisp")
+
+;; require searches only the host-owned load path. These tests write
+;; libraries into the working directory, so put it on the path explicitly.
+(fs:add-load-path ".")
 
 ;; ===========================================
 ;; *features* starts as nil (or empty list)
@@ -49,7 +53,7 @@
 (unwind-protect
   (progn
     ;; Create a simple library file (filename must match feature name)
-    (define lib-file (open "test-req-lib.lisp" "w"))
+    (define lib-file (fs:open "test-req-lib.lisp" "w"))
     (write-line lib-file "(in-package 'test-req-lib)")
     (write-line lib-file "(define req-lib-val 42)")
     (write-line lib-file "(provide 'test-req-lib)")
@@ -63,7 +67,7 @@
     ;; provided? should now return true
     (assert-true (provided? 'test-req-lib)
      "provided? returns #t after require loads library"))
-  (progn (delete-file "test-req-lib.lisp")))
+  (when (fs:exists? "test-req-lib.lisp") (fs:delete "test-req-lib.lisp")))
 
 ;; ===========================================
 ;; require does not reload if already provided
@@ -71,7 +75,7 @@
 (unwind-protect
   (progn
     ;; Create a library
-    (define lib-file2 (open "test-req-lib2.lisp" "w"))
+    (define lib-file2 (fs:open "test-req-lib2.lisp" "w"))
     (write-line lib-file2 "(define req-lib2-counter 0)")
     (write-line lib-file2 "(set! req-lib2-counter (+ req-lib2-counter 1))")
     (write-line lib-file2 "(provide 'test-req-lib2)")
@@ -82,7 +86,7 @@
     ;; Second require should NOT reload
     (require 'test-req-lib2)
     (assert-equal 1 req-lib2-counter "second require does not reload"))
-  (progn (delete-file "test-req-lib2.lisp")))
+  (when (fs:exists? "test-req-lib2.lisp") (fs:delete "test-req-lib2.lisp")))
 
 ;; ===========================================
 ;; require handles transitive dependencies
@@ -90,13 +94,13 @@
 (unwind-protect
   (progn
     ;; Create a dependency library
-    (define dep-file (open "test-dep.lisp" "w"))
+    (define dep-file (fs:open "test-dep.lisp" "w"))
     (write-line dep-file "(in-package 'test-dep)")
     (write-line dep-file "(define dep-val 99)")
     (write-line dep-file "(provide 'test-dep)")
     (close dep-file)
     ;; Create a main library that requires the dep
-    (define main-file (open "test-main-lib.lisp" "w"))
+    (define main-file (fs:open "test-main-lib.lisp" "w"))
     (write-line main-file "(require 'test-dep)")
     (write-line main-file "(in-package 'test-main-lib)")
     (write-line main-file "(define main-val (+ test-dep::dep-val 1))")
@@ -108,7 +112,8 @@
     (assert-true (provided? 'test-main-lib) "main library loaded")
     (assert-equal 100 test-main-lib::main-val
      "transitive dependency values accessible"))
-  (progn (delete-file "test-dep.lisp") (delete-file "test-main-lib.lisp")))
+  (progn (when (fs:exists? "test-dep.lisp") (fs:delete "test-dep.lisp"))
+    (when (fs:exists? "test-main-lib.lisp") (fs:delete "test-main-lib.lisp"))))
 
 ;; ===========================================
 ;; require errors if library file not found
@@ -120,18 +125,18 @@
 ;; require errors if file loads but doesn't provide the feature
 ;; ===========================================
 (unwind-protect
-  (progn (define no-provide-file (open "no-provide-test.lisp" "w"))
+  (progn (define no-provide-file (fs:open "no-provide-test.lisp" "w"))
     (write-line no-provide-file "(define some-var 123)")
     (close no-provide-file)
     (assert-error (require 'no-provide-test)
      "require errors when file doesn't provide expected feature"))
-  (progn (delete-file "no-provide-test.lisp")))
+  (when (fs:exists? "no-provide-test.lisp") (fs:delete "no-provide-test.lisp")))
 
 ;; ===========================================
 ;; require saves/restores *package*
 ;; ===========================================
 (unwind-protect
-  (progn (define pkg-file (open "pkg-test-feature.lisp" "w"))
+  (progn (define pkg-file (fs:open "pkg-test-feature.lisp" "w"))
     (write-line pkg-file "(in-package 'pkg-test-ns)")
     (write-line pkg-file "(define pkg-test-var 77)")
     (write-line pkg-file "(provide 'pkg-test-feature)")
@@ -143,43 +148,40 @@
     ;; *package* should be restored to user
     (assert-equal 'user (current-package)
      "require restores *package* after loading"))
-  (progn (delete-file "pkg-test-feature.lisp")))
+  (when (fs:exists? "pkg-test-feature.lisp")
+    (fs:delete "pkg-test-feature.lisp")))
 
 ;; ===========================================
 ;; require refuses library names with path separators or ".."
 ;; ===========================================
 (unwind-protect
-  (progn
-    (mkdir "req-escape-dir")
+  (progn (fs:mkdir "req-escape-dir")
     ;; A file one level above the search directory. If require accepted
     ;; "../req-escape-secret" it would load this file.
-    (define secret-file (open "req-escape-secret.lisp" "w"))
+    (define secret-file (fs:open "req-escape-secret.lisp" "w"))
     (write-line secret-file "(define req-escape-ran #t)")
     (write-line secret-file "(provide 'req-escape-secret)")
     (close secret-file)
-    (define saved-load-path *load-path*)
-    (set! *load-path* (list "req-escape-dir"))
+    (fs:add-load-path "req-escape-dir")
     (assert-error (require "../req-escape-secret")
      "require refuses ../ in a library name")
     (assert-false (bound? 'req-escape-ran)
-     "file outside the load path must not run")
-    (set! *load-path* saved-load-path))
-  (progn
-    (delete-file "req-escape-secret.lisp")
-    (delete-directory "req-escape-dir")))
+     "a traversing library name must not run the file"))
+  (progn (fs:delete "req-escape-secret.lisp")
+    (fs:delete-directory "req-escape-dir")))
 
 ;; ===========================================
 ;; require accepts string argument (converted to symbol)
 ;; ===========================================
 (unwind-protect
-  (progn (define str-lib-file (open "str-test-lib.lisp" "w"))
+  (progn (define str-lib-file (fs:open "str-test-lib.lisp" "w"))
     (write-line str-lib-file "(define str-test-val 55)")
     (write-line str-lib-file "(provide 'str-test-lib)")
     (close str-lib-file)
     ;; require with string should work
     (assert-equal 'str-test-lib (require "str-test-lib")
      "require accepts string argument"))
-  (progn (delete-file "str-test-lib.lisp")))
+  (when (fs:exists? "str-test-lib.lisp") (fs:delete "str-test-lib.lisp")))
 
 ;; ===========================================
 ;; Directory-based library resolution: name/name.lisp
@@ -187,8 +189,8 @@
 (unwind-protect
   (progn
     ;; Create a directory with a library entry point
-    (mkdir "dir-test-lib")
-    (define dir-lib-file (open "dir-test-lib/dir-test-lib.lisp" "w"))
+    (fs:mkdir "dir-test-lib")
+    (define dir-lib-file (fs:open "dir-test-lib/dir-test-lib.lisp" "w"))
     (write-line dir-lib-file "(define dir-lib-val 33)")
     (write-line dir-lib-file "(provide 'dir-test-lib)")
     (close dir-lib-file)
@@ -198,8 +200,8 @@
      "require resolves directory-based library")
     (assert-equal 33 dir-lib-val
      "directory-based library bindings accessible"))
-  (progn (delete-file "dir-test-lib/dir-test-lib.lisp")
-    (delete-directory "dir-test-lib")))
+  (progn (fs:delete "dir-test-lib/dir-test-lib.lisp")
+    (fs:delete-directory "dir-test-lib")))
 
 ;; ===========================================
 ;; export marks symbols as exported in a package
@@ -239,8 +241,10 @@
  "use-package brings exported function into current scope")
 (assert-equal "Goodbye, World" (farewell "World")
  "use-package brings all exported functions")
+
 (assert-error (eval 'export-test:internal-helper)
  "pkg:name refuses a private function")
+
 (assert-equal "secret" (export-test::internal-helper)
  "pkg::name reaches a private function")
 
@@ -261,8 +265,10 @@
 
 (assert-nil (bound? 'no-export-val)
  "use-package does not import unexported bindings")
+
 (assert-error (eval 'no-export-pkg:no-export-val)
  "pkg:name refuses an unexported binding")
+
 (assert-equal 123 no-export-pkg::no-export-val
  "pkg::name reaches an unexported binding")
 (assert-equal 10 (no-export-pkg::no-export-fn 5)

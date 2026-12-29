@@ -226,7 +226,11 @@ Useful for evaluating quoted expressions and symbols to get their bound values.
 
 `(exit)` or `(exit code)`
 
-Terminates the process with the given exit code (default 0). `quit` is an alias.
+Unwinds evaluation to the host with the given exit code (default 0).
+`unwind-protect` cleanups run on the way out; `condition-case` cannot catch
+an exit. At the C API boundary, `lisp_try_*` returns `LISP_EXIT` with the
+code as an integer in `*out`; the `ditty` CLI leaves with that code after
+the interpreter's cleanups. `quit` is an alias.
 
 ## `quit`
 
