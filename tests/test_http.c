@@ -460,12 +460,15 @@ static void server_stop(Server s)
 
 #if defined(DITTY_TLS_MBEDTLS)
 #include <errno.h>
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
+#endif
+#include <psa/crypto.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
-#include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
 
 typedef struct TlsServer
@@ -498,20 +501,26 @@ static TlsServer tls_server_start(const ServerReply *rep, const char *cert,
         mbedtls_ssl_config conf;
         mbedtls_x509_crt srvcert;
         mbedtls_pk_context pkey;
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
         mbedtls_entropy_context entropy;
         mbedtls_ctr_drbg_context drbg;
+#endif
         mbedtls_ssl_init(&ssl);
         mbedtls_ssl_config_init(&conf);
         mbedtls_x509_crt_init(&srvcert);
         mbedtls_pk_init(&pkey);
+        int ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
         mbedtls_entropy_init(&entropy);
         mbedtls_ctr_drbg_init(&drbg);
-        int ret = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
+        if (ret == 0)
+            ret = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
                                         (const unsigned char *)"http-test", 9);
+#endif
         if (ret == 0)
             ret = mbedtls_x509_crt_parse_file(&srvcert, cert);
         if (ret == 0) {
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000 && MBEDTLS_VERSION_NUMBER < 0x04000000
             ret = mbedtls_pk_parse_keyfile(&pkey, key, NULL,
                                            mbedtls_ctr_drbg_random, &drbg);
 #else
@@ -523,7 +532,9 @@ static TlsServer tls_server_start(const ServerReply *rep, const char *cert,
                 &conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
                 MBEDTLS_SSL_PRESET_DEFAULT);
         if (ret == 0) {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
             mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+#endif
             ret = mbedtls_ssl_conf_own_cert(&conf, &srvcert, &pkey);
         }
         if (ret == 0)
@@ -572,8 +583,10 @@ static TlsServer tls_server_start(const ServerReply *rep, const char *cert,
         mbedtls_ssl_config_free(&conf);
         mbedtls_x509_crt_free(&srvcert);
         mbedtls_pk_free(&pkey);
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
         mbedtls_ctr_drbg_free(&drbg);
         mbedtls_entropy_free(&entropy);
+#endif
         close(cfd);
         tls_child_exit(lfd, ok ? 0 : 1);
     }

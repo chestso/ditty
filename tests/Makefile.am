@@ -77,6 +77,29 @@ test_http_LDADD = \
     $(PCRE2_LIBS) \
     $(TLS_LIBS)
 
+# HTTP stack: ported unit tests and the defect regressions.
+HTTP_UNIT_TESTS = test_http_url test_http_idna test_http_addr_policy
+check_PROGRAMS += $(HTTP_UNIT_TESTS) test_http_regress
+
+test_http_url_SOURCES = test_http_url.c
+test_http_url_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_url_LDADD = $(test_http_LDADD)
+
+test_http_idna_SOURCES = test_http_idna.c
+test_http_idna_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_idna_LDADD = $(test_http_LDADD)
+
+test_http_addr_policy_SOURCES = test_http_addr_policy.c
+test_http_addr_policy_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_addr_policy_LDADD = $(test_http_LDADD)
+
+test_http_regress_SOURCES = test_http_regress.c
+test_http_regress_CPPFLAGS = $(test_http_CPPFLAGS)
+test_http_regress_LDADD = $(test_http_LDADD)
+
+$(test_http_url_OBJECTS) $(test_http_idna_OBJECTS) \
+$(test_http_addr_policy_OBJECTS) $(test_http_regress_OBJECTS): $(top_builddir)/src/ditty_version.h
+
 # Flare unit tests
 AM_FLARE_CPPFLAGS = \
     -I$(top_srcdir)/include \
@@ -288,6 +311,7 @@ TESTS = \
     test_file_utils \
     test_utf16 \
     test_http \
+    $(HTTP_UNIT_TESTS) \
     $(FLARE_TESTS) \
     $(NACRE_TESTS)
 if HOST_WINDOWS
@@ -316,6 +340,10 @@ EXTRA_DIST = \
     test_file_utils.c \
     test_utf16.c \
     test_http.c \
+    test_http_url.c \
+    test_http_idna.c \
+    test_http_addr_policy.c \
+    test_http_regress.c \
     test_repl_app.c \
     flare_testkit.h \
     test-helpers.lisp \
