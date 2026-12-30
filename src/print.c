@@ -560,6 +560,24 @@ void lisp_output_write(Lisp *L, const char *text)
     fflush(stdout);
 }
 
+void lisp_set_output_flush(Lisp *L, LispFlushFn fn, void *data)
+{
+    if (!L)
+        return;
+    L->flush_fn = fn;
+    L->flush_data = data;
+}
+
+void lisp_flush_output(Lisp *L)
+{
+    if (L && L->flush_fn) {
+        L->flush_fn(L->flush_data);
+        return;
+    }
+    if (!L || !L->output_fn)
+        fflush(stdout);
+}
+
 /* Stdout conveniences for C hosts. The Lisp printing builtins go through
  * lisp_output_write() so the host can redirect them. */
 void lisp_princ(LispObject *obj)

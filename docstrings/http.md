@@ -126,17 +126,22 @@ options or an immediate connection setup failure.
 
 ## `http:response`
 
-Block until the response status and headers are available.
+Wait for the response status and headers to become available.
 
 ### Parameters
 
 - `stream` - Http stream handle from `http:open`.
+- `:timeout` (optional) - Budget in milliseconds for this call. Omitted
+  waits until the head arrives (the request's own `:timeout` still applies).
+  `0` advances the request once and returns immediately; a positive value
+  waits at most that long.
 
 ### Returns
 
 An association list with `status`, `headers` (lowercased names, in wire
-order) and `url` (the final URL after redirects). It can be called again
-later.
+order) and `url` (the final URL after redirects), or the symbol `timeout`
+when `:timeout` expired before the head arrived. The stream stays usable
+after a timeout and can be retried; it can be called again later.
 
 ### Errors
 
@@ -146,6 +151,12 @@ Signals `network-error` (with kind `:closed` for a closed handle).
 
 ```lisp
 (alist-get 'status (http:response s))
+
+;; Non-blocking step inside a cooperative net:wait loop
+(let ((r (http:response s :timeout 0)))
+  (if (eq? r 'timeout)
+      'not-ready
+      (alist-get 'status r)))
 ```
 
 ## `http:read`
@@ -155,17 +166,25 @@ Return the next chunk of the response body from a stream.
 ### Parameters
 
 - `stream` - Http stream handle from `http:open`.
+- `:timeout` (optional) - Budget in milliseconds for this call. Omitted
+  waits until a chunk is available or the body ends. `0` advances the
+  request once and returns immediately; a positive value waits at most that
+  long.
 
 ### Returns
 
 A string (or a bytevector when opened with `:binary #t`) for the next body
-chunk, or `nil` at the end of the body. Text chunks never split a UTF-8
+chunk, `nil` at the end of the body, or the symbol `timeout` when `:timeout`
+expired before a chunk arrived. `timeout` is not end-of-stream: call again
+after `net:wait` reports the stream ready. Text chunks never split a UTF-8
 character: an incomplete trailing sequence is held until the next chunk or
 the end of the stream (where it decodes as U+FFFD). Invalid bytes and NUL
 decode lossily to U+FFFD.
 
-The request is only advanced while `http:read` (or `http:response`) waits, so
-an idle reader applies TCP backpressure to the sender.
+The request is advanced only by calls to `http:read` and `http:response`.
+With `:timeout 0` a stalled peer never holds the cooperative loop: the call
+returns `timeout` and the stream can be parked in `net:wait` again. An idle
+reader applies TCP backpressure to the sender.
 
 ### Errors
 
@@ -178,6 +197,11 @@ a terminal error are returned first; the next `http:read` signals the error.
 (do ((chunk (http:read s) (http:read s)))
     ((null? chunk))
   (write-string out chunk))
+
+;; Non-blocking poll
+(if (eq? (http:read s :timeout 0) 'timeout)
+    (net:wait (list s) 1000)
+    nil)
 ```
 
 ## `http:close`

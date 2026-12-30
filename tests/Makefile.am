@@ -337,6 +337,7 @@ TESTS = \
     basic/packages.lisp \
     basic/vectors.lisp \
     basic/utf8_display_width.lisp \
+    basic/stdlib.lisp \
     basic/terminal_sleep.lisp \
     basic/terminal_primitives.lisp \
     basic/terminal_read_byte.lisp \
@@ -479,6 +480,7 @@ EXTRA_DIST = \
     basic/packages.lisp \
     basic/vectors.lisp \
     basic/utf8_display_width.lisp \
+    basic/stdlib.lisp \
     basic/terminal_sleep.lisp \
     basic/terminal_primitives.lisp \
     basic/terminal_read_byte.lisp \

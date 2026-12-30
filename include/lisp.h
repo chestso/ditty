@@ -106,6 +106,8 @@ typedef LispObject *(*BuiltinFunc)(Lisp *L, LispObject *args, Environment *env);
 
 /* Host output sink for the printing builtins (see lisp_set_output). */
 typedef void (*LispOutputFn)(void *data, const char *text);
+/* Optional flush callback for the output sink (see lisp_set_output_flush). */
+typedef void (*LispFlushFn)(void *data);
 
 /* Host module export table (NULL-terminated). A module is a sealed package
  * named `module`; each export is a binding there with its own docstring. */
@@ -374,6 +376,8 @@ struct Lisp
     struct HandleNode *open_handles; /* Open generic handles (weak registry) */
     LispOutputFn output_fn;          /* Printing sink; NULL = stdout */
     void *output_data;
+    LispFlushFn flush_fn; /* Optional sink flush; NULL = stdout */
+    void *flush_data;
     int exit_pending; /* lisp_exit in flight: unwinding to the try boundary */
     int exit_code;
     unsigned net_policy;                 /* host connect-policy floor (LISP_NET_* bits) */
@@ -415,11 +419,16 @@ int lisp_interrupt_pending(Lisp *L);
 void lisp_check_interrupt(Lisp *L);
 
 /* Host-owned output sink for the printing builtins (princ, prin1, print,
- * format #t, terpri). The default writes to stdout. Pass NULL to restore the
- * default. The callback is plain C: it must not call Lisp. */
+ * format #t, terpri, flush-output). The default writes to stdout. Pass NULL
+ * to restore the default. The callback is plain C: it must not call Lisp. */
 void lisp_set_output(Lisp *L, LispOutputFn fn, void *data);
+/* Optional flush callback for flush-output (FN receives DATA); NULL clears
+ * it. Without one, flush-output flushes stdout when no sink is installed. */
+void lisp_set_output_flush(Lisp *L, LispFlushFn fn, void *data);
 /* Write TEXT through L's output sink (default stdout). */
 void lisp_output_write(Lisp *L, const char *text);
+/* Flush L's output sink (host flush callback, else stdout). */
+void lisp_flush_output(Lisp *L);
 
 /* Host-owned library load path: the directories `require` searches, in
  * order. Replaces the whole path and mirrors it into *load-path*, which

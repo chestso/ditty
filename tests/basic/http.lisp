@@ -54,6 +54,20 @@
    (network-error (error-data e)))
  "loopback refused under :public-only")
 
+;; :timeout validation on the streaming calls.
+(define v (http:open "http://127.0.0.1:1/"))
+(assert-error (http:response v :timeout "x")
+ ":timeout must be an integer on http:response")
+(assert-error (http:response v :timeout -1)
+ "negative :timeout rejected on http:response")
+(assert-error (http:response v :bogus 1)
+ "unknown keyword rejected on http:response")
+(assert-error (http:read v :timeout)
+ "missing :timeout value rejected on http:read")
+(assert-error (http:read v :bogus 1)
+ "unknown keyword rejected on http:read")
+(http:close v)
+
 ;; A closed stream stays closed; close is idempotent.
 (define s (http:open "http://127.0.0.1:1/"))
 

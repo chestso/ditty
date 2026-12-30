@@ -14,6 +14,11 @@
 (when size (assert-true (> (car size) 0) "terminal rows should be positive")
   (assert-true (> (cdr size) 0) "terminal columns should be positive"))
 
+;; The export docstring must match the returned (rows . cols) layout.
+(assert-true
+ (string-contains? (documentation 'tty:size) "(rows . cols)")
+ "tty:size docstring documents (rows . cols)")
+
 ;; Pixel size is optional: many terminals report 0, which gives nil.
 (define pixels (tty:pixel-size))
 

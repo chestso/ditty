@@ -1,8 +1,9 @@
 # Printing
 
 Output goes to stdout by default; an embedding host can redirect it with
-`lisp_set_output(L, fn, data)`. The sink applies to `princ`, `prin1`,
-`print`, `format` with a `#t` destination, and `terpri`.
+`lisp_set_output(L, fn, data)` and pair it with a flush callback via
+`lisp_set_output_flush(L, fn, data)`. The sink applies to `princ`, `prin1`,
+`print`, `format` with a `#t` destination, `terpri`, and `flush-output`.
 
 Output functions (Common Lisp style).
 
@@ -146,10 +147,22 @@ Formatted string if `destination` is `nil`, otherwise `nil`.
 
 ### Format Directives
 
-- `~A` or `~a` - Aesthetic (princ-style, no quotes)
-- `~S` or `~s` - S-expression (prin1-style, with quotes)
-- `~%` - Newline
-- `~~` - Literal tilde (~)
+A directive is `~`, an optional field width, an optional `,PRECISION` (for
+`~F`), and a directive letter. The letter is case-insensitive; widths pad on
+the left with spaces.
+
+| Directive    | Meaning                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `~A` or `~a` | Aesthetic (princ-style, no quotes on strings)                                                                 |
+| `~S` or `~s` | S-expression (prin1-style, with quotes)                                                                       |
+| `~D` or `~d` | Decimal integer. Signals `type-error` for a non-integer.                                                      |
+| `~X` or `~x` | Uppercase hexadecimal integer; negative values keep a leading `-`. Signals `type-error` for a non-integer.    |
+| `~F` or `~f` | Real number. Plain `~F` prints like `~A`; `~W,DF` prints fixed-point with `D` digits after the decimal point. |
+| `~%`         | Newline                                                                                                       |
+| `~~`         | Literal tilde (~)                                                                                             |
+
+Directives consume arguments in order; argument reordering (such as `~n$`) is
+not supported. Unknown directives are copied literally.
 
 ### Examples
 
@@ -158,6 +171,12 @@ Formatted string if `destination` is `nil`, otherwise `nil`.
 (format nil "~A + ~A = ~A" 2 3 5)      ; => "2 + 3 = 5"
 (format nil "String: ~S" "test")       ; => "String: \"test\""
 (format nil "Line 1~%Line 2")          ; => "Line 1\nLine 2"
+(format nil "~D" 42)                   ; => "42"
+(format nil "~6D" 42)                  ; => "    42"
+(format nil "~X" 255)                  ; => "FF"
+(format nil "~6,2F" 1.5)               ; => "  1.50"
+(format nil "~,2F" 1.5)                ; => "1.50"
+(format nil "~6A" "hi")                ; => "    hi"
 (format #t "Hello!~%")                 ; Prints: Hello! then newline
                                        ; => nil
 ```
@@ -181,3 +200,35 @@ Print newline (terminate print).
 ### Notes
 
 Useful for adding newlines between output.
+
+## `flush-output`
+
+Flush buffered output.
+
+### Parameters
+
+- `port` (optional) - A file stream or string port to flush. When omitted or
+  `nil`, flush the interpreter's output sink (stdout unless redirected by the
+  host). String ports are memory-backed, so flushing one is a no-op.
+
+### Returns
+
+`nil`.
+
+### Errors
+
+Signals `stream-error` for a closed or unwritable file stream, and
+`type-error` for anything other than a file stream, string port, or `nil`.
+
+### Examples
+
+```lisp
+(princ "working...")
+(flush-output)                 ; push it out without a newline
+(flush-output out-file)        ; flush one file stream
+```
+
+### See Also
+
+- `princ` - Write an object through the output sink
+- `write-string` - Write to a file stream

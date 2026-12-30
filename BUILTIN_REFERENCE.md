@@ -189,6 +189,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `memq`
   - `map`
   - `mapcar`
+  - `for-each`
   - `filter`
   - `apply`
 - [Net](#net)
@@ -224,6 +225,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `print`
   - `format`
   - `terpri`
+  - `flush-output`
 - [Regular Expressions](#regular-expressions)
   - `regex-compile`
   - `regex?`
@@ -3440,7 +3442,11 @@ Open a file for reading or writing.
 #### Parameters
 
 - `filename` - Path to file (string)
-- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append)
+- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append).
+  A `"b"` suffix (`"rb"`, `"wb"`, `"ab"`) is accepted and passed to `fopen`:
+  on Windows it disables CRLF translation; on POSIX it changes nothing.
+  Use binary modes with `read-bytes`/`write-bytes` so arbitrary bytes
+  survive.
 - `eol` - Optional explicit end-of-line style: `"\n"` or `"\r\n"`.
   If omitted, read-mode streams auto-detect the EOL by peeking up to
   4 KB of the file; write-mode streams default to `"\n"`.
@@ -4655,17 +4661,22 @@ options or an immediate connection setup failure.
 
 ### `http:response`
 
-Block until the response status and headers are available.
+Wait for the response status and headers to become available.
 
 #### Parameters
 
 - `stream` - Http stream handle from `http:open`.
+- `:timeout` (optional) - Budget in milliseconds for this call. Omitted
+  waits until the head arrives (the request's own `:timeout` still applies).
+  `0` advances the request once and returns immediately; a positive value
+  waits at most that long.
 
 #### Returns
 
 An association list with `status`, `headers` (lowercased names, in wire
-order) and `url` (the final URL after redirects). It can be called again
-later.
+order) and `url` (the final URL after redirects), or the symbol `timeout`
+when `:timeout` expired before the head arrived. The stream stays usable
+after a timeout and can be retried; it can be called again later.
 
 #### Errors
 
@@ -4675,6 +4686,12 @@ Signals `network-error` (with kind `:closed` for a closed handle).
 
 ```lisp
 (alist-get 'status (http:response s))
+
+;; Non-blocking step inside a cooperative net:wait loop
+(let ((r (http:response s :timeout 0)))
+  (if (eq? r 'timeout)
+      'not-ready
+      (alist-get 'status r)))
 ```
 
 ### `http:read`
@@ -4684,17 +4701,25 @@ Return the next chunk of the response body from a stream.
 #### Parameters
 
 - `stream` - Http stream handle from `http:open`.
+- `:timeout` (optional) - Budget in milliseconds for this call. Omitted
+  waits until a chunk is available or the body ends. `0` advances the
+  request once and returns immediately; a positive value waits at most that
+  long.
 
 #### Returns
 
 A string (or a bytevector when opened with `:binary #t`) for the next body
-chunk, or `nil` at the end of the body. Text chunks never split a UTF-8
+chunk, `nil` at the end of the body, or the symbol `timeout` when `:timeout`
+expired before a chunk arrived. `timeout` is not end-of-stream: call again
+after `net:wait` reports the stream ready. Text chunks never split a UTF-8
 character: an incomplete trailing sequence is held until the next chunk or
 the end of the stream (where it decodes as U+FFFD). Invalid bytes and NUL
 decode lossily to U+FFFD.
 
-The request is only advanced while `http:read` (or `http:response`) waits, so
-an idle reader applies TCP backpressure to the sender.
+The request is advanced only by calls to `http:read` and `http:response`.
+With `:timeout 0` a stalled peer never holds the cooperative loop: the call
+returns `timeout` and the stream can be parked in `net:wait` again. An idle
+reader applies TCP backpressure to the sender.
 
 #### Errors
 
@@ -4707,6 +4732,11 @@ a terminal error are returned first; the next `http:read` signals the error.
 (do ((chunk (http:read s) (http:read s)))
     ((null? chunk))
   (write-string out chunk))
+
+;; Non-blocking poll
+(if (eq? (http:read s :timeout 0) 'timeout)
+    (net:wait (list s) 1000)
+    nil)
 ```
 
 ### `http:close`
@@ -5517,6 +5547,30 @@ New list of results from applying `function` to each element.
 - `map` - Same function
 - `filter` - Select elements matching predicate
 
+### `for-each`
+
+Apply a function to each element of a list for its side effects.
+
+#### Parameters
+
+- `function` - Function to apply to each element
+- `list` - List to traverse
+
+#### Returns
+
+`nil`.
+
+#### Examples
+
+```lisp
+(for-each (lambda (x) (princ x) (terpri)) '(1 2 3))
+(for-each princ '("a" "b" "c"))
+```
+
+#### See Also
+
+- `map` - Collect the results instead of discarding them
+
 ### `filter`
 
 Filter list elements that satisfy a predicate function.
@@ -6192,8 +6246,9 @@ The following aliases are defined in the standard library for tab-completion dis
 ## Printing
 
 Output goes to stdout by default; an embedding host can redirect it with
-`lisp_set_output(L, fn, data)`. The sink applies to `princ`, `prin1`,
-`print`, `format` with a `#t` destination, and `terpri`.
+`lisp_set_output(L, fn, data)` and pair it with a flush callback via
+`lisp_set_output_flush(L, fn, data)`. The sink applies to `princ`, `prin1`,
+`print`, `format` with a `#t` destination, `terpri`, and `flush-output`.
 
 Output functions (Common Lisp style).
 
@@ -6337,10 +6392,22 @@ Formatted string if `destination` is `nil`, otherwise `nil`.
 
 #### Format Directives
 
-- `~A` or `~a` - Aesthetic (princ-style, no quotes)
-- `~S` or `~s` - S-expression (prin1-style, with quotes)
-- `~%` - Newline
-- `~~` - Literal tilde (~)
+A directive is `~`, an optional field width, an optional `,PRECISION` (for
+`~F`), and a directive letter. The letter is case-insensitive; widths pad on
+the left with spaces.
+
+| Directive    | Meaning                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `~A` or `~a` | Aesthetic (princ-style, no quotes on strings)                                                                 |
+| `~S` or `~s` | S-expression (prin1-style, with quotes)                                                                       |
+| `~D` or `~d` | Decimal integer. Signals `type-error` for a non-integer.                                                      |
+| `~X` or `~x` | Uppercase hexadecimal integer; negative values keep a leading `-`. Signals `type-error` for a non-integer.    |
+| `~F` or `~f` | Real number. Plain `~F` prints like `~A`; `~W,DF` prints fixed-point with `D` digits after the decimal point. |
+| `~%`         | Newline                                                                                                       |
+| `~~`         | Literal tilde (~)                                                                                             |
+
+Directives consume arguments in order; argument reordering (such as `~n$`) is
+not supported. Unknown directives are copied literally.
 
 #### Examples
 
@@ -6349,6 +6416,12 @@ Formatted string if `destination` is `nil`, otherwise `nil`.
 (format nil "~A + ~A = ~A" 2 3 5)      ; => "2 + 3 = 5"
 (format nil "String: ~S" "test")       ; => "String: \"test\""
 (format nil "Line 1~%Line 2")          ; => "Line 1\nLine 2"
+(format nil "~D" 42)                   ; => "42"
+(format nil "~6D" 42)                  ; => "    42"
+(format nil "~X" 255)                  ; => "FF"
+(format nil "~6,2F" 1.5)               ; => "  1.50"
+(format nil "~,2F" 1.5)                ; => "1.50"
+(format nil "~6A" "hi")                ; => "    hi"
 (format #t "Hello!~%")                 ; Prints: Hello! then newline
                                        ; => nil
 ```
@@ -6372,6 +6445,38 @@ Print newline (terminate print).
 #### Notes
 
 Useful for adding newlines between output.
+
+### `flush-output`
+
+Flush buffered output.
+
+#### Parameters
+
+- `port` (optional) - A file stream or string port to flush. When omitted or
+  `nil`, flush the interpreter's output sink (stdout unless redirected by the
+  host). String ports are memory-backed, so flushing one is a no-op.
+
+#### Returns
+
+`nil`.
+
+#### Errors
+
+Signals `stream-error` for a closed or unwritable file stream, and
+`type-error` for anything other than a file stream, string port, or `nil`.
+
+#### Examples
+
+```lisp
+(princ "working...")
+(flush-output)                 ; push it out without a newline
+(flush-output out-file)        ; flush one file stream
+```
+
+#### See Also
+
+- `princ` - Write an object through the output sink
+- `write-string` - Write to a file stream
 
 ---
 

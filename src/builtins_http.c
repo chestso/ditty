@@ -410,6 +410,68 @@ static int request_wait_once(Lisp *L, HttpRequest *req)
     return 0;
 }
 
+/* Wait for the request's next step, capped by DEADLINE (monotonic seconds;
+ * negative = no deadline). Returns 0 when a step is due now, 1 after waiting,
+ * -1 when the deadline expired first, -2 when interrupted (flag cleared). */
+static int request_wait_until(Lisp *L, HttpRequest *req, double deadline)
+{
+    if (L->interrupted) {
+        L->interrupted = 0;
+        return -2;
+    }
+    int ms = http_request_wait_ms(req);
+    if (ms == 0)
+        return 0;
+    if (ms < 0 || ms > 100)
+        ms = 100;
+    if (deadline >= 0.0) {
+        int rem = ditty_until_ms(deadline);
+        if (rem <= 0)
+            return -1;
+        if (rem < ms)
+            ms = rem;
+    }
+    HttpSource src;
+    if (http_request_source(req, &src))
+        ditty_net_wait(src.handle, src.flags, ms);
+    else
+        ditty_net_wait(-1, 0, ms < 10 ? ms : 10);
+    if (L->interrupted) {
+        L->interrupted = 0;
+        return -2;
+    }
+    return 1;
+}
+
+/* Parse the optional :timeout keyword on http:response/http:read. Returns -1
+ * when omitted (blocking), otherwise 0..INT_MAX milliseconds. */
+static long long parse_stream_timeout(Lisp *L, LispObject *rest,
+                                      const char *who)
+{
+    long long timeout_ms = -1;
+    while (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
+        LispObject *kw = lisp_car(rest);
+        LispObject *value_cell = lisp_cdr(rest);
+        if (value_cell == NIL || LISP_TYPE(value_cell) != LISP_CONS)
+            raise_program(L, who, "missing value for keyword argument");
+        LispObject *value = lisp_car(value_cell);
+        if (kw_is(kw, ":timeout")) {
+            long long ms = need_int(L, value, who,
+                                    ":timeout must be an integer");
+            if (ms < 0 || ms > INT_MAX)
+                raise_program(L, who,
+                              ":timeout must be between 0 and 2147483647 ms");
+            timeout_ms = ms;
+        } else {
+            raise_program(L, who, "unknown keyword argument");
+        }
+        rest = lisp_cdr(value_cell);
+    }
+    if (rest != NIL)
+        raise_program(L, who, "malformed keyword arguments");
+    return timeout_ms;
+}
+
 /* ---------------------------------------------------------------- */
 /* Response / body conversion                                       */
 /* ---------------------------------------------------------------- */
@@ -842,9 +904,16 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
                                          Environment *env)
 {
     (void)env;
-    CHECK_ARGS_1("http:response");
+    if (args == NIL)
+        raise_program(L, "http:response", "requires an http stream");
     LispObject *handle = lisp_car(args);
     HttpStream *s = require_stream(L, handle, "http:response");
+    long long timeout_ms =
+        parse_stream_timeout(L, lisp_cdr(args), "http:response");
+    double deadline =
+        timeout_ms >= 0
+            ? ditty_monotonic_seconds() + (double)timeout_ms / 1000.0
+            : -1.0;
 
     for (;;) {
         if (http_request_head(s->req) != NULL)
@@ -870,8 +939,15 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
             raise_status(L, HTTP_ERR_PROTOCOL,
                          "http:response: response has no head");
         }
-        if (request_wait_once(L, s->req) < 0)
+        if (s->done)
+            continue;
+        if (timeout_ms == 0)
+            return lisp_intern(L, "timeout");
+        int w = request_wait_until(L, s->req, deadline);
+        if (w == -2)
             lisp_check_interrupt(L);
+        if (w == -1)
+            return lisp_intern(L, "timeout");
     }
     return build_result(L, s->req, 0, NIL);
 }
@@ -902,9 +978,15 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
                                      Environment *env)
 {
     (void)env;
-    CHECK_ARGS_1("http:read");
+    if (args == NIL)
+        raise_program(L, "http:read", "requires an http stream");
     LispObject *handle = lisp_car(args);
     HttpStream *s = require_stream(L, handle, "http:read");
+    long long timeout_ms = parse_stream_timeout(L, lisp_cdr(args), "http:read");
+    double deadline =
+        timeout_ms >= 0
+            ? ditty_monotonic_seconds() + (double)timeout_ms / 1000.0
+            : -1.0;
 
     for (;;) {
         if (s->pending.len > 0) {
@@ -949,8 +1031,22 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
             }
             continue;
         }
-        if (request_wait_once(L, s->req) < 0)
+        /* A step that buffered a complete chunk or finished the stream must
+         * be delivered before the timeout is considered. */
+        if (s->done)
+            continue;
+        if (s->pending.len > 0 &&
+            (s->binary ||
+             utf8_complete_prefix((const unsigned char *)s->pending.p,
+                                  s->pending.len) > 0))
+            continue;
+        if (timeout_ms == 0)
+            return lisp_intern(L, "timeout");
+        int w = request_wait_until(L, s->req, deadline);
+        if (w == -2)
             lisp_check_interrupt(L);
+        if (w == -1)
+            return lisp_intern(L, "timeout");
     }
 }
 

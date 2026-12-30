@@ -1109,7 +1109,7 @@ static LispObject *builtin_terminal_write(Lisp *L, LispObject *args, Environment
 static const LispExport tty_exports[] = {
     { "raw", builtin_set_terminal_raw, "Put the terminal in raw mode." },
     { "restore", builtin_restore_terminal, "Restore the terminal mode saved by tty:raw." },
-    { "size", builtin_terminal_size, "Return (cols . rows) of the terminal." },
+    { "size", builtin_terminal_size, "Return (rows . cols) of the terminal." },
     { "pixel-size", builtin_terminal_pixel_size, "Return (width . height) in pixels, or nil." },
     { "tty?", builtin_terminal_tty_p, "Return #t when stdin is a terminal." },
     { "wait", builtin_terminal_wait,

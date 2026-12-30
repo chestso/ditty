@@ -553,6 +553,24 @@ static LispObject *builtin_mapcar(Lisp *L, LispObject *args, Environment *env)
     return builtin_map(L, args, env);
 }
 
+static LispObject *builtin_for_each(Lisp *L, LispObject *args, Environment *env)
+{
+    CHECK_ARGS_2("for-each");
+    LispObject *func = lisp_car(args);
+    LispObject *list = lisp_car(lisp_cdr(args));
+
+    if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
+        return lisp_raise_typed(L, sym_type_error, "for-each requires a function as first argument");
+
+    while (list != NIL && list != NULL) {
+        if (LISP_TYPE(list) != LISP_CONS)
+            return lisp_raise_typed(L, sym_type_error, "for-each requires a list");
+        apply_unary(L, func, lisp_car(list), env, "for-each");
+        list = lisp_cdr(list);
+    }
+    return NIL;
+}
+
 static LispObject *builtin_filter(Lisp *L, LispObject *args, Environment *env)
 {
     CHECK_ARGS_2("filter");
@@ -631,6 +649,7 @@ void register_lists_builtins(Lisp *L, Environment *env)
     REGISTER("memq", builtin_memq);
     REGISTER("map", builtin_map);
     REGISTER("mapcar", builtin_mapcar);
+    REGISTER("for-each", builtin_for_each);
     REGISTER("filter", builtin_filter);
     REGISTER("apply", builtin_apply);
 }

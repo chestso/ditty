@@ -194,6 +194,7 @@ typedef struct Handler
     size_t reply_len;
     size_t split_at; /* 0 = send in one piece */
     int split_pause_ms;
+    int stall_before_reply_ms; /* hold the connection open before replying */
 } Handler;
 
 typedef struct LoopServer
@@ -320,6 +321,9 @@ static int serve_conn(int cfd, const Handler *h)
             memcmp(body, h->expect_body, h->expect_body_len) != 0)
             return 13;
     }
+
+    if (h->stall_before_reply_ms > 0)
+        usleep((useconds_t)h->stall_before_reply_ms * 1000);
 
     if (h->split_at > 0 && h->split_at < h->reply_len) {
         send_all_raw(cfd, h->reply, h->split_at);
@@ -806,6 +810,83 @@ static void test_http_stream_net_wait(void)
     lisp_free(L);
 }
 
+/* Streaming calls accept :timeout 0 to advance without waiting: a peer that
+ * stalls before sending its response head must not hold the cooperative
+ * loop, so a healthy stream still completes while the stalled one is
+ * parked. */
+static void test_http_stream_nonblocking_step(void)
+{
+    const unsigned char body[] = "fast";
+    unsigned char slow_reply[512];
+    size_t slow_len = make_reply(slow_reply, sizeof(slow_reply),
+                                 "HTTP/1.1 200 OK", "", body,
+                                 sizeof(body) - 1);
+    unsigned char fast_reply[512];
+    size_t fast_len = make_reply(fast_reply, sizeof(fast_reply),
+                                 "HTTP/1.1 200 OK", "", body,
+                                 sizeof(body) - 1);
+
+    Handler h_slow;
+    memset(&h_slow, 0, sizeof(h_slow));
+    h_slow.expect_path = "/slow";
+    h_slow.reply = slow_reply;
+    h_slow.reply_len = slow_len;
+    h_slow.stall_before_reply_ms = 5000;
+    LoopServer slow = server_start(&h_slow);
+
+    Handler h_fast;
+    memset(&h_fast, 0, sizeof(h_fast));
+    h_fast.expect_path = "/fast";
+    h_fast.reply = fast_reply;
+    h_fast.reply_len = fast_len;
+    LoopServer fast = server_start(&h_fast);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    char slow_url[128];
+    char fast_url[128];
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/slow",
+             slow.port);
+    snprintf(fast_url, sizeof(fast_url), "http://127.0.0.1:%d/fast",
+             fast.port);
+    define_string(L, "slow-url", slow_url);
+    define_string(L, "fast-url", fast_url);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define slow (http:open slow-url)) "
+        "  (define fast (http:open fast-url)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define slow-r (http:response slow :timeout 0)) "
+        "  (define slow-ms (- (current-time-ms) t0)) "
+        "  (define t1 (current-time-ms)) "
+        "  (define fast-r 'timeout) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (and (eq? fast-r 'timeout) (< tries 200)) "
+        "      (set! tries (+ tries 1)) "
+        "      (net:wait (list slow fast) 20) "
+        "      (set! fast-r (http:response fast :timeout 0)) "
+        "      (loop))) "
+        "  (define fast-ms (- (current-time-ms) t1)) "
+        "  (http:close slow) "
+        "  (http:close fast) "
+        "  (list (eq? slow-r 'timeout) (< slow-ms 400) "
+        "        (< fast-ms 800) "
+        "        (if (eq? fast-r 'timeout) 'no (alist-get 'status fast-r))))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(nth(out, 2), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 200);
+
+    server_stop(slow);
+    server_expect_ok(fast);
+    lisp_free(L);
+}
+
 /* :max-body semantics: a positive integer caps at that many bytes, nil
  * removes the cap, omission keeps the 4 MiB default, 0 is refused. */
 static void test_http_max_body_semantics(void)
@@ -866,6 +947,7 @@ int main(void)
     RUN_TEST(test_http_stream_early_close);
     RUN_TEST(test_http_redirect_and_secret_headers);
     RUN_TEST(test_http_stream_net_wait);
+    RUN_TEST(test_http_stream_nonblocking_step);
 #endif
     TEST_SUMMARY();
 }

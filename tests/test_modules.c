@@ -556,6 +556,14 @@ static void capture_output(void *data, const char *text)
     c->buf[c->len] = '\0';
 }
 
+static int capture_flush_count;
+
+static void capture_flush(void *data)
+{
+    (void)data;
+    capture_flush_count++;
+}
+
 static void test_output_redirect(void)
 {
     Lisp *L = lisp_new();
@@ -577,6 +585,17 @@ static void test_output_redirect(void)
     ASSERT_EQ(lisp_try_eval_string(L, "(format nil \"~A\" 9)", &out), LISP_OK);
     ASSERT_STR_EQ(LISP_STR_VAL(out), "9");
     ASSERT_EQ(cap.len, before);
+
+    /* flush-output invokes the sink's flush callback, and does not write. */
+    capture_flush_count = 0;
+    lisp_set_output_flush(L, capture_flush, &cap);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(progn (flush-output) (flush-output nil))", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(capture_flush_count, 2);
+    ASSERT_STR_EQ(cap.buf, "hi\n\"s\"\nx 42=\"v\"");
+    lisp_set_output_flush(L, NULL, NULL);
 
     /* NULL restores stdout; the sink is per interpreter. */
     Lisp *Other = lisp_new();

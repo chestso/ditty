@@ -13,7 +13,11 @@ Open a file for reading or writing.
 ### Parameters
 
 - `filename` - Path to file (string)
-- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append)
+- `mode` - Optional mode: `"r"` (read, default), `"w"` (write), `"a"` (append).
+  A `"b"` suffix (`"rb"`, `"wb"`, `"ab"`) is accepted and passed to `fopen`:
+  on Windows it disables CRLF translation; on POSIX it changes nothing.
+  Use binary modes with `read-bytes`/`write-bytes` so arbitrary bytes
+  survive.
 - `eol` - Optional explicit end-of-line style: `"\n"` or `"\r\n"`.
   If omitted, read-mode streams auto-detect the EOL by peeking up to
   4 KB of the file; write-mode streams default to `"\n"`.

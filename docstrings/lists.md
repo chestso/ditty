@@ -785,6 +785,30 @@ New list of results from applying `function` to each element.
 - `map` - Same function
 - `filter` - Select elements matching predicate
 
+## `for-each`
+
+Apply a function to each element of a list for its side effects.
+
+### Parameters
+
+- `function` - Function to apply to each element
+- `list` - List to traverse
+
+### Returns
+
+`nil`.
+
+### Examples
+
+```lisp
+(for-each (lambda (x) (princ x) (terpri)) '(1 2 3))
+(for-each princ '("a" "b" "c"))
+```
+
+### See Also
+
+- `map` - Collect the results instead of discarding them
+
 ## `filter`
 
 Filter list elements that satisfy a predicate function.

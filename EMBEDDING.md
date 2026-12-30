@@ -120,7 +120,9 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_register_os(L)`                        | Grant the `os` module (`os:getenv`, `os:sleep`)                      |
 | `lisp_register_tty(L)`                       | Grant the `tty` module (raw mode, terminal I/O, `tty:wait`)          |
 | `lisp_set_output(L, fn, data)`               | Redirect the printing builtins; `NULL` restores stdout               |
+| `lisp_set_output_flush(L, fn, data)`         | Pair a flush callback with the output sink (`NULL` clears it)        |
 | `lisp_output_write(L, text)`                 | Write through the interpreter's output sink                          |
+| `lisp_flush_output(L)`                       | Flush the output sink (host flush callback, else stdout)             |
 | `lisp_set_load_path(L, dirs, n)`             | Set the host-owned library load path (mirrored in `*load-path*`)     |
 | `lisp_add_load_path(L, dir)`                 | Prepend a directory to the load path                                 |
 | `lisp_exit(L, code)`                         | Unwind to the `lisp_try_*` boundary with an exit code                |
