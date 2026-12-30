@@ -596,14 +596,14 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
         if (L->interrupted) {
             L->interrupted = 0;
             http_request_free(req);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         st = http_request_step(req);
         if (st != HTTP_PENDING)
             break;
         if (request_wait_once(L, req) < 0) {
             http_request_free(req);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
     }
 
@@ -853,7 +853,7 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
             stream_raise(L, s);
         if (L->interrupted) {
             L->interrupted = 0;
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         HttpStatus st = http_request_step(s->req);
         if (http_request_head(s->req) != NULL)
@@ -871,7 +871,7 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
                          "http:response: response has no head");
         }
         if (request_wait_once(L, s->req) < 0)
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
     return build_result(L, s->req, 0, NIL);
 }
@@ -937,7 +937,7 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
         }
         if (L->interrupted) {
             L->interrupted = 0;
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         HttpStatus st = http_request_step(s->req);
         if (st != HTTP_PENDING) {
@@ -950,7 +950,7 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
             continue;
         }
         if (request_wait_once(L, s->req) < 0)
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
 }
 

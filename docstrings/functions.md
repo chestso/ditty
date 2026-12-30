@@ -236,6 +236,25 @@ the interpreter's cleanups. `quit` is an alias.
 
 Alias for `exit`. See `exit`.
 
+## `interrupt-error?`
+
+`(interrupt-error? value)`
+
+Returns `#t` when `value` is an error object of type `interrupt-error` —
+the signal raised when evaluation is interrupted (Ctrl-C in the REPL, or the
+host calling `lisp_interrupt()`), with the message `"Interrupted"`.
+
+Use it in a catch-all `condition-case` handler so the user's abort is not
+mistaken for a program failure:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)
+         (recover-from err))))
+```
+
 ## Standard Library Aliases
 
 The following aliases are defined in the standard library via `defalias`. They resolve to the same function.

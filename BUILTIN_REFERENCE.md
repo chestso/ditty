@@ -141,6 +141,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `eval`
   - `exit`
   - `quit`
+  - `interrupt-error?`
 - [Hash Tables](#hash-tables)
   - `make-hash-table`
   - `hash-ref`
@@ -2764,10 +2765,28 @@ children. Clauses are tried in order and the first match wins.
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string                   |
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
+| `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL, `lisp_interrupt()`)  |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for
 `reader-error` catches `unclosed-input`; `error` catches everything.
+
+`interrupt-error` is the one type a catch-all should usually re-signal: it
+means the user asked to abort (Ctrl-C), not that the program failed. Test
+for it with `interrupt-error?`:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)     ; let the user's Ctrl-C through
+         (recover-from err))))
+```
+
+An interrupt unwinds like any other signal: `unwind-protect` cleanups run,
+and the next evaluation starts with the flag cleared. Unlike `exit` it is
+catchable, because a REPL or a long-running loop may want to report it and
+keep going; the predicate above is how a handler declines to swallow it.
 
 `unclosed-input` is what the reader signals for incomplete input. The REPL
 uses it to decide whether to keep reading another line; user code can catch
@@ -4254,6 +4273,25 @@ the interpreter's cleanups. `quit` is an alias.
 
 Alias for `exit`. See `exit`.
 
+### `interrupt-error?`
+
+`(interrupt-error? value)`
+
+Returns `#t` when `value` is an error object of type `interrupt-error` —
+the signal raised when evaluation is interrupted (Ctrl-C in the REPL, or the
+host calling `lisp_interrupt()`), with the message `"Interrupted"`.
+
+Use it in a catch-all `condition-case` handler so the user's abort is not
+mistaken for a program failure:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)
+         (recover-from err))))
+```
+
 ### Standard Library Aliases
 
 The following aliases are defined in the standard library via `defalias`. They resolve to the same function.
@@ -5664,6 +5702,10 @@ complete line arrived before the timeout (a partial line is kept for the next
 call), or `nil` at end of file. Lines are decoded lossily (invalid UTF-8 and
 NUL become U+FFFD) and capped at 64 KiB; a longer line closes the connection
 and signals `network-error` `:protocol`.
+
+Do not mix `net:read-line` with `net:read` on the same connection: after a
+timeout the partial line is held for the next `read-line` call, and a
+`net:read` in between takes only the socket bytes that follow it.
 
 #### Examples
 
@@ -8188,6 +8230,8 @@ so it can be loaded with `require`:
   reader, `tty:wait` or `:on-start` unwinds the loop (running its
   cleanups) to the loop's own `condition-case`, which returns the error
   object. The loop never prints an error and never exits the process.
+  `interrupt-error` (the user's Ctrl-C) is the exception: it is re-signaled
+  instead of being returned, so an abort reaches the host.
 
 #### Public symbols exported from the `terminal` package
 

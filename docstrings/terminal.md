@@ -41,6 +41,8 @@ so it can be loaded with `require`:
   reader, `tty:wait` or `:on-start` unwinds the loop (running its
   cleanups) to the loop's own `condition-case`, which returns the error
   object. The loop never prints an error and never exits the process.
+  `interrupt-error` (the user's Ctrl-C) is the exception: it is re-signaled
+  instead of being returned, so an abort reaches the host.
 
 ### Public symbols exported from the `terminal` package
 

@@ -244,6 +244,7 @@ static void test_interrupt_stops_endless_loop(void)
     ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
     ASSERT_NOT_NULL(LISP_ERROR_MESSAGE(out));
     ASSERT_TRUE(strstr(LISP_ERROR_MESSAGE(out), "Interrupted") != NULL);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_interrupt_error);
 
     /* The flag was consumed; the interpreter is usable again. */
     out = NULL;
@@ -253,19 +254,99 @@ static void test_interrupt_stops_endless_loop(void)
     lisp_free(L);
 }
 
+#ifndef DITTY_TEST_SRCDIR
+#define DITTY_TEST_SRCDIR ".."
+#endif
+
+static LispObject *builtin_stop_interpreter(Lisp *L, LispObject *args,
+                                            Environment *env)
+{
+    (void)args;
+    (void)env;
+    lisp_interrupt(L);
+    lisp_check_interrupt(L);
+    return NIL; /* not reached */
+}
+
 static void test_interrupt_flag_checked_directly(void)
 {
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
     LispObject *out = NULL;
 
-    lisp_interrupt(L);
+    /* The interrupt is a typed condition, not a bare simple-error, so a
+     * handler can tell the user's abort apart from a program failure. */
+    L->interrupted = 1;
     ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_SIGNALED);
-    ASSERT_EQ(LISP_TYPE(out), LISP_ERROR);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_interrupt_error);
+    ASSERT_EQ(L->interrupted, 0);
+    ASSERT_EQ(lisp_interrupt_pending(L), 0);
 
+    /* A catch-all handler sees the type; interrupt-error? identifies it,
+     * including for an interrupt raised from inside a builtin. */
+    LispObject *stopper =
+        lisp_make_builtin(builtin_stop_interpreter, "stop-interpreter");
+    env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "stop-interpreter")),
+               stopper, pkg_user);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e (stop-interpreter) "
+                  "  (error (list (error-type e) "
+                  "               (interrupt-error? e) "
+                  "               (interrupt-error? 42))))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(lisp_car(out), sym_interrupt_error);
+    ASSERT_EQ(lisp_car(lisp_cdr(out)), LISP_TRUE);
+    ASSERT_EQ(lisp_car(lisp_cdr(lisp_cdr(out))), NIL);
+    ASSERT_EQ(lisp_interrupt_pending(L), 0);
+
+    /* Re-signaling from a catch-all propagates the same object outward. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case outer "
+                  "  (condition-case inner (stop-interpreter) "
+                  "    (error (if (interrupt-error? inner) "
+                  "             (signal inner) 'swallowed))) "
+                  "  (interrupt-error (error-type outer)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, sym_interrupt_error);
+
+    /* The interpreter stays usable after an interrupt. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_OK);
+    ASSERT_EQ(LISP_INT_VAL(out), 3);
+
+    /* lisp_interrupt_pending reports an unconsumed request. */
+    lisp_interrupt(L);
+    ASSERT_EQ(lisp_interrupt_pending(L), 1);
+    ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_SIGNALED);
+    ASSERT_EQ(lisp_interrupt_pending(L), 0);
     out = NULL;
     ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_OK);
     ASSERT_EQ(LISP_INT_VAL(out), 3);
+
+    /* terminal:event-loop re-signals the user's Ctrl-C instead of returning
+     * it as an ordinary loop error. The loop's :on-start thunk signals the
+     * interrupt; the opts alist is built with cons so the thunk is a real
+     * lambda value, not quoted data. No terminal input is needed. */
+    const char *dir = DITTY_TEST_SRCDIR "/lisp";
+    lisp_set_load_path(L, &dir, 1);
+    lisp_register_tty(L);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(progn (require 'terminal) "
+                  "  (condition-case e "
+                  "    (terminal:event-loop "
+                  "      (lambda (ev) nil) "
+                  "      (list (cons :on-start "
+                  "                  (lambda () "
+                  "                    (signal 'interrupt-error \"Interrupted\"))) "
+                  "            '(:probe) '(:keyboard))) "
+                  "    (interrupt-error (error-type e))))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, sym_interrupt_error);
 
     lisp_free(L);
 }

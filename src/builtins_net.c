@@ -511,7 +511,7 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
         if (L->interrupted) {
             L->interrupted = 0;
             ditty_dial_close(&dial);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         int st = ditty_dial_step(&dial);
         if (st == 1) {
@@ -539,7 +539,7 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
         int w = wait_socket_until(L, dial.sock, DITTY_IO_WRITE, wait_t);
         if (w == -2) {
             ditty_dial_close(&dial);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         if (w == -1) {
             ditty_dial_close(&dial);
@@ -573,7 +573,7 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
                 ditty_tls_config_free(cfg);
             ditty_net_close(sock);
             if (hs == -2)
-                lisp_raise_error(L, "Interrupted");
+                lisp_check_interrupt(L);
             return net_raise(L, kind ? kind : ":tls",
                              err[0] ? err : "TLS handshake failed");
         }
@@ -665,7 +665,7 @@ static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env
         if (L->interrupted) {
             L->interrupted = 0;
             lisp_handle_close(handle);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         size_t done = 0;
         unsigned interest = DITTY_IO_WRITE;
@@ -684,7 +684,7 @@ static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env
         int w = wait_socket_until(L, c->sock, interest, deadline);
         if (w == -2) {
             lisp_handle_close(handle);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         if (w == -1) {
             lisp_handle_close(handle);
@@ -754,7 +754,7 @@ static LispObject *builtin_net_read(Lisp *L, LispObject *args, Environment *env)
         if (r == -2)
             return lisp_intern(L, "timeout");
         if (r == -3)
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
 
     size_t avail = c->buf_len - c->buf_off;
@@ -873,7 +873,7 @@ static LispObject *builtin_net_read_line(Lisp *L, LispObject *args, Environment 
         if (r == -2)
             return lisp_intern(L, "timeout");
         if (r == -3)
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
 }
 
@@ -930,7 +930,7 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
                          "net:start-tls: plaintext is still buffered; read it first");
     if (L->interrupted) {
         L->interrupted = 0;
-        lisp_raise_error(L, "Interrupted");
+        lisp_check_interrupt(L);
     }
     int pending = ditty_net_wait(c->sock, DITTY_IO_READ, 0);
     if (pending == 1)
@@ -982,7 +982,7 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
          * can no longer be used as plaintext. */
         lisp_handle_close(handle);
         if (hs == -2)
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         return net_raise(L, kind ? kind : ":tls",
                          err[0] ? err : "TLS handshake failed");
     }

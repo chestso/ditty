@@ -36,7 +36,12 @@ symbol and keyword tables, package registry, eval frames, call stack,
 profiling and random state, and open handles. Memory is managed by Boehm GC;
 call `lisp_free(L)` when done to close its open handles. To stop a running
 evaluation, call `lisp_interrupt(L)` (safe from a signal handler or another
-thread); the next eval check raises an `Interrupted` error.
+thread); the next eval check (and the blocking net/http/tty waits) signals
+`interrupt-error` with the message `Interrupted`. It is catchable so a REPL
+can report it and keep going; a catch-all handler that should not swallow the
+user's Ctrl-C re-signals it — see `interrupt-error?` in
+`docstrings/functions.md`. `lisp_interrupt_pending(L)` reports an unconsumed
+request and `lisp_check_interrupt(L)` consumes one, signaling.
 
 Do not pass a `LispObject *` from one interpreter to another: symbols and
 closures belong to their interpreter. `lisp_copy(dst, value)` copies plain

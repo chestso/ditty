@@ -142,6 +142,28 @@ static LispObject *builtin_exit(Lisp *L, LispObject *args, Environment *env)
     lisp_exit(L, code);
 }
 
+/* Signals `interrupt-error` when the user interrupted evaluation
+ * (Ctrl-C in the REPL, or the host's lisp_interrupt()). Use it from a
+ * catch-all handler that should not swallow the user's abort:
+
+   (condition-case err
+     (do-work)
+     (error (if (interrupt-error? err)
+              (signal err)
+            (recover-from err)))) */
+static LispObject *builtin_interrupt_error_question(Lisp *L, LispObject *args,
+                                                    Environment *env)
+{
+    CHECK_ARGS_1("interrupt-error?");
+    (void)L;
+    (void)env;
+    LispObject *e = lisp_car(args);
+    return (LISP_TYPE(e) == LISP_ERROR &&
+            LISP_ERROR_TYPE(e) == sym_interrupt_error)
+               ? LISP_TRUE
+               : NIL;
+}
+
 void register_functions_builtins(Lisp *L, Environment *env)
 {
     REGISTER("function-params", builtin_function_params);
@@ -153,4 +175,5 @@ void register_functions_builtins(Lisp *L, Environment *env)
     REGISTER("eval", builtin_eval);
     REGISTER("exit", builtin_exit);
     REGISTER("quit", builtin_exit);
+    REGISTER("interrupt-error?", builtin_interrupt_error_question);
 }

@@ -145,6 +145,10 @@ call), or `nil` at end of file. Lines are decoded lossily (invalid UTF-8 and
 NUL become U+FFFD) and capped at 64 KiB; a longer line closes the connection
 and signals `network-error` `:protocol`.
 
+Do not mix `net:read-line` with `net:read` on the same connection: after a
+timeout the partial line is held for the next `read-line` call, and a
+`net:read` in between takes only the socket bytes that follow it.
+
 ### Examples
 
 ```lisp

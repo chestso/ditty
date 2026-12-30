@@ -402,8 +402,17 @@ Lisp *lisp_new(void);
 void lisp_free(Lisp *L);
 Environment *lisp_env(Lisp *L);
 /* Ask a running evaluation to stop at the next eval check. Safe to call from
- * a signal handler or another thread. */
+ * a signal handler or another thread. The stop surfaces as an
+ * `interrupt-error` signal; lisp_interrupt_pending() lets a catch-all
+ * condition-case re-signal it instead of swallowing the user's Ctrl-C. */
 void lisp_interrupt(Lisp *L);
+/* 1 while an interrupt request has not yet been consumed by the eval check
+ * or a blocking wait. Safe to call from Lisp-facing builtins. */
+int lisp_interrupt_pending(Lisp *L);
+/* Clear and consume a pending interrupt, signaling `interrupt-error`
+ * ("Interrupted"). Called at the top of every eval step and by blocking
+ * waits; a host that polls the flag itself should use this to stop. */
+void lisp_check_interrupt(Lisp *L);
 
 /* Host-owned output sink for the printing builtins (princ, prin1, print,
  * format #t, terpri). The default writes to stdout. Pass NULL to restore the
@@ -625,7 +634,8 @@ SPECIAL_FORMS(DECLARE_SYM)
     X(sym_reader_error, "reader-error", sym_error)                    \
     X(sym_unclosed_input, "unclosed-input", sym_reader_error)         \
     X(sym_package_error, "package-error", sym_error)                  \
-    X(sym_network_error, "network-error", sym_error)
+    X(sym_network_error, "network-error", sym_error)                  \
+    X(sym_interrupt_error, "interrupt-error", sym_error)
 
 /* Declare error-type symbol globals (third column ignored) */
 #define DECLARE_ERROR_SYM(c_name, lisp_name, ...) extern LispObject *c_name;
