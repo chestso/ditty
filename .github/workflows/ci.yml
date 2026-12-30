@@ -38,13 +38,13 @@ jobs:
           # nacre remote BEFORE ditty, or CI cannot fetch it. Bump it in both
           # platform jobs at once.
           #
-          # v0.14.1 is where configure.ac's floor points, so the pin and the
+          # v0.18.0 is where configure.ac's floor points, so the pin and the
           # floor move together. v0.12.0 stays the name floor: it is the first
           # tag that ships nacre.pc and include/nacre/. Earlier tags (boba's
           # era) install boba.pc and include/boba/, so configure's
           # PKG_CHECK_MODULES([NACRE], [nacre >= ...]) finds no module at all
           # and ditty silently falls back to the non-TUI REPL.
-          ref: v0.14.1
+          ref: v0.18.0
           path: nacre
           fetch-depth: 0
 
@@ -139,13 +139,13 @@ jobs:
           # nacre remote BEFORE ditty, or CI cannot fetch it. Bump it in both
           # platform jobs at once.
           #
-          # v0.14.1 is where configure.ac's floor points, so the pin and the
+          # v0.18.0 is where configure.ac's floor points, so the pin and the
           # floor move together. v0.12.0 stays the name floor: it is the first
           # tag that ships nacre.pc and include/nacre/. Earlier tags (boba's
           # era) install boba.pc and include/boba/, so configure's
           # PKG_CHECK_MODULES([NACRE], [nacre >= ...]) finds no module at all
           # and ditty silently falls back to the non-TUI REPL.
-          ref: v0.14.1
+          ref: v0.18.0
           path: nacre
           fetch-depth: 0
 

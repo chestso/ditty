@@ -138,7 +138,7 @@ AC_SUBST([TLS_CFLAGS])
 # API the REPL drives (post-reset textinput surface - TuiTextInputGeometry,
 # TuiTextInputConfig.wrap, opaque model - with TUI_MSG_WINDOW_SIZE routed to
 # it and the history ring read back through tui_textinput_history_count/_entry).
-PKG_CHECK_MODULES([NACRE], [nacre >= 0.14.1],
+PKG_CHECK_MODULES([NACRE], [nacre >= 0.18.0],
     [have_nacre=yes],
     [have_nacre=no])
 AM_CONDITIONAL([HAVE_NACRE], [test "x$have_nacre" = "xyes"])
