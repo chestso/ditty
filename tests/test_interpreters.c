@@ -254,10 +254,6 @@ static void test_interrupt_stops_endless_loop(void)
     lisp_free(L);
 }
 
-#ifndef DITTY_TEST_SRCDIR
-#define DITTY_TEST_SRCDIR ".."
-#endif
-
 static LispObject *builtin_stop_interpreter(Lisp *L, LispObject *args,
                                             Environment *env)
 {
@@ -325,28 +321,6 @@ static void test_interrupt_flag_checked_directly(void)
     out = NULL;
     ASSERT_EQ(lisp_try_eval_string(L, "(+ 1 2)", &out), LISP_OK);
     ASSERT_EQ(LISP_INT_VAL(out), 3);
-
-    /* terminal:event-loop re-signals the user's Ctrl-C instead of returning
-     * it as an ordinary loop error. The loop's :on-start thunk signals the
-     * interrupt; the opts alist is built with cons so the thunk is a real
-     * lambda value, not quoted data. No terminal input is needed. */
-    const char *dir = DITTY_TEST_SRCDIR "/lisp";
-    lisp_set_load_path(L, &dir, 1);
-    lisp_register_tty(L);
-    ASSERT_EQ(lisp_try_eval_string(
-                  L,
-                  "(progn (require 'terminal) "
-                  "  (condition-case e "
-                  "    (terminal:event-loop "
-                  "      (lambda (ev) nil) "
-                  "      (list (cons :on-start "
-                  "                  (lambda () "
-                  "                    (signal 'interrupt-error \"Interrupted\"))) "
-                  "            '(:probe) '(:keyboard))) "
-                  "    (interrupt-error (error-type e))))",
-                  &out),
-              LISP_OK);
-    ASSERT_EQ(out, sym_interrupt_error);
 
     lisp_free(L);
 }

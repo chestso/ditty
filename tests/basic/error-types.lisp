@@ -126,13 +126,16 @@
  (condition-case e (signal 'interrupt-error "Interrupted")
    (interrupt-error (error-type e)))
  "interrupt-error matches its own handler")
+
 (assert-true
  (condition-case e (signal 'interrupt-error "Interrupted")
    (error (interrupt-error? e)))
  "interrupt-error? identifies the condition in a catch-all")
+
 (assert-false (interrupt-error? (condition-case e (car) (error e)))
  "interrupt-error? is nil for an ordinary error")
 (assert-false (interrupt-error? 42) "interrupt-error? is nil for a non-error")
+
 (assert-equal 'caught
  (condition-case e (signal 'network-error "x") (network-error 'caught))
  "network-error handler runs")

@@ -829,7 +829,8 @@ static void test_http_max_body_semantics(void)
     ASSERT_NOT_NULL(big_reply);
     int head_n = snprintf((char *)big_reply, 256,
                           "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n"
-                          "connection: close\r\n\r\n", big_len);
+                          "connection: close\r\n\r\n",
+                          big_len);
     ASSERT_TRUE(head_n > 0);
     memset(big_reply + head_n, 'x', big_len);
     Handler h;

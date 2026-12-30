@@ -258,6 +258,35 @@ static void test_net_grant_and_tls_config(void)
     lisp_free(granted);
 }
 
+/* terminal:event-loop re-signals the user's Ctrl-C instead of returning it
+ * as an ordinary loop error. The :on-start thunk signals the interrupt, so
+ * no terminal input is needed. The opts alist is built with cons so the
+ * thunk is a lambda value rather than quoted data. */
+static void test_terminal_loop_resignals_interrupt(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    const char *dir = DITTY_TEST_SRCDIR "/lisp";
+    lisp_set_load_path(L, &dir, 1);
+    lisp_register_tty(L);
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(progn (require 'terminal) "
+                  "  (condition-case e "
+                  "    (terminal:event-loop "
+                  "      (lambda (ev) nil) "
+                  "      (list (cons :on-start "
+                  "                  (lambda () "
+                  "                    (signal 'interrupt-error \"Interrupted\"))) "
+                  "            '(:probe) '(:keyboard))) "
+                  "    (interrupt-error (error-type e))))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, sym_interrupt_error);
+    lisp_free(L);
+}
+
 /* ---------------------------------------------------------------- */
 /* Loopback TCP/TLS tests (POSIX)                                    */
 /* ---------------------------------------------------------------- */
@@ -973,6 +1002,7 @@ int main(void)
     RUN_TEST(test_net_closed_handle_signals);
     RUN_TEST(test_net_wait_validation);
     RUN_TEST(test_net_grant_and_tls_config);
+    RUN_TEST(test_terminal_loop_resignals_interrupt);
 #ifndef _WIN32
     RUN_TEST(test_plain_loopback);
     RUN_TEST(test_connection_gc_finalizer);

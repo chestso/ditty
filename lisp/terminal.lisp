@@ -1089,8 +1089,6 @@
            (when flags-pushed (pop-keyboard-flags)
              (set! flags-pushed #f))))
        opts)
-      (error (if (interrupt-error? err)
-               (signal err)
-             err)))))
+      (error (if (interrupt-error? err) (signal err) err)))))
 
 (provide 'terminal)

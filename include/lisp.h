@@ -376,7 +376,7 @@ struct Lisp
     void *output_data;
     int exit_pending; /* lisp_exit in flight: unwinding to the try boundary */
     int exit_code;
-    unsigned net_policy; /* host connect-policy floor (LISP_NET_* bits) */
+    unsigned net_policy;                 /* host connect-policy floor (LISP_NET_* bits) */
     struct DittyDns *dns;                /* Name-resolution cache (lazy; owned by Lisp) */
     void (*dns_destroy)(void *);         /* frees dns; keeps core from linking dns.o */
     struct DittyTlsConfig *tls_config;   /* Default TLS trust config (lazy; owned) */
