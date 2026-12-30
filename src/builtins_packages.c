@@ -126,6 +126,21 @@ static LispObject *builtin_require(Lisp *L, LispObject *args, Environment *env)
         return feature_sym;
     }
 
+    /* A ditty grant module that was not granted fails clearly, even when a
+     * file of the same name sits on the load path: the grant is the only
+     * way to obtain the module. */
+    static const char *const grant_modules[] = {
+        "fs", "os", "tty", "dns", "net", "http", NULL
+    };
+    for (int i = 0; grant_modules[i] != NULL; i++) {
+        if (strcmp(name_str, grant_modules[i]) == 0) {
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "require: module '%s' is not granted by the host", name_str);
+            return lisp_raise_typed(L, sym_package_error, msg);
+        }
+    }
+
     /* Resolve the library in the host-owned load path only: bare names,
      * no cwd, no environment variables. The host sets the path with
      * lisp_set_load_path (the CLI derives it from DITTY_LISP_PATH / XDG at

@@ -66,7 +66,7 @@ static void test_http_grant_and_validation(void)
     Lisp *granted = lisp_new();
     ASSERT_NOT_NULL(plain);
     ASSERT_NOT_NULL(granted);
-    lisp_register_http(granted);
+    lisp_register_http(granted, 0);
 
     ASSERT_EQ(eval_ok(plain, "(bound? 'http:request)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:request)"), LISP_TRUE);
@@ -163,7 +163,7 @@ static void test_http_grant_and_validation(void)
     /* lisp_free() closes an open stream before destroying the client. */
     Lisp *leak = lisp_new();
     ASSERT_NOT_NULL(leak);
-    lisp_register_http(leak);
+    lisp_register_http(leak, 0);
     LispObject *stream_obj =
         eval_ok(leak, "(http:open \"http://127.0.0.1:1/\")");
     ASSERT_EQ(LISP_TYPE(stream_obj), LISP_HANDLE);
@@ -408,7 +408,7 @@ static void test_http_request_loopback_text(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/api?x=1", srv.port);
     define_string(L, "url", url);
@@ -456,7 +456,7 @@ static void test_http_request_binary_and_output(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     lisp_register_fs(L);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/bin", srv.port);
@@ -546,7 +546,7 @@ static void test_http_request_status_and_body_limit(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/missing", srv.port);
     define_string(L, "url", url);
@@ -611,7 +611,7 @@ static void test_http_stream_split_utf8(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/split", srv.port);
     define_string(L, "url", url);
@@ -660,7 +660,7 @@ static void test_http_stream_early_close(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/early", srv.port);
     define_string(L, "url", url);
@@ -738,7 +738,7 @@ static void test_http_redirect_and_secret_headers(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     define_string(L, "url1", url1);
     define_string(L, "url2", url2);
 
@@ -780,8 +780,8 @@ static void test_http_stream_net_wait(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
-    lisp_register_net(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/wait", srv.port);
     define_string(L, "url", url);
@@ -806,6 +806,51 @@ static void test_http_stream_net_wait(void)
     lisp_free(L);
 }
 
+/* :max-body semantics: a positive integer caps at that many bytes, nil
+ * removes the cap, omission keeps the 4 MiB default, 0 is refused. */
+static void test_http_max_body_semantics(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    char url[128];
+    LispObject *out = NULL;
+
+    /* 0 is not a cap: the C layer reads body_max 0 as "default", so the
+     * Lisp layer refuses it rather than silently uncapping. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(http:request \"http://x\" :max-body 0)", &out),
+              LISP_SIGNALED);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_program_error);
+
+    /* nil removes the cap: a 5 MiB body (over the 4 MiB default) collects. */
+    const size_t big_len = 5u * 1024u * 1024u;
+    unsigned char *big_reply = malloc(big_len + 256);
+    ASSERT_NOT_NULL(big_reply);
+    int head_n = snprintf((char *)big_reply, 256,
+                          "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n"
+                          "connection: close\r\n\r\n",
+                          big_len);
+    ASSERT_TRUE(head_n > 0);
+    memset(big_reply + head_n, 'x', big_len);
+    Handler h;
+    memset(&h, 0, sizeof(h));
+    h.reply = big_reply;
+    h.reply_len = (size_t)head_n + big_len;
+    LoopServer srv = server_start(&h);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/big", srv.port);
+    define_string(L, "url", url);
+    out = eval_ok(
+        L,
+        "(progn (define r (http:request url :max-body nil :binary #t)) "
+        "       (bytevector-length (alist-get 'body r)))");
+    ASSERT_EQ(LISP_INT_VAL(out), (long long)big_len);
+    server_expect_ok(srv);
+    free(big_reply);
+
+    lisp_free(L);
+}
+
 #endif /* !_WIN32 */
 
 int main(void)
@@ -816,6 +861,7 @@ int main(void)
     RUN_TEST(test_http_request_loopback_text);
     RUN_TEST(test_http_request_binary_and_output);
     RUN_TEST(test_http_request_status_and_body_limit);
+    RUN_TEST(test_http_max_body_semantics);
     RUN_TEST(test_http_stream_split_utf8);
     RUN_TEST(test_http_stream_early_close);
     RUN_TEST(test_http_redirect_and_secret_headers);

@@ -129,27 +129,37 @@ void lisp_register_os(Lisp *L);
 /* Grant the `tty` module: raw mode, terminal input/output, tty:wait. */
 void lisp_register_tty(Lisp *L);
 
+/* Host connect-policy bits for the dns/net/http grants. PUBLIC_ONLY refuses
+ * loopback, private and link-local addresses. The policy is a floor the host
+ * sets at grant time: scripts can tighten it per call (`:public-only`) but
+ * never relax it. Bits accumulate across grants; nothing removes them. */
+#define LISP_NET_PUBLIC_ONLY 0x1u
+
 /* Per-interpreter name-resolution cache, created on first use. */
 struct DittyDns;
 struct DittyDns *lisp_dns(Lisp *L);
-/* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. */
-void lisp_register_dns(Lisp *L);
+/* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. With
+ * LISP_NET_PUBLIC_ONLY, dns:resolve lists only public addresses. */
+void lisp_register_dns(Lisp *L, unsigned policy);
 
 /* Per-interpreter default TLS trust config (system anchors + DITTY_TLS_CA_FILE),
  * created on first use; NULL on failure with the reason in `err`. */
 struct DittyTlsConfig;
 struct DittyTlsConfig *lisp_tls_config(Lisp *L, char *err, size_t errcap);
 /* Grant the `net` module: net:connect, net:write, net:read, net:read-line,
- * net:start-tls, net:close, net:connection?, net:tls-backend, net:wait. */
-void lisp_register_net(Lisp *L);
+ * net:start-tls, net:close, net:connection?, net:tls-backend, net:wait.
+ * LISP_NET_PUBLIC_ONLY applies to every net:connect, whatever the script
+ * passes for :public-only. */
+void lisp_register_net(Lisp *L, unsigned policy);
 
 /* Per-interpreter HTTP client (created on first use; uses the interpreter's
  * DNS cache and default TLS config). */
 struct HttpClient;
 struct HttpClient *lisp_http_client(Lisp *L);
 /* Grant the `http` module: http:request, http:open, http:response, http:read,
- * http:close. */
-void lisp_register_http(Lisp *L);
+ * http:close. LISP_NET_PUBLIC_ONLY applies to every request and stream,
+ * whatever the script passes for :public-only. */
+void lisp_register_http(Lisp *L, unsigned policy);
 
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
@@ -366,6 +376,7 @@ struct Lisp
     void *output_data;
     int exit_pending; /* lisp_exit in flight: unwinding to the try boundary */
     int exit_code;
+    unsigned net_policy;                 /* host connect-policy floor (LISP_NET_* bits) */
     struct DittyDns *dns;                /* Name-resolution cache (lazy; owned by Lisp) */
     void (*dns_destroy)(void *);         /* frees dns; keeps core from linking dns.o */
     struct DittyTlsConfig *tls_config;   /* Default TLS trust config (lazy; owned) */
@@ -391,8 +402,17 @@ Lisp *lisp_new(void);
 void lisp_free(Lisp *L);
 Environment *lisp_env(Lisp *L);
 /* Ask a running evaluation to stop at the next eval check. Safe to call from
- * a signal handler or another thread. */
+ * a signal handler or another thread. The stop surfaces as an
+ * `interrupt-error` signal; lisp_interrupt_pending() lets a catch-all
+ * condition-case re-signal it instead of swallowing the user's Ctrl-C. */
 void lisp_interrupt(Lisp *L);
+/* 1 while an interrupt request has not yet been consumed by the eval check
+ * or a blocking wait. Safe to call from Lisp-facing builtins. */
+int lisp_interrupt_pending(Lisp *L);
+/* Clear and consume a pending interrupt, signaling `interrupt-error`
+ * ("Interrupted"). Called at the top of every eval step and by blocking
+ * waits; a host that polls the flag itself should use this to stop. */
+void lisp_check_interrupt(Lisp *L);
 
 /* Host-owned output sink for the printing builtins (princ, prin1, print,
  * format #t, terpri). The default writes to stdout. Pass NULL to restore the
@@ -614,7 +634,8 @@ SPECIAL_FORMS(DECLARE_SYM)
     X(sym_reader_error, "reader-error", sym_error)                    \
     X(sym_unclosed_input, "unclosed-input", sym_reader_error)         \
     X(sym_package_error, "package-error", sym_error)                  \
-    X(sym_network_error, "network-error", sym_error)
+    X(sym_network_error, "network-error", sym_error)                  \
+    X(sym_interrupt_error, "interrupt-error", sym_error)
 
 /* Declare error-type symbol globals (third column ignored) */
 #define DECLARE_ERROR_SYM(c_name, lisp_name, ...) extern LispObject *c_name;

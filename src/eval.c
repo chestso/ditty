@@ -220,10 +220,8 @@ static LispObject *lisp_eval_internal(Lisp *L, LispObject *expr, Environment *en
 {
     /* The host may have asked the interpreter to stop (signal handler, REPL
      * Ctrl-C or another thread). Clear the flag and unwind as a signal. */
-    if (L->interrupted) {
-        L->interrupted = 0;
-        return lisp_raise_error(L, "Interrupted");
-    }
+    if (L->interrupted)
+        lisp_check_interrupt(L);
 
     if (expr == NULL || expr == NIL) {
         return NIL;

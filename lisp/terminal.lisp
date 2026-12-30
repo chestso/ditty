@@ -965,7 +965,8 @@
          (last-tick (current-time-ms)))
     ;; A signal from the handler, the reader, the wait function or `:on-start'
     ;; unwinds out of `body' (running the `unwind-protect' cleanups) to the
-    ;; `condition-case' at the bottom, which returns the error object.
+    ;; `condition-case' at the bottom, which returns the error object. The
+    ;; user's Ctrl-C (`interrupt-error') is re-signaled, not returned.
     (define (deliver ev) (when (equal? (handler ev) 'stop) (set! stop #t)))
     (define (deliver-tick) (set! last-tick (current-time-ms))
       (deliver (list (cons 'type 'tick))))
@@ -1088,6 +1089,6 @@
            (when flags-pushed (pop-keyboard-flags)
              (set! flags-pushed #f))))
        opts)
-      (error err))))
+      (error (if (interrupt-error? err) (signal err) err)))))
 
 (provide 'terminal)

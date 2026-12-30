@@ -1278,6 +1278,19 @@ void lisp_interrupt(Lisp *L)
         L->interrupted = 1;
 }
 
+int lisp_interrupt_pending(Lisp *L)
+{
+    return L != NULL && L->interrupted;
+}
+
+void lisp_check_interrupt(Lisp *L)
+{
+    if (L && L->interrupted) {
+        L->interrupted = 0;
+        lisp_raise_typed(L, sym_interrupt_error, "Interrupted");
+    }
+}
+
 /* Evaluate every expression in BUFFER. A reader failure is raised; the
  * first raising form aborts the load. */
 static LispObject *eval_all_forms(Lisp *L, const char *buffer, Environment *env)

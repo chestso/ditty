@@ -97,6 +97,9 @@ jobs:
       - name: Run tests
         run: make -C build check VERBOSE=1
 
+      - name: Verify core-only linkage
+        run: sh scripts/check-core-linkage.sh build/tests/test_interpreters build/flare/flare
+
       - name: Build portable ZIP
         run: make -C build dist-portable
 
@@ -176,6 +179,9 @@ jobs:
 
       - name: Run tests
         run: make -C build check VERBOSE=1
+
+      - name: Verify core-only linkage
+        run: sh scripts/check-core-linkage.sh build/tests/test_interpreters build/flare/flare
 
       - name: Build portable .app
         run: make -C build dist-app
@@ -262,3 +268,6 @@ jobs:
 
       - name: Run tests
         run: make -C build check VERBOSE=1
+
+      - name: Verify core-only linkage
+        run: sh scripts/check-core-linkage.sh build/tests/test_interpreters build/flare/flare

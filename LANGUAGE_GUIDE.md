@@ -1234,8 +1234,8 @@ Both `require` and `provide` accept a string or a symbol. The name may contain s
 (provide 'mylib)        ; must match the name used with require
 ```
 
-Library names must be bare: no path separators, no `..`. `require` searches
-only the host-owned load path.
+Library names must be bare: no path separators and no trailing `..`.
+`require` searches only the host-owned load path.
 
 `require` saves and restores `*package*`, so a library's `in-package` does not leak to the caller. Transitive dependencies work naturally — if `mylib` calls `(require 'utils)` at its top, loading `mylib` automatically pulls in `utils`.
 

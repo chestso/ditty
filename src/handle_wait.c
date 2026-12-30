@@ -166,10 +166,8 @@ LispObject *lisp_wait_handles(Lisp *L, LispObject *handles,
         deadline = ditty_monotonic_seconds() + (double)timeout_ms / 1000.0;
     int waited = 0;
     for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
-            lisp_raise_error(L, "Interrupted");
-        }
+        if (L->interrupted)
+            lisp_check_interrupt(L);
         int any_ready = 0;
         int bound_ms = -1;
         for (int i = 0; i < n; i++) {

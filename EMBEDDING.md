@@ -36,7 +36,12 @@ symbol and keyword tables, package registry, eval frames, call stack,
 profiling and random state, and open handles. Memory is managed by Boehm GC;
 call `lisp_free(L)` when done to close its open handles. To stop a running
 evaluation, call `lisp_interrupt(L)` (safe from a signal handler or another
-thread); the next eval check raises an `Interrupted` error.
+thread); the next eval check (and the blocking net/http/tty waits) signals
+`interrupt-error` with the message `Interrupted`. It is catchable so a REPL
+can report it and keep going; a catch-all handler that should not swallow the
+user's Ctrl-C re-signals it — see `interrupt-error?` in
+`docstrings/functions.md`. `lisp_interrupt_pending(L)` reports an unconsumed
+request and `lisp_check_interrupt(L)` consumes one, signaling.
 
 Do not pass a `LispObject *` from one interpreter to another: symbols and
 closures belong to their interpreter. `lisp_copy(dst, value)` copies plain
@@ -119,11 +124,11 @@ myapp_LDADD = libs/ditty/src/libditty.a
 | `lisp_set_load_path(L, dirs, n)`             | Set the host-owned library load path (mirrored in `*load-path*`)     |
 | `lisp_add_load_path(L, dir)`                 | Prepend a directory to the load path                                 |
 | `lisp_exit(L, code)`                         | Unwind to the `lisp_try_*` boundary with an exit code                |
-| `lisp_register_dns(L)`                       | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)   |
+| `lisp_register_dns(L, policy)`               | Grant the `dns` module (`dns:resolve`, `dns:flush`, `dns:public?`)   |
 | `lisp_dns(L)`                                | The interpreter's `DittyDns` cache (created on first use)            |
-| `lisp_register_net(L)`                       | Grant the `net` module (TCP/TLS connections)                         |
+| `lisp_register_net(L, policy)`               | Grant the `net` module (TCP/TLS connections)                         |
 | `lisp_tls_config(L, err, cap)`               | The interpreter's default TLS trust config (created on first use)    |
-| `lisp_register_http(L)`                      | Grant the `http` module (requests and streaming bodies)              |
+| `lisp_register_http(L, policy)`              | Grant the `http` module (requests and streaming bodies)              |
 | `lisp_http_client(L)`                        | The interpreter's `HttpClient` (created on first use)                |
 
 ### Parsing and evaluation
@@ -309,8 +314,8 @@ static const LispExport mud_exports[] = {
 lisp_define_module(L, "mud", mud_exports); /* scripts call (mud:send ...) */
 ```
 
-`lisp_register_dns(L)` grants the `dns` module: `dns:resolve`, `dns:flush`
-and `dns:public?`. Name resolution lives in `<ditty/dns.h>`
+`lisp_register_dns(L, policy)` grants the `dns` module: `dns:resolve`,
+`dns:flush` and `dns:public?`. Name resolution lives in `<ditty/dns.h>`
 (`ditty_dns_new`, `ditty_dns_free`, `ditty_dns_flush`,
 `ditty_dns_resolve`). `ditty_dns_resolve` is a `DittyResolveFn` that caches
 answers per instance (8 entries × 16 addresses, 60 s, no negative caching),
@@ -324,7 +329,8 @@ shares the same cache.
 `<ditty/net.h>` also provides non-blocking `ditty_net_send()` /
 `ditty_net_recv()` shared by HTTP and the `net` module.
 
-`lisp_register_net(L)` grants the `net` module: `net:connect`, `net:write`,
+`lisp_register_net(L, policy)` grants the `net` module: `net:connect`,
+`net:write`,
 `net:read`, `net:read-line`, `net:wait`, `net:start-tls`, `net:close`,
 `net:connection?` and `net:tls-backend`. Connections are generic `LISP_HANDLE`
 objects created with `lisp_make_handle_poll(L, type, ptr, close_fn, poll)`:
@@ -340,7 +346,8 @@ Each interpreter owns its default TLS trust config
 (`lisp_tls_config(L, err, errcap)`); `:ca` in Lisp takes PEM text and uses
 `ditty_tls_config_new_pem()`, so the module never reads files.
 
-`lisp_register_http(L)` grants the `http` module: `http:request` (collect a
+`lisp_register_http(L, policy)` grants the `http` module: `http:request`
+(collect a
 response: an alist with `status`, `headers`, `url` and `body`) and the
 pull-based stream `http:open` / `http:response` / `http:read` / `http:close`.
 Each interpreter owns one `HttpClient`, returned by `lisp_http_client(L)` and
@@ -351,6 +358,23 @@ Network failures signal `network-error` with `error-data` set to `:dns`,
 the request engine with no Lisp callbacks, so a signal may not jump through
 the C stack; block waits poll in short slices and honour `lisp_interrupt()`.
 See `docstrings/http.md`.
+
+### Connect policy
+
+The `policy` argument of the `dns`, `net` and `http` grants is a host-owned
+floor made of `LISP_NET_*` bits (currently `LISP_NET_PUBLIC_ONLY`, which
+refuses loopback, private and link-local addresses). It is stored on the
+interpreter and OR-ed into every `net:connect`, `http:request` and
+`http:open`; with `LISP_NET_PUBLIC_ONLY`, `dns:resolve` lists only public
+addresses. Scripts can tighten the policy per call (`:public-only #t`) but
+never relax it: `:public-only nil` cannot lift a host bit. Bits accumulate
+across grants — granting `http` with `LISP_NET_PUBLIC_ONLY` floors `net`
+too — and nothing removes them. Pass `0` for no floor (the CLI does).
+
+```c
+lisp_register_net(L, LISP_NET_PUBLIC_ONLY);  /* scripts cannot lift this */
+lisp_register_http(L, LISP_NET_PUBLIC_ONLY);
+```
 
 ## HTTP(S) client (async, callback-driven)
 

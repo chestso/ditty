@@ -146,7 +146,7 @@ static void test_net_closed_handle_signals(void)
 {
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     LispObject *h = lisp_make_handle(L, "net-connection", NULL, NULL);
     env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "c")), h, pkg_user);
 
@@ -166,7 +166,7 @@ static void test_net_wait_validation(void)
 {
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
 
     ASSERT_EQ(eval_ok(L, "(bound? 'net:wait)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(L, "(string? (documentation 'net:wait))"), LISP_TRUE);
@@ -206,7 +206,7 @@ static void test_net_grant_and_tls_config(void)
     Lisp *granted = lisp_new();
     ASSERT_NOT_NULL(plain);
     ASSERT_NOT_NULL(granted);
-    lisp_register_net(granted);
+    lisp_register_net(granted, 0);
 
     ASSERT_EQ(eval_ok(plain, "(bound? 'net:connect)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(bound? 'net:connect)"), LISP_TRUE);
@@ -256,6 +256,35 @@ static void test_net_grant_and_tls_config(void)
 
     lisp_free(plain);
     lisp_free(granted);
+}
+
+/* terminal:event-loop re-signals the user's Ctrl-C instead of returning it
+ * as an ordinary loop error. The :on-start thunk signals the interrupt, so
+ * no terminal input is needed. The opts alist is built with cons so the
+ * thunk is a lambda value rather than quoted data. */
+static void test_terminal_loop_resignals_interrupt(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    const char *dir = DITTY_TEST_SRCDIR "/lisp";
+    lisp_set_load_path(L, &dir, 1);
+    lisp_register_tty(L);
+    LispObject *out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(progn (require 'terminal) "
+                  "  (condition-case e "
+                  "    (terminal:event-loop "
+                  "      (lambda (ev) nil) "
+                  "      (list (cons :on-start "
+                  "                  (lambda () "
+                  "                    (signal 'interrupt-error \"Interrupted\"))) "
+                  "            '(:probe) '(:keyboard))) "
+                  "    (interrupt-error (error-type e))))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, sym_interrupt_error);
+    lisp_free(L);
 }
 
 /* ---------------------------------------------------------------- */
@@ -383,7 +412,7 @@ static void test_plain_loopback(void)
     Server srv = server_start(handler_plain);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
 
     LispObject *out = eval_ok(
@@ -473,7 +502,7 @@ static void test_net_wait_two_connections(void)
     Server sb = server_start(handler_wait_b);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "porta", sa.port);
     define_int(L, "portb", sb.port);
 
@@ -558,7 +587,7 @@ static void test_terminal_loop_key_during_slow_response(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     lisp_register_tty(L);
     const char *lisp_dir = DITTY_TEST_SRCDIR "/lisp";
     lisp_set_load_path(L, &lisp_dir, 1);
@@ -612,7 +641,7 @@ static void test_connection_gc_finalizer(void)
     Server srv = server_start(handler_wait_eof);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
     LispObject *out = eval_ok(
         L,
@@ -645,7 +674,7 @@ static void test_read_timeouts(void)
     Server srv = server_start(handler_silent);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
 
     LispObject *out = eval_ok(
@@ -710,7 +739,7 @@ static void test_starttls_injection_guards(void)
     Server srv = server_start(handler_inject_leftover);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     lisp_register_os(L);
     define_int(L, "port", srv.port);
     LispObject *out = eval_ok(
@@ -906,7 +935,7 @@ static void test_net_tls_connect_and_starttls(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
 
     /* Direct TLS connect with in-memory :ca PEM text. */
     TlsServer srv = tls_server_start(cert, key, "secure\r\n");
@@ -973,6 +1002,7 @@ int main(void)
     RUN_TEST(test_net_closed_handle_signals);
     RUN_TEST(test_net_wait_validation);
     RUN_TEST(test_net_grant_and_tls_config);
+    RUN_TEST(test_terminal_loop_resignals_interrupt);
 #ifndef _WIN32
     RUN_TEST(test_plain_loopback);
     RUN_TEST(test_connection_gc_finalizer);

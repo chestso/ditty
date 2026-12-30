@@ -266,10 +266,28 @@ children. Clauses are tried in order and the first match wins.
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string                   |
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
+| `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL, `lisp_interrupt()`)  |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for
 `reader-error` catches `unclosed-input`; `error` catches everything.
+
+`interrupt-error` is the one type a catch-all should usually re-signal: it
+means the user asked to abort (Ctrl-C), not that the program failed. Test
+for it with `interrupt-error?`:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)     ; let the user's Ctrl-C through
+         (recover-from err))))
+```
+
+An interrupt unwinds like any other signal: `unwind-protect` cleanups run,
+and the next evaluation starts with the flag cleared. Unlike `exit` it is
+catchable, because a REPL or a long-running loop may want to report it and
+keep going; the predicate above is how a handler declines to swallow it.
 
 `unclosed-input` is what the reader signals for incomplete input. The REPL
 uses it to decide whether to keep reading another line; user code can catch

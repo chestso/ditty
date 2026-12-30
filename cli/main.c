@@ -966,9 +966,9 @@ int main(int argc, char **argv)
     lisp_register_fs(g_L);
     lisp_register_os(g_L);
     lisp_register_tty(g_L);
-    lisp_register_dns(g_L);
-    lisp_register_net(g_L);
-    lisp_register_http(g_L);
+    lisp_register_dns(g_L, 0);
+    lisp_register_net(g_L, 0);
+    lisp_register_http(g_L, 0);
 
     Environment *env = lisp_env(g_L);
 #ifdef HAVE_NACRE

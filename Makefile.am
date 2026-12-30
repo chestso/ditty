@@ -30,6 +30,7 @@ EXTRA_DIST = \
     lisp/terminal.lisp \
     scripts/gen-docstrings.sh \
     scripts/gen-builtin-ref.sh \
+    scripts/check-core-linkage.sh \
     scripts/make-dist-zip.sh \
     scripts/make-dist-app.sh \
     icons/hicolor/scalable/apps/ditty.svg \

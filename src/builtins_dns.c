@@ -97,6 +97,11 @@ static LispObject *builtin_dns_resolve(Lisp *L, LispObject *args, Environment *e
         char text[128];
         if (ditty_addr_format(&addrs[i], text, sizeof(text)) != 0)
             continue;
+        /* The host's policy floor applies to answers too: a PUBLIC_ONLY
+         * interpreter does not even list private addresses. */
+        if ((L->net_policy & LISP_NET_PUBLIC_ONLY) &&
+            !ditty_dns_text_is_public(text))
+            continue;
         LIST_APPEND(result, tail, lisp_make_string(text));
     }
     return result;
@@ -133,10 +138,11 @@ static const LispExport dns_exports[] = {
     { NULL, NULL, NULL },
 };
 
-void lisp_register_dns(Lisp *L)
+void lisp_register_dns(Lisp *L, unsigned policy)
 {
     if (!L)
         return;
+    L->net_policy |= policy & LISP_NET_PUBLIC_ONLY;
     (void)lisp_dns(L);
     lisp_define_module(L, "dns", dns_exports);
 }

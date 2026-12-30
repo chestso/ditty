@@ -399,17 +399,317 @@ static LispObject *builtin_read_sexp(Lisp *L, LispObject *args, Environment *env
     return result;
 }
 
-/* Read JSON from file - basic JSON parser */
+/* ---- JSON reader ----
+ *
+ * A recursive-descent parser for the whole grammar (RFC 8259): objects become
+ * hash tables with string keys, arrays become lists, strings decode escapes
+ * (including \uXXXX with surrogate pairs), numbers keep integers as integers,
+ * true is #t and false/null are nil. Trailing non-whitespace is an error. */
+typedef struct
+{
+    Lisp *L;
+    const char *p; /* NUL-terminated input; strings may not contain NUL */
+    unsigned depth;
+    uint16_t pending_high; /* unpaired \uD800-\uDBFF half awaiting its pair */
+} JsonParser;
+
+#define JSON_MAX_DEPTH 256
+
+static void json_skip_ws(JsonParser *j)
+{
+    while (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')
+        j->p++;
+}
+
+static _Noreturn void json_error_at(JsonParser *j, const char *what)
+{
+    char msg[256];
+    snprintf(msg, sizeof(msg), "read-json: %s (near \"%.24s\")", what, j->p);
+    lisp_raise_typed(j->L, sym_reader_error, msg);
+}
+
+static LispObject *json_parse_value(JsonParser *j);
+
+static LispObject *json_parse_string(JsonParser *j)
+{
+    if (*j->p != '"')
+        json_error_at(j, "expected a string");
+    j->p++;
+
+    size_t cap = 64;
+    char *out = GC_malloc(cap);
+    size_t len = 0;
+#define JSON_PUT(bytes, n)                 \
+    do {                                   \
+        size_t _n = (n);                   \
+        if (len + _n + 1 > cap) {          \
+            while (len + _n + 1 > cap)     \
+                cap *= 2;                  \
+            char *_grown = GC_malloc(cap); \
+            memcpy(_grown, out, len);      \
+            out = _grown;                  \
+        }                                  \
+        memcpy(out + len, (bytes), _n);    \
+        len += _n;                         \
+    } while (0)
+
+    for (;;) {
+        unsigned char c = (unsigned char)*j->p;
+        if (c == '\0')
+            json_error_at(j, "unterminated string");
+        if (c == '"') {
+            j->p++;
+            break;
+        }
+        if (c < 0x20)
+            json_error_at(j, "unescaped control character in string");
+        if (c != '\\') {
+            if (j->pending_high != 0) {
+                /* A raw character after an unpaired high surrogate flushes
+                 * the replacement before itself, preserving source order. */
+                j->pending_high = 0;
+                JSON_PUT("\xEF\xBF\xBD", 3);
+            }
+            JSON_PUT(j->p, 1);
+            j->p++;
+            continue;
+        }
+        j->p++; /* backslash */
+        if (*j->p == '\0')
+            json_error_at(j, "unterminated escape sequence");
+        char esc = *j->p++;
+        char decoded;
+        if (esc != 'u' && j->pending_high != 0) {
+            /* An ordinary escape also follows an unpaired high surrogate. */
+            j->pending_high = 0;
+            JSON_PUT("\xEF\xBF\xBD", 3);
+        }
+        switch (esc) {
+        case '"':
+            decoded = '"';
+            break;
+        case '\\':
+            decoded = '\\';
+            break;
+        case '/':
+            decoded = '/';
+            break;
+        case 'b':
+            decoded = '\b';
+            break;
+        case 'f':
+            decoded = '\f';
+            break;
+        case 'n':
+            decoded = '\n';
+            break;
+        case 'r':
+            decoded = '\r';
+            break;
+        case 't':
+            decoded = '\t';
+            break;
+        case 'u':
+        {
+            unsigned value = 0;
+            for (int k = 0; k < 4; k++) {
+                char h = *j->p;
+                if (h == '\0')
+                    json_error_at(j, "truncated \\u escape");
+                j->p++;
+                unsigned digit;
+                if (h >= '0' && h <= '9')
+                    digit = (unsigned)(h - '0');
+                else if (h >= 'a' && h <= 'f')
+                    digit = (unsigned)(h - 'a') + 10;
+                else if (h >= 'A' && h <= 'F')
+                    digit = (unsigned)(h - 'A') + 10;
+                else
+                    json_error_at(j, "invalid \\u escape");
+                value = value * 16 + digit;
+            }
+            if (value == 0) {
+                /* Ditty strings are NUL-terminated: escaped NUL becomes
+                 * U+FFFD instead of silently truncating the string. */
+                if (j->pending_high != 0) {
+                    j->pending_high = 0;
+                    JSON_PUT("\xEF\xBF\xBD", 3);
+                }
+                JSON_PUT("\xEF\xBF\xBD", 3);
+                continue;
+            }
+            /* Surrogate halves are joined by the UTF-16 encoder; an unpaired
+             * half becomes U+FFFD rather than an invalid string. The pending
+             * half lives on the parser, never in static state. */
+            char unit_buf[8];
+            int written = utf8_encode_utf16_unit((uint16_t)value, &j->pending_high,
+                                                 unit_buf);
+            if (written > 0)
+                JSON_PUT(unit_buf, (size_t)written);
+            continue;
+        }
+        default:
+            json_error_at(j, "invalid escape sequence");
+        }
+        JSON_PUT(&decoded, 1);
+    }
+    if (j->pending_high != 0) {
+        /* A trailing unpaired high surrogate at the closing quote becomes
+         * U+FFFD, like the halves flushed inside the string. */
+        j->pending_high = 0;
+        JSON_PUT("\xEF\xBF\xBD", 3);
+    }
+    out[len] = '\0';
+#undef JSON_PUT
+    return lisp_make_string(out);
+}
+
+static LispObject *json_parse_number(JsonParser *j)
+{
+    const char *start = j->p;
+    if (*j->p == '-')
+        j->p++;
+    if (*j->p == '0') {
+        j->p++;
+    } else if (isdigit((unsigned char)*j->p)) {
+        while (isdigit((unsigned char)*j->p))
+            j->p++;
+    } else {
+        json_error_at(j, "invalid number");
+    }
+    int is_integer = 1;
+    if (*j->p == '.') {
+        is_integer = 0;
+        j->p++;
+        if (!isdigit((unsigned char)*j->p))
+            json_error_at(j, "fraction needs a digit");
+        while (isdigit((unsigned char)*j->p))
+            j->p++;
+    }
+    if (*j->p == 'e' || *j->p == 'E') {
+        is_integer = 0;
+        j->p++;
+        if (*j->p == '+' || *j->p == '-')
+            j->p++;
+        if (!isdigit((unsigned char)*j->p))
+            json_error_at(j, "exponent needs a digit");
+        while (isdigit((unsigned char)*j->p))
+            j->p++;
+    }
+
+    size_t len = (size_t)(j->p - start);
+    char *text = GC_malloc(len + 1);
+    memcpy(text, start, len);
+    text[len] = '\0';
+    if (!is_integer)
+        return lisp_make_number(strtod(text, NULL));
+    errno = 0;
+    char *end = NULL;
+    long long value = strtoll(text, &end, 10);
+    if (errno == ERANGE || end != text + len)
+        return lisp_make_number(strtod(text, NULL)); /* out of fixnum range */
+    return lisp_make_integer(value);
+}
+
+static LispObject *json_parse_array(JsonParser *j)
+{
+    j->p++; /* '[' */
+    LispObject *result = NIL;
+    LispObject *tail = NULL;
+    json_skip_ws(j);
+    if (*j->p == ']') {
+        j->p++;
+        return NIL;
+    }
+    for (;;) {
+        LispObject *item = json_parse_value(j);
+        LIST_APPEND(result, tail, item);
+        json_skip_ws(j);
+        if (*j->p == ',') {
+            j->p++;
+            continue;
+        }
+        if (*j->p == ']') {
+            j->p++;
+            return result;
+        }
+        json_error_at(j, "expected ',' or ']'");
+    }
+}
+
+static LispObject *json_parse_object(JsonParser *j)
+{
+    j->p++; /* '{' */
+    LispObject *table = lisp_make_hash_table();
+    json_skip_ws(j);
+    if (*j->p == '}') {
+        j->p++;
+        return table;
+    }
+    for (;;) {
+        json_skip_ws(j);
+        if (*j->p != '"')
+            json_error_at(j, "object key must be a string");
+        LispObject *key = json_parse_string(j);
+        json_skip_ws(j);
+        if (*j->p != ':')
+            json_error_at(j, "expected ':' after key");
+        j->p++;
+        LispObject *value = json_parse_value(j);
+        hash_table_set_entry(table, key, value);
+        json_skip_ws(j);
+        if (*j->p == ',') {
+            j->p++;
+            continue;
+        }
+        if (*j->p == '}') {
+            j->p++;
+            return table;
+        }
+        json_error_at(j, "expected ',' or '}'");
+    }
+}
+
+static LispObject *json_parse_value(JsonParser *j)
+{
+    if (++j->depth > JSON_MAX_DEPTH)
+        json_error_at(j, "nesting too deep");
+    json_skip_ws(j);
+    char c = *j->p;
+    LispObject *value;
+    if (c == '{')
+        value = json_parse_object(j);
+    else if (c == '[')
+        value = json_parse_array(j);
+    else if (c == '"')
+        value = json_parse_string(j);
+    else if (c == 't' && strncmp(j->p, "true", 4) == 0) {
+        j->p += 4;
+        value = LISP_TRUE;
+    } else if (c == 'f' && strncmp(j->p, "false", 5) == 0) {
+        j->p += 5;
+        value = NIL;
+    } else if (c == 'n' && strncmp(j->p, "null", 4) == 0) {
+        j->p += 4;
+        value = NIL;
+    } else if (c == '-' || isdigit((unsigned char)c)) {
+        value = json_parse_number(j);
+    } else {
+        json_error_at(j, "unexpected character");
+    }
+    j->depth--;
+    return value;
+}
+
 static LispObject *builtin_read_json(Lisp *L, LispObject *args, Environment *env)
 {
     (void)env;
     CHECK_ARGS_1("read-json");
 
     LispObject *arg = lisp_car(args);
-    FILE *file = NULL;
     char *buffer = NULL;
 
-    /* Check if argument is file stream, input string port or filename */
+    /* A stream you already hold is core; obtaining one is fs:open. */
     if (LISP_TYPE(arg) == LISP_STRING_PORT) {
         if (LISP_STRING_PORT_IS_OUTPUT(arg)) {
             return lisp_raise_typed(L, sym_type_error,
@@ -429,210 +729,33 @@ static LispObject *builtin_read_json(Lisp *L, LispObject *args, Environment *env
         /* Reading consumes the remaining source, like a stream read. */
         LISP_STRING_PORT_BYTE_POS(arg) = total;
         LISP_STRING_PORT_CHAR_POS(arg) = LISP_STRING_PORT_CHAR_LEN(arg);
-    } else {
-        if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
-            file = LISP_FILE_FP(arg);
-            if (file == NULL) {
-                return lisp_raise_typed(L, sym_stream_error, "read-json: file is closed");
-            }
-        } else {
-            return lisp_raise_typed(L, sym_type_error,
-                                    "read-json requires a file stream or input string port");
+    } else if (LISP_TYPE(arg) == LISP_FILE_STREAM) {
+        FILE *file = LISP_FILE_FP(arg);
+        if (file == NULL) {
+            return lisp_raise_typed(L, sym_stream_error, "read-json: file is closed");
         }
-
-        /* Read entire file */
         fseek(file, 0, SEEK_END);
         long size = ftell(file);
         fseek(file, 0, SEEK_SET);
-
         if (size < 0) {
             return lisp_raise_typed(L, sym_file_error, "read-json: cannot determine file size");
         }
-
         buffer = GC_malloc(size + 1);
         size_t read_size = fread(buffer, 1, size, file);
         buffer[read_size] = '\0';
-    }
-
-    /* Simple JSON parser - this is a basic implementation */
-    /* Skip whitespace */
-    const char *p = buffer;
-    while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
-        p++;
-    }
-
-    if (*p == '\0') {
-        return NIL;
-    }
-
-    /* Parse JSON value */
-    LispObject *result = NULL;
-    if (*p == '{') {
-        /* JSON object -> hash table */
-        result = lisp_make_hash_table();
-        p++; /* Skip '{' */
-        while (*p && *p != '}') {
-            /* Skip whitespace */
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
-                p++;
-            }
-            if (*p == '}') {
-                break;
-            }
-
-            /* Parse key (must be string) */
-            if (*p != '"') {
-                return lisp_raise_typed(L, sym_reader_error, "read-json: object key must be a string");
-            }
-            p++; /* Skip '"' */
-            const char *key_start = p;
-            while (*p && *p != '"') {
-                if (*p == '\\' && *(p + 1)) {
-                    p += 2; /* Skip escape sequence */
-                } else {
-                    p++;
-                }
-            }
-            if (*p != '"') {
-                return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
-            }
-            size_t key_len = p - key_start;
-            char *key = GC_malloc(key_len + 1);
-            memcpy(key, key_start, key_len);
-            key[key_len] = '\0';
-            p++; /* Skip '"' */
-
-            /* Skip whitespace */
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
-                p++;
-            }
-            if (*p != ':') {
-                return lisp_raise_typed(L, sym_reader_error, "read-json: expected ':' after key");
-            }
-            p++; /* Skip ':' */
-
-            /* Skip whitespace */
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
-                p++;
-            }
-
-            /* Parse value (recursive) */
-            LispObject *json_value = NULL;
-            if (*p == '"') {
-                /* String */
-                p++;
-                const char *val_start = p;
-                while (*p && *p != '"') {
-                    if (*p == '\\' && *(p + 1)) {
-                        p += 2;
-                    } else {
-                        p++;
-                    }
-                }
-                if (*p != '"') {
-                    return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
-                }
-                size_t val_len = p - val_start;
-                char *val_str = GC_malloc(val_len + 1);
-                memcpy(val_str, val_start, val_len);
-                val_str[val_len] = '\0';
-                json_value = lisp_make_string(val_str);
-                p++; /* Skip '"' */
-            } else if (*p == '{') {
-                /* Nested object - simplified: return error for now */
-                return lisp_raise_error(L, "read-json: nested objects not yet supported");
-            } else if (*p == '[') {
-                /* Array - simplified: return error for now */
-                return lisp_raise_error(L, "read-json: arrays not yet supported");
-            } else if (strncmp(p, "true", 4) == 0) {
-                json_value = lisp_make_boolean(1);
-                p += 4;
-            } else if (strncmp(p, "false", 5) == 0) {
-                json_value = NIL;
-                p += 5;
-            } else if (strncmp(p, "null", 4) == 0) {
-                json_value = NIL;
-                p += 4;
-            } else if (isdigit(*p) || *p == '-') {
-                /* Number - simplified parsing */
-                const char *num_start = p;
-                while (*p && (isdigit(*p) || *p == '.' || *p == '-' || *p == '+' || *p == 'e' || *p == 'E')) {
-                    p++;
-                }
-                size_t num_len = p - num_start;
-                char *num_str = GC_malloc(num_len + 1);
-                memcpy(num_str, num_start, num_len);
-                num_str[num_len] = '\0';
-                if (strchr(num_str, '.') != NULL) {
-                    json_value = lisp_make_number(atof(num_str));
-                } else {
-                    json_value = lisp_make_integer(atoll(num_str));
-                }
-            } else {
-                return lisp_raise_typed(L, sym_reader_error, "read-json: unexpected character");
-            }
-
-            /* Store in hash table */
-            hash_table_set_entry(result, lisp_make_string(key), json_value);
-
-            /* Skip whitespace */
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
-                p++;
-            }
-            if (*p == ',') {
-                p++; /* Skip ',' */
-            } else if (*p != '}') {
-                return lisp_raise_typed(L, sym_reader_error, "read-json: expected ',' or '}'");
-            }
-        }
-        if (*p == '}') {
-            p++;
-        }
-    } else if (*p == '"') {
-        /* JSON string */
-        p++;
-        const char *str_start = p;
-        while (*p && *p != '"') {
-            if (*p == '\\' && *(p + 1)) {
-                p += 2;
-            } else {
-                p++;
-            }
-        }
-        if (*p != '"') {
-            return lisp_raise_typed(L, sym_reader_error, "read-json: unterminated string");
-        }
-        size_t str_len = p - str_start;
-        char *str = GC_malloc(str_len + 1);
-        memcpy(str, str_start, str_len);
-        str[str_len] = '\0';
-        result = lisp_make_string(str);
-        p++;
-    } else if (strncmp(p, "true", 4) == 0) {
-        result = lisp_make_boolean(1);
-    } else if (strncmp(p, "false", 5) == 0) {
-        result = NIL;
-    } else if (strncmp(p, "null", 4) == 0) {
-        result = NIL;
-    } else if (isdigit(*p) || *p == '-') {
-        /* Number */
-        const char *num_start = p;
-        while (*p && (isdigit(*p) || *p == '.' || *p == '-' || *p == '+' || *p == 'e' || *p == 'E')) {
-            p++;
-        }
-        size_t num_len = p - num_start;
-        char *num_str = GC_malloc(num_len + 1);
-        memcpy(num_str, num_start, num_len);
-        num_str[num_len] = '\0';
-        if (strchr(num_str, '.') != NULL) {
-            result = lisp_make_number(atof(num_str));
-        } else {
-            result = lisp_make_integer(atoll(num_str));
-        }
     } else {
-        return lisp_raise_typed(L, sym_reader_error, "read-json: unsupported JSON value type");
+        return lisp_raise_typed(L, sym_type_error,
+                                "read-json requires a file stream or input string port");
     }
 
+    JsonParser j = { L, buffer, 0, 0 };
+    json_skip_ws(&j);
+    if (*j.p == '\0')
+        return NIL; /* empty or whitespace-only input */
+    LispObject *result = json_parse_value(&j);
+    json_skip_ws(&j);
+    if (*j.p != '\0')
+        json_error_at(&j, "trailing content after the JSON value");
     return result;
 }
 

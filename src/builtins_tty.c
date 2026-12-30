@@ -667,7 +667,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
     for (;;) {
         if (L->interrupted) {
             L->interrupted = 0;
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         if (stdin_is_file ||
             (conin == INVALID_HANDLE_VALUE && stdin_pipe == INVALID_HANDLE_VALUE))
@@ -712,7 +712,7 @@ static LispObject *terminal_wait_handles(Lisp *L, long long timeout,
     for (;;) {
         if (L->interrupted) {
             L->interrupted = 0;
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         ensure_winch_handler();
         if (winch_flag) {
@@ -866,7 +866,7 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
     for (;;) {
         if (L->interrupted) {
             L->interrupted = 0;
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         if (win_input_pending())
             return lisp_intern(L, "input");
@@ -899,7 +899,7 @@ static LispObject *builtin_terminal_wait(Lisp *L, LispObject *args, Environment 
     for (;;) {
         if (L->interrupted) {
             L->interrupted = 0;
-            return lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         if (winch_flag) {
             winch_flag = 0;

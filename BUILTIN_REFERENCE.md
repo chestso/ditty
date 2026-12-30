@@ -141,6 +141,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `eval`
   - `exit`
   - `quit`
+  - `interrupt-error?`
 - [Hash Tables](#hash-tables)
   - `make-hash-table`
   - `hash-ref`
@@ -2414,7 +2415,9 @@ Test string equality.
 ## DNS
 
 Name resolution (the `dns` module). Granted by the host with
-`lisp_register_dns(L)`; the `ditty` CLI grants it by default.
+`lisp_register_dns(L, policy)`; the `ditty` CLI grants it by default.
+With the host policy `LISP_NET_PUBLIC_ONLY`, `dns:resolve` lists only
+public addresses; scripts cannot relax that floor.
 
 Answers are cached per interpreter: a fixed table of 8 entries with up to
 16 addresses each, keyed by host (case-insensitive) and port, expiring after
@@ -2762,10 +2765,28 @@ children. Clauses are tried in order and the first match wins.
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string                   |
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
+| `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL, `lisp_interrupt()`)  |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for
 `reader-error` catches `unclosed-input`; `error` catches everything.
+
+`interrupt-error` is the one type a catch-all should usually re-signal: it
+means the user asked to abort (Ctrl-C), not that the program failed. Test
+for it with `interrupt-error?`:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)     ; let the user's Ctrl-C through
+         (recover-from err))))
+```
+
+An interrupt unwinds like any other signal: `unwind-protect` cleanups run,
+and the next evaluation starts with the flag cleared. Unlike `exit` it is
+catchable, because a REPL or a long-running loop may want to report it and
+keep going; the predicate above is how a handler declines to swallow it.
 
 `unclosed-input` is what the reader signals for incomplete input. The REPL
 uses it to decide whether to keep reading another line; user code can catch
@@ -2903,7 +2924,7 @@ String containing the line (without newline), or `nil` at end-of-file.
 #### See Also
 
 - `write-line` - Write line to file
-- `read-sexp` - Read S-expressions from file
+- `read-sexp` - Read S-expressions from a stream or port
 
 ### `write-line`
 
@@ -3093,12 +3114,12 @@ empty or contains only whitespace and comments. Raises `reader-error`
 
 #### See Also
 
-- `read-sexp` - Read S-expressions from file
+- `read-sexp` - Read S-expressions from a stream or port
 - `eval` - Evaluate an expression
 
 ### `read-json`
 
-Read JSON from a file stream or input string port (basic parser).
+Read one JSON value from a file stream or input string port.
 
 #### Parameters
 
@@ -3109,29 +3130,38 @@ Read JSON from a file stream or input string port (basic parser).
 
 Lisp object representing JSON:
 
-- JSON object → hash table
-- JSON array → list (NOT YET SUPPORTED)
-- JSON string → string
+- JSON object → hash table with string keys (nested objects nest)
+- JSON array → list (`[]` is `nil`)
+- JSON string → string (escapes, including `\uXXXX` surrogate pairs, decoded)
 - JSON number → integer or float
 - JSON true → `#t`
 - JSON false/null → `nil`
 
+Empty or whitespace-only input returns `nil`.
+
+#### Errors
+
+Malformed input signals `reader-error` with the offending position; trailing
+content after the value is an error. Nesting is capped at 256 levels. An
+unpaired `\u` surrogate or an escaped NUL decodes as U+FFFD, since ditty
+strings are NUL-terminated UTF-8.
+
 #### Examples
 
 ```lisp
-(define obj (read-json (open-input-string "{\"name\": \"Alice\"}")))
-(hash-ref obj "name")  ; => "Alice"
+(define obj (read-json (open-input-string "{\"name\": \"Alice\", \"tags\": [\"a\", \"b\"]}")))
+(hash-ref obj "name")           ; => "Alice"
+(hash-ref obj "tags")           ; => ("a" "b")
+
+;; An HTTP response body (see the http module)
+(define r (http:request "https://example.com/api"))
+(read-json (open-input-string (alist-get 'body r)))
 
 ;; From an open file stream
 (define f (fs:open "data.json" "r"))
 (define data (read-json f))
 (close f)
 ```
-
-#### Limitations
-
-- Basic implementation: nested objects and arrays not yet supported
-- Only top-level objects work reliably
 
 #### See Also
 
@@ -4252,6 +4282,25 @@ the interpreter's cleanups. `quit` is an alias.
 
 Alias for `exit`. See `exit`.
 
+### `interrupt-error?`
+
+`(interrupt-error? value)`
+
+Returns `#t` when `value` is an error object of type `interrupt-error` —
+the signal raised when evaluation is interrupted (Ctrl-C in the REPL, or the
+host calling `lisp_interrupt()`), with the message `"Interrupted"`.
+
+Use it in a catch-all `condition-case` handler so the user's abort is not
+mistaken for a program failure:
+
+```lisp
+(condition-case err
+  (do-work)
+  (error (if (interrupt-error? err)
+           (signal err)
+         (recover-from err))))
+```
+
 ### Standard Library Aliases
 
 The following aliases are defined in the standard library via `defalias`. They resolve to the same function.
@@ -4481,7 +4530,10 @@ Useful for iterating over hash tables with association list functions.
 ## HTTP
 
 HTTP and HTTPS client requests (the `http` module). Granted by the host with
-`lisp_register_http(L)`; the `ditty` CLI grants it by default.
+`lisp_register_http(L, policy)`; the `ditty` CLI grants it by default.
+The host policy `LISP_NET_PUBLIC_ONLY` refuses private and loopback
+addresses on every request and stream; scripts can tighten but never relax
+it.
 
 Each interpreter owns one HTTP client wired to its DNS cache and default TLS
 trust configuration. Keep-alive is off: every request uses its own connection.
@@ -4518,10 +4570,12 @@ Perform an HTTP(S) request and collect the response.
   or `HEAD` without a body, otherwise 0. Only `GET`/`HEAD` without a body
   follow redirects; `:max-redirects` above 0 on other requests signals
   `network-error` `:protocol`. A `303` on `GET`/`HEAD` keeps its method.
-- `:max-body` (optional) - Cap on the collected response body in bytes
-  (default 4 MiB; 0 removes the cap). Ignored with `:output`.
+- `:max-body` (optional) - Cap on the collected response body in bytes:
+  a positive integer, or `nil` for no cap (default 4 MiB). Ignored with
+  `:output`.
 - `:public-only` (optional) - When truthy, refuse private and loopback
-  addresses.
+  addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
+  regardless of the value passed here.
 - `:secret-headers` (optional) - Extra header names (list of strings) that
   must be dropped on a cross-origin redirect, in addition to `Authorization`,
   `Cookie`, `Proxy-Authorization` and `Host`.
@@ -5514,7 +5568,9 @@ Result of calling `function` with the elements of `args` as arguments.
 ## Net
 
 TCP and TLS connections (the `net` module). Granted by the host with
-`lisp_register_net(L)`; the `ditty` CLI grants it by default.
+`lisp_register_net(L, policy)`; the `ditty` CLI grants it by default.
+The host policy `LISP_NET_PUBLIC_ONLY` refuses private and loopback
+addresses on every connect; scripts can tighten but never relax it.
 
 Connections are generic handles (`LISP_HANDLE`). A closed connection signals
 `network-error` with `error-data` `:closed`; network failures signal
@@ -5537,7 +5593,8 @@ Open a TCP connection, optionally upgrading it to TLS.
   (default: `host`).
 - `:ca` (optional) - Extra trust anchors as PEM text (string).
 - `:public-only` (optional) - When truthy, refuse private and loopback
-  addresses.
+  addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
+  regardless of the value passed here.
 - `:timeout` (optional) - Milliseconds for the whole call (default 30000).
 
 #### Returns
@@ -5654,6 +5711,10 @@ complete line arrived before the timeout (a partial line is kept for the next
 call), or `nil` at end of file. Lines are decoded lossily (invalid UTF-8 and
 NUL become U+FFFD) and capped at 64 KiB; a longer line closes the connection
 and signals `network-error` `:protocol`.
+
+Do not mix `net:read-line` with `net:read` on the same connection: after a
+timeout the partial line is held for the next `read-line` call, and a
+`net:read` in between takes only the socket bytes that follow it.
 
 #### Examples
 
@@ -5900,7 +5961,9 @@ Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
 Host modules granted by the host (for example `fs`, `os`, `tty`, `dns`,
-`net`, `http`) succeed here only when granted, without loading a file.
+`net`, `http`) succeed here only when granted, without loading a file; an
+ungranted one signals `package-error` ("module 'fs' is not granted by the
+host"), even if a file of the same name sits on the load path.
 Otherwise, searches the host-owned load path for the library file, loads it
 (which should call `provide`), and verifies the feature was provided.
 
@@ -5911,9 +5974,10 @@ qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 `require` searches only the host-owned load path, mirrored in the root
 binding of `*load-path*`: a list of directory strings searched in order
-(first match wins). Library names must be bare — no path separators, no
-`..`. There is no working-directory or environment-variable fallback: a
-core-only interpreter with an empty load path reaches no file.
+(first match wins). Library names must be bare — no path separators, and not
+ending in `..` (an interior `..` is an ordinary name). There is no
+working-directory or environment-variable fallback: a core-only interpreter
+with an empty load path reaches no file.
 
 The host sets the path with `lisp_set_load_path`. The `ditty` CLI derives it
 at startup from, in order:
@@ -6080,17 +6144,15 @@ Initially `nil`.
 ### `*load-path*`
 
 A list of directory strings that `require` searches (in order) for libraries.
-Populated at startup by the CLI from the entry script's directory,
-`DITTY_LISP_PATH`, and XDG data directories. In embedded use (no CLI) it
-starts as `nil` and `require` falls back to the environment-derived search.
-
-Mutating `*load-path*` at runtime is supported and affects subsequent
-`require` calls, so an application can add plugin or per-user library
-directories programmatically:
+Owned by the host: `lisp_set_load_path` sets it (the CLI derives it from the
+entry script's directory, `DITTY_LISP_PATH` and XDG data directories at
+startup). In embedded use it starts as `nil` and `require` finds nothing
+until the host sets a path. Lisp can read it, but `set!` on the root binding
+signals `program-error`; use `fs:add-load-path` to prepend a directory:
 
 ```lisp
-(set! *load-path* (cons "/path/to/plugins" *load-path*))
-(require 'my-plugin) ; now searches /path/to/plugins
+(fs:add-load-path "/path/to/plugins")
+(require 'my-plugin) ; now searches /path/to/plugins first
 ```
 
 ```lisp
@@ -8178,6 +8240,8 @@ so it can be loaded with `require`:
   reader, `tty:wait` or `:on-start` unwinds the loop (running its
   cleanups) to the loop's own `condition-case`, which returns the error
   object. The loop never prints an error and never exits the process.
+  `interrupt-error` (the user's Ctrl-C) is the exception: it is re-signaled
+  instead of being returned, so an abort reaches the host.
 
 #### Public symbols exported from the `terminal` package
 

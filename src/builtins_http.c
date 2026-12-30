@@ -23,6 +23,11 @@
 #define HTTP_LISP_DEFAULT_TIMEOUT_MS 30000
 #define HTTP_LISP_STREAM_TYPE        "http-stream"
 
+/* The public policy bit in lisp.h and the transport's must be the same bit:
+ * the host floor is OR-ed straight into HttpRequestOptions.connect_policy. */
+_Static_assert(LISP_NET_PUBLIC_ONLY == HTTP_CONNECT_POLICY_PUBLIC_ONLY,
+               "LISP_NET_PUBLIC_ONLY must match HTTP_CONNECT_POLICY_PUBLIC_ONLY");
+
 /* ---------------------------------------------------------------- */
 /* Per-interpreter HTTP client                                      */
 /* ---------------------------------------------------------------- */
@@ -244,13 +249,20 @@ static void parse_http_options(Lisp *L, LispObject *rest, int streaming,
             o->max_redirects = n;
             o->max_redirects_set = 1;
         } else if (!streaming && kw_is(kw, ":max-body")) {
-            long long n = need_int(L, value, who,
-                                   ":max-body must be an integer");
-            if (n < 0 ||
-                (unsigned long long)n > (unsigned long long)SIZE_MAX)
-                raise_program(L, who,
-                              ":max-body must be a non-negative integer");
-            o->max_body = (unsigned long long)n;
+            /* nil removes the cap; a positive integer caps at that many
+             * bytes. Omitted keeps the 4 MiB default. (0 cannot express a
+             * zero cap: the C layer reads body_max 0 as "default".) */
+            if (value == NIL) {
+                o->max_body = HTTP_BODY_MAX_UNCAPPED;
+            } else {
+                long long n = need_int(L, value, who,
+                                       ":max-body must be an integer or nil");
+                if (n <= 0 ||
+                    (unsigned long long)n > (unsigned long long)SIZE_MAX)
+                    raise_program(L, who,
+                                  ":max-body must be a positive integer or nil");
+                o->max_body = (unsigned long long)n;
+            }
             o->max_body_set = 1;
         } else if (kw_is(kw, ":public-only")) {
             o->public_only = lisp_is_truthy(value);
@@ -341,7 +353,8 @@ static int default_max_redirects(const HttpOptions *o)
     return (get_or_head && o->body_len == 0) ? 5 : 0;
 }
 
-static void fill_request_options(HttpRequestOptions *ro, const HttpOptions *o,
+static void fill_request_options(Lisp *L, HttpRequestOptions *ro,
+                                 const HttpOptions *o,
                                  const HttpRequestHeader *headers,
                                  size_t n_headers, int streaming)
 {
@@ -353,13 +366,13 @@ static void fill_request_options(HttpRequestOptions *ro, const HttpOptions *o,
     ro->body = o->body;
     ro->body_len = o->body_len;
     if (o->max_body_set)
-        ro->body_max = o->max_body == 0
-                           ? HTTP_BODY_MAX_UNCAPPED
-                           : (size_t)o->max_body;
+        ro->body_max = (size_t)o->max_body;
     ro->body_truncate = 0;
     ro->timeout_ms = (int)o->timeout_ms;
+    /* The host's policy floor cannot be relaxed by the script. */
     ro->connect_policy =
-        o->public_only ? HTTP_CONNECT_POLICY_PUBLIC_ONLY : 0;
+        (o->public_only ? HTTP_CONNECT_POLICY_PUBLIC_ONLY : 0) |
+        L->net_policy;
     ro->max_redirects = o->max_redirects_set ? (int)o->max_redirects
                                              : default_max_redirects(o);
     ro->stream = streaming;
@@ -566,7 +579,7 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
         return lisp_raise_error(L, "out of memory");
 
     HttpRequestOptions ro;
-    fill_request_options(&ro, &o, headers, n_headers, output_active);
+    fill_request_options(L, &ro, &o, headers, n_headers, output_active);
     HttpCallbacks cb;
     memset(&cb, 0, sizeof(cb));
     if (output_active) {
@@ -583,14 +596,14 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
         if (L->interrupted) {
             L->interrupted = 0;
             http_request_free(req);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         st = http_request_step(req);
         if (st != HTTP_PENDING)
             break;
         if (request_wait_once(L, req) < 0) {
             http_request_free(req);
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
     }
 
@@ -796,7 +809,7 @@ static LispObject *builtin_http_open(Lisp *L, LispObject *args,
     s->binary = o.binary;
 
     HttpRequestOptions ro;
-    fill_request_options(&ro, &o, headers, n_headers, 1);
+    fill_request_options(L, &ro, &o, headers, n_headers, 1);
     HttpCallbacks cb;
     memset(&cb, 0, sizeof(cb));
     cb.userdata = s;
@@ -840,7 +853,7 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
             stream_raise(L, s);
         if (L->interrupted) {
             L->interrupted = 0;
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         HttpStatus st = http_request_step(s->req);
         if (http_request_head(s->req) != NULL)
@@ -858,7 +871,7 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
                          "http:response: response has no head");
         }
         if (request_wait_once(L, s->req) < 0)
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
     return build_result(L, s->req, 0, NIL);
 }
@@ -924,7 +937,7 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
         }
         if (L->interrupted) {
             L->interrupted = 0;
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
         }
         HttpStatus st = http_request_step(s->req);
         if (st != HTTP_PENDING) {
@@ -937,7 +950,7 @@ static LispObject *builtin_http_read(Lisp *L, LispObject *args,
             continue;
         }
         if (request_wait_once(L, s->req) < 0)
-            lisp_raise_error(L, "Interrupted");
+            lisp_check_interrupt(L);
     }
 }
 
@@ -970,10 +983,11 @@ static const LispExport http_exports[] = {
     { NULL, NULL, NULL },
 };
 
-void lisp_register_http(Lisp *L)
+void lisp_register_http(Lisp *L, unsigned policy)
 {
     if (!L)
         return;
+    L->net_policy |= policy & LISP_NET_PUBLIC_ONLY;
     L->wait_handles = lisp_wait_handles;
     lisp_define_module(L, "http", http_exports);
 }

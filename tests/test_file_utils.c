@@ -156,6 +156,10 @@ static int build_fixtures(void)
     if (write_file(tmp, "(provide 'mod)\n") != 0)
         return -1;
 
+    snprintf(tmp, sizeof(tmp), "%s/sibling/foo..bar.lisp", g_fixture_dir);
+    if (write_file(tmp, "(provide 'foo..bar)\n") != 0)
+        return -1;
+
     return 0;
 }
 
@@ -219,6 +223,12 @@ static void test_resolve_library_in_dirs(void)
     ASSERT_NULL(r, "name with backslash is refused");
     r = file_resolve_library_in_dirs("..", dirs, 1, resolved, sizeof(resolved));
     ASSERT_NULL(r, "name .. is refused");
+    r = file_resolve_library_in_dirs("dir..", dirs, 1, resolved, sizeof(resolved));
+    ASSERT_NULL(r, "name ending in .. is refused");
+    r = file_resolve_library_in_dirs("foo..bar", dirs, 1, resolved,
+                                     sizeof(resolved));
+    ASSERT_TRUE(r && strstr(r, "foo..bar.lisp") != NULL,
+                "an interior .. is an ordinary library name");
 
     /* Empty string entries are skipped (not crashed on) */
     const char *mixed[3] = { "", dir, "" };
