@@ -4523,8 +4523,9 @@ Perform an HTTP(S) request and collect the response.
   or `HEAD` without a body, otherwise 0. Only `GET`/`HEAD` without a body
   follow redirects; `:max-redirects` above 0 on other requests signals
   `network-error` `:protocol`. A `303` on `GET`/`HEAD` keeps its method.
-- `:max-body` (optional) - Cap on the collected response body in bytes
-  (default 4 MiB; 0 removes the cap). Ignored with `:output`.
+- `:max-body` (optional) - Cap on the collected response body in bytes:
+  a positive integer, or `nil` for no cap (default 4 MiB). Ignored with
+  `:output`.
 - `:public-only` (optional) - When truthy, refuse private and loopback
   addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
   regardless of the value passed here.

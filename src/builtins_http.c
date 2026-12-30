@@ -249,13 +249,20 @@ static void parse_http_options(Lisp *L, LispObject *rest, int streaming,
             o->max_redirects = n;
             o->max_redirects_set = 1;
         } else if (!streaming && kw_is(kw, ":max-body")) {
-            long long n = need_int(L, value, who,
-                                   ":max-body must be an integer");
-            if (n < 0 ||
-                (unsigned long long)n > (unsigned long long)SIZE_MAX)
-                raise_program(L, who,
-                              ":max-body must be a non-negative integer");
-            o->max_body = (unsigned long long)n;
+            /* nil removes the cap; a positive integer caps at that many
+             * bytes. Omitted keeps the 4 MiB default. (0 cannot express a
+             * zero cap: the C layer reads body_max 0 as "default".) */
+            if (value == NIL) {
+                o->max_body = HTTP_BODY_MAX_UNCAPPED;
+            } else {
+                long long n = need_int(L, value, who,
+                                       ":max-body must be an integer or nil");
+                if (n <= 0 ||
+                    (unsigned long long)n > (unsigned long long)SIZE_MAX)
+                    raise_program(L, who,
+                                  ":max-body must be a positive integer or nil");
+                o->max_body = (unsigned long long)n;
+            }
             o->max_body_set = 1;
         } else if (kw_is(kw, ":public-only")) {
             o->public_only = lisp_is_truthy(value);
@@ -359,9 +366,7 @@ static void fill_request_options(Lisp *L, HttpRequestOptions *ro,
     ro->body = o->body;
     ro->body_len = o->body_len;
     if (o->max_body_set)
-        ro->body_max = o->max_body == 0
-                           ? HTTP_BODY_MAX_UNCAPPED
-                           : (size_t)o->max_body;
+        ro->body_max = (size_t)o->max_body;
     ro->body_truncate = 0;
     ro->timeout_ms = (int)o->timeout_ms;
     /* The host's policy floor cannot be relaxed by the script. */
