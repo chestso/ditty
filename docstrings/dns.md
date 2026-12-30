@@ -1,7 +1,9 @@
 # DNS
 
 Name resolution (the `dns` module). Granted by the host with
-`lisp_register_dns(L)`; the `ditty` CLI grants it by default.
+`lisp_register_dns(L, policy)`; the `ditty` CLI grants it by default.
+With the host policy `LISP_NET_PUBLIC_ONLY`, `dns:resolve` lists only
+public addresses; scripts cannot relax that floor.
 
 Answers are cached per interpreter: a fixed table of 8 entries with up to
 16 addresses each, keyed by host (case-insensitive) and port, expiring after

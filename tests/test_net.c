@@ -146,7 +146,7 @@ static void test_net_closed_handle_signals(void)
 {
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     LispObject *h = lisp_make_handle(L, "net-connection", NULL, NULL);
     env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "c")), h, pkg_user);
 
@@ -166,7 +166,7 @@ static void test_net_wait_validation(void)
 {
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
 
     ASSERT_EQ(eval_ok(L, "(bound? 'net:wait)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(L, "(string? (documentation 'net:wait))"), LISP_TRUE);
@@ -206,7 +206,7 @@ static void test_net_grant_and_tls_config(void)
     Lisp *granted = lisp_new();
     ASSERT_NOT_NULL(plain);
     ASSERT_NOT_NULL(granted);
-    lisp_register_net(granted);
+    lisp_register_net(granted, 0);
 
     ASSERT_EQ(eval_ok(plain, "(bound? 'net:connect)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(bound? 'net:connect)"), LISP_TRUE);
@@ -383,7 +383,7 @@ static void test_plain_loopback(void)
     Server srv = server_start(handler_plain);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
 
     LispObject *out = eval_ok(
@@ -473,7 +473,7 @@ static void test_net_wait_two_connections(void)
     Server sb = server_start(handler_wait_b);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "porta", sa.port);
     define_int(L, "portb", sb.port);
 
@@ -558,7 +558,7 @@ static void test_terminal_loop_key_during_slow_response(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     lisp_register_tty(L);
     const char *lisp_dir = DITTY_TEST_SRCDIR "/lisp";
     lisp_set_load_path(L, &lisp_dir, 1);
@@ -612,7 +612,7 @@ static void test_connection_gc_finalizer(void)
     Server srv = server_start(handler_wait_eof);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
     LispObject *out = eval_ok(
         L,
@@ -645,7 +645,7 @@ static void test_read_timeouts(void)
     Server srv = server_start(handler_silent);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     define_int(L, "port", srv.port);
 
     LispObject *out = eval_ok(
@@ -710,7 +710,7 @@ static void test_starttls_injection_guards(void)
     Server srv = server_start(handler_inject_leftover);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
     lisp_register_os(L);
     define_int(L, "port", srv.port);
     LispObject *out = eval_ok(
@@ -906,7 +906,7 @@ static void test_net_tls_connect_and_starttls(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_net(L);
+    lisp_register_net(L, 0);
 
     /* Direct TLS connect with in-memory :ca PEM text. */
     TlsServer srv = tls_server_start(cert, key, "secure\r\n");

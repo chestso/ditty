@@ -475,6 +475,10 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
     if (use_tls && ditty_tls_backend() == NULL)
         return net_raise(L, ":tls", "TLS support is not compiled in");
 
+    /* The host's policy floor cannot be relaxed by the script. */
+    if (L->net_policy & LISP_NET_PUBLIC_ONLY)
+        public_only = 1;
+
     char host[NET_HOST_MAX];
     if (encode_host_name(host_in, host, sizeof(host)) != 0)
         return net_raisef(L, ":dns", "DNS: %s: invalid host name", host_in);
@@ -1100,10 +1104,11 @@ static const LispExport net_exports[] = {
     { NULL, NULL, NULL },
 };
 
-void lisp_register_net(Lisp *L)
+void lisp_register_net(Lisp *L, unsigned policy)
 {
     if (!L)
         return;
+    L->net_policy |= policy & LISP_NET_PUBLIC_ONLY;
     L->wait_handles = lisp_wait_handles;
     lisp_define_module(L, "net", net_exports);
 }

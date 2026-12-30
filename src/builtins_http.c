@@ -23,6 +23,11 @@
 #define HTTP_LISP_DEFAULT_TIMEOUT_MS 30000
 #define HTTP_LISP_STREAM_TYPE        "http-stream"
 
+/* The public policy bit in lisp.h and the transport's must be the same bit:
+ * the host floor is OR-ed straight into HttpRequestOptions.connect_policy. */
+_Static_assert(LISP_NET_PUBLIC_ONLY == HTTP_CONNECT_POLICY_PUBLIC_ONLY,
+               "LISP_NET_PUBLIC_ONLY must match HTTP_CONNECT_POLICY_PUBLIC_ONLY");
+
 /* ---------------------------------------------------------------- */
 /* Per-interpreter HTTP client                                      */
 /* ---------------------------------------------------------------- */
@@ -341,7 +346,8 @@ static int default_max_redirects(const HttpOptions *o)
     return (get_or_head && o->body_len == 0) ? 5 : 0;
 }
 
-static void fill_request_options(HttpRequestOptions *ro, const HttpOptions *o,
+static void fill_request_options(Lisp *L, HttpRequestOptions *ro,
+                                 const HttpOptions *o,
                                  const HttpRequestHeader *headers,
                                  size_t n_headers, int streaming)
 {
@@ -358,8 +364,10 @@ static void fill_request_options(HttpRequestOptions *ro, const HttpOptions *o,
                            : (size_t)o->max_body;
     ro->body_truncate = 0;
     ro->timeout_ms = (int)o->timeout_ms;
+    /* The host's policy floor cannot be relaxed by the script. */
     ro->connect_policy =
-        o->public_only ? HTTP_CONNECT_POLICY_PUBLIC_ONLY : 0;
+        (o->public_only ? HTTP_CONNECT_POLICY_PUBLIC_ONLY : 0) |
+        L->net_policy;
     ro->max_redirects = o->max_redirects_set ? (int)o->max_redirects
                                              : default_max_redirects(o);
     ro->stream = streaming;
@@ -566,7 +574,7 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
         return lisp_raise_error(L, "out of memory");
 
     HttpRequestOptions ro;
-    fill_request_options(&ro, &o, headers, n_headers, output_active);
+    fill_request_options(L, &ro, &o, headers, n_headers, output_active);
     HttpCallbacks cb;
     memset(&cb, 0, sizeof(cb));
     if (output_active) {
@@ -796,7 +804,7 @@ static LispObject *builtin_http_open(Lisp *L, LispObject *args,
     s->binary = o.binary;
 
     HttpRequestOptions ro;
-    fill_request_options(&ro, &o, headers, n_headers, 1);
+    fill_request_options(L, &ro, &o, headers, n_headers, 1);
     HttpCallbacks cb;
     memset(&cb, 0, sizeof(cb));
     cb.userdata = s;
@@ -970,10 +978,11 @@ static const LispExport http_exports[] = {
     { NULL, NULL, NULL },
 };
 
-void lisp_register_http(Lisp *L)
+void lisp_register_http(Lisp *L, unsigned policy)
 {
     if (!L)
         return;
+    L->net_policy |= policy & LISP_NET_PUBLIC_ONLY;
     L->wait_handles = lisp_wait_handles;
     lisp_define_module(L, "http", http_exports);
 }

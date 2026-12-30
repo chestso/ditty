@@ -129,27 +129,37 @@ void lisp_register_os(Lisp *L);
 /* Grant the `tty` module: raw mode, terminal input/output, tty:wait. */
 void lisp_register_tty(Lisp *L);
 
+/* Host connect-policy bits for the dns/net/http grants. PUBLIC_ONLY refuses
+ * loopback, private and link-local addresses. The policy is a floor the host
+ * sets at grant time: scripts can tighten it per call (`:public-only`) but
+ * never relax it. Bits accumulate across grants; nothing removes them. */
+#define LISP_NET_PUBLIC_ONLY 0x1u
+
 /* Per-interpreter name-resolution cache, created on first use. */
 struct DittyDns;
 struct DittyDns *lisp_dns(Lisp *L);
-/* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. */
-void lisp_register_dns(Lisp *L);
+/* Grant the `dns` module: dns:resolve, dns:flush, dns:public?. With
+ * LISP_NET_PUBLIC_ONLY, dns:resolve lists only public addresses. */
+void lisp_register_dns(Lisp *L, unsigned policy);
 
 /* Per-interpreter default TLS trust config (system anchors + DITTY_TLS_CA_FILE),
  * created on first use; NULL on failure with the reason in `err`. */
 struct DittyTlsConfig;
 struct DittyTlsConfig *lisp_tls_config(Lisp *L, char *err, size_t errcap);
 /* Grant the `net` module: net:connect, net:write, net:read, net:read-line,
- * net:start-tls, net:close, net:connection?, net:tls-backend, net:wait. */
-void lisp_register_net(Lisp *L);
+ * net:start-tls, net:close, net:connection?, net:tls-backend, net:wait.
+ * LISP_NET_PUBLIC_ONLY applies to every net:connect, whatever the script
+ * passes for :public-only. */
+void lisp_register_net(Lisp *L, unsigned policy);
 
 /* Per-interpreter HTTP client (created on first use; uses the interpreter's
  * DNS cache and default TLS config). */
 struct HttpClient;
 struct HttpClient *lisp_http_client(Lisp *L);
 /* Grant the `http` module: http:request, http:open, http:response, http:read,
- * http:close. */
-void lisp_register_http(Lisp *L);
+ * http:close. LISP_NET_PUBLIC_ONLY applies to every request and stream,
+ * whatever the script passes for :public-only. */
+void lisp_register_http(Lisp *L, unsigned policy);
 
 /* Boxed-out info structs — separately allocated to keep sizeof(LispObject)
  * small (~24 bytes instead of ~80). Heap-only; immediates never reach them. */
@@ -366,6 +376,7 @@ struct Lisp
     void *output_data;
     int exit_pending; /* lisp_exit in flight: unwinding to the try boundary */
     int exit_code;
+    unsigned net_policy; /* host connect-policy floor (LISP_NET_* bits) */
     struct DittyDns *dns;                /* Name-resolution cache (lazy; owned by Lisp) */
     void (*dns_destroy)(void *);         /* frees dns; keeps core from linking dns.o */
     struct DittyTlsConfig *tls_config;   /* Default TLS trust config (lazy; owned) */

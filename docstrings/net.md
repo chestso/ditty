@@ -1,7 +1,9 @@
 # Net
 
 TCP and TLS connections (the `net` module). Granted by the host with
-`lisp_register_net(L)`; the `ditty` CLI grants it by default.
+`lisp_register_net(L, policy)`; the `ditty` CLI grants it by default.
+The host policy `LISP_NET_PUBLIC_ONLY` refuses private and loopback
+addresses on every connect; scripts can tighten but never relax it.
 
 Connections are generic handles (`LISP_HANDLE`). A closed connection signals
 `network-error` with `error-data` `:closed`; network failures signal
@@ -24,7 +26,8 @@ Open a TCP connection, optionally upgrading it to TLS.
   (default: `host`).
 - `:ca` (optional) - Extra trust anchors as PEM text (string).
 - `:public-only` (optional) - When truthy, refuse private and loopback
-  addresses.
+  addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
+  regardless of the value passed here.
 - `:timeout` (optional) - Milliseconds for the whole call (default 30000).
 
 ### Returns

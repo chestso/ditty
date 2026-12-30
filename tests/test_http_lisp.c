@@ -66,7 +66,7 @@ static void test_http_grant_and_validation(void)
     Lisp *granted = lisp_new();
     ASSERT_NOT_NULL(plain);
     ASSERT_NOT_NULL(granted);
-    lisp_register_http(granted);
+    lisp_register_http(granted, 0);
 
     ASSERT_EQ(eval_ok(plain, "(bound? 'http:request)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:request)"), LISP_TRUE);
@@ -163,7 +163,7 @@ static void test_http_grant_and_validation(void)
     /* lisp_free() closes an open stream before destroying the client. */
     Lisp *leak = lisp_new();
     ASSERT_NOT_NULL(leak);
-    lisp_register_http(leak);
+    lisp_register_http(leak, 0);
     LispObject *stream_obj =
         eval_ok(leak, "(http:open \"http://127.0.0.1:1/\")");
     ASSERT_EQ(LISP_TYPE(stream_obj), LISP_HANDLE);
@@ -408,7 +408,7 @@ static void test_http_request_loopback_text(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/api?x=1", srv.port);
     define_string(L, "url", url);
@@ -456,7 +456,7 @@ static void test_http_request_binary_and_output(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     lisp_register_fs(L);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/bin", srv.port);
@@ -546,7 +546,7 @@ static void test_http_request_status_and_body_limit(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/missing", srv.port);
     define_string(L, "url", url);
@@ -611,7 +611,7 @@ static void test_http_stream_split_utf8(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/split", srv.port);
     define_string(L, "url", url);
@@ -660,7 +660,7 @@ static void test_http_stream_early_close(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/early", srv.port);
     define_string(L, "url", url);
@@ -738,7 +738,7 @@ static void test_http_redirect_and_secret_headers(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
+    lisp_register_http(L, 0);
     define_string(L, "url1", url1);
     define_string(L, "url2", url2);
 
@@ -780,8 +780,8 @@ static void test_http_stream_net_wait(void)
 
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
-    lisp_register_http(L);
-    lisp_register_net(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
     char url[128];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/wait", srv.port);
     define_string(L, "url", url);

@@ -1,7 +1,10 @@
 # HTTP
 
 HTTP and HTTPS client requests (the `http` module). Granted by the host with
-`lisp_register_http(L)`; the `ditty` CLI grants it by default.
+`lisp_register_http(L, policy)`; the `ditty` CLI grants it by default.
+The host policy `LISP_NET_PUBLIC_ONLY` refuses private and loopback
+addresses on every request and stream; scripts can tighten but never relax
+it.
 
 Each interpreter owns one HTTP client wired to its DNS cache and default TLS
 trust configuration. Keep-alive is off: every request uses its own connection.
@@ -41,7 +44,8 @@ Perform an HTTP(S) request and collect the response.
 - `:max-body` (optional) - Cap on the collected response body in bytes
   (default 4 MiB; 0 removes the cap). Ignored with `:output`.
 - `:public-only` (optional) - When truthy, refuse private and loopback
-  addresses.
+  addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
+  regardless of the value passed here.
 - `:secret-headers` (optional) - Extra header names (list of strings) that
   must be dropped on a cross-origin redirect, in addition to `Authorization`,
   `Cookie`, `Proxy-Authorization` and `Host`.

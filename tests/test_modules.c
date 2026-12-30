@@ -85,7 +85,7 @@ static void test_dns_grant_and_network_error(void)
     Lisp *plain = lisp_new();
     ASSERT_NOT_NULL(L);
     ASSERT_NOT_NULL(plain);
-    lisp_register_dns(L);
+    lisp_register_dns(L, 0);
 
     ASSERT_TRUE(lisp_dns(L) != NULL);
     ASSERT_EQ(lisp_dns(L), lisp_dns(L));
@@ -153,6 +153,76 @@ static void test_dns_grant_and_network_error(void)
 
     lisp_free(L);
     lisp_free(plain);
+}
+
+/* The host's connect-policy floor: scripts can tighten but never relax it.
+ * Refusal happens at the address filter, so no server is needed. */
+static void test_policy_floor(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    LispObject *out = NULL;
+
+    /* A PUBLIC_ONLY dns grant does not even list private addresses. */
+    lisp_register_dns(L, LISP_NET_PUBLIC_ONLY);
+    ASSERT_EQ(lisp_try_eval_string(L, "(dns:resolve \"127.0.0.1\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L, "(dns:resolve \"127.0.0.1\" :family :v4)", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+    /* The predicate itself is unaffected. */
+    ASSERT_EQ(lisp_try_eval_string(L, "(dns:public? \"127.0.0.1\")", &out),
+              LISP_OK);
+    ASSERT_EQ(out, NIL);
+    lisp_free(L);
+
+    /* Policy bits accumulate across grants: net granted unrestricted, then
+     * http granted PUBLIC_ONLY, floors net too. */
+    L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    lisp_register_http(L, LISP_NET_PUBLIC_ONLY);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e (net:connect \"127.0.0.1\" 80 "
+                  "                                :public-only nil) "
+                  "  (network-error (error-data e)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, lisp_make_keyword(L, ":socket"));
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e (http:request \"http://127.0.0.1:1/\") "
+                  "  (network-error (error-data e)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, lisp_make_keyword(L, ":socket"));
+    /* A stream fails at its first pull, not at http:open. */
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e "
+                  "    (http:response (http:open \"http://127.0.0.1:1/\")) "
+                  "  (network-error (error-data e)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, lisp_make_keyword(L, ":socket"));
+    lisp_free(L);
+
+    /* Without a floor the script can still tighten per call. */
+    L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(condition-case e (net:connect \"127.0.0.1\" 80 "
+                  "                                :public-only #t) "
+                  "  (network-error (error-data e)))",
+                  &out),
+              LISP_OK);
+    ASSERT_EQ(out, lisp_make_keyword(L, ":socket"));
+    lisp_free(L);
 }
 
 static void test_addr_format_parse_and_dns_resolve(void)
@@ -524,6 +594,7 @@ int main(void)
     printf("test_modules:\n");
     RUN_TEST(test_define_module_binds_qualified_only);
     RUN_TEST(test_dns_grant_and_network_error);
+    RUN_TEST(test_policy_floor);
     RUN_TEST(test_addr_format_parse_and_dns_resolve);
     RUN_TEST(test_package_completion_and_per_binding_docs);
     RUN_TEST(test_core_only_reaches_nothing);
