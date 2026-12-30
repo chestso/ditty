@@ -115,9 +115,10 @@ qualified name (`net:connect`) or `(use-package 'net)` for unqualified access.
 
 `require` searches only the host-owned load path, mirrored in the root
 binding of `*load-path*`: a list of directory strings searched in order
-(first match wins). Library names must be bare — no path separators, no
-`..`. There is no working-directory or environment-variable fallback: a
-core-only interpreter with an empty load path reaches no file.
+(first match wins). Library names must be bare — no path separators, and not
+ending in `..` (an interior `..` is an ordinary name). There is no
+working-directory or environment-variable fallback: a core-only interpreter
+with an empty load path reaches no file.
 
 The host sets the path with `lisp_set_load_path`. The `ditty` CLI derives it
 at startup from, in order:

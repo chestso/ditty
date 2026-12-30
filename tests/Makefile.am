@@ -33,7 +33,10 @@ test_sf_kind_LDADD = \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
 
-test_file_utils_SOURCES = test_file_utils.c
+# file_utils.c is compiled into this binary directly (like test_addr_cache's
+# addr_cache.c): the test exercises the real resolver, not a stale copy in
+# libditty.a that an incremental tests-only build would not relink.
+test_file_utils_SOURCES = test_file_utils.c ../src/file_utils.c
 test_file_utils_CPPFLAGS = \
     -I$(top_srcdir)/include \
     -I$(top_srcdir)/src \
@@ -41,7 +44,6 @@ test_file_utils_CPPFLAGS = \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
 test_file_utils_LDADD = \
-    $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
 

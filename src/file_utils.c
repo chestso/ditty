@@ -586,16 +586,20 @@ const char *file_dirname(const char *path, char *buf, size_t size)
     return buf;
 }
 
-/* A library name is a bare name: no path separators and no "..". */
+/* A library name is a bare name: no path separators, and it must not end in
+ * ".." (that suffix would climb out of the directory). Interior ".." is
+ * harmless ("foo..bar" is an ordinary name); the earlier blanket ban on any
+ * ".." substring refused legitimate names without making anything safer. */
 static int library_name_is_bare(const char *name)
 {
     if (!name || !name[0])
         return 0;
 
+    size_t len = strlen(name);
+    if (len >= 2 && strcmp(name + len - 2, "..") == 0)
+        return 0; /* name or name/.. would climb out of the directory */
     for (const char *p = name; *p; p++) {
         if (*p == '/' || *p == '\\')
-            return 0;
-        if (p[0] == '.' && p[1] == '.')
             return 0;
     }
     return 1;
