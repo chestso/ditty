@@ -454,6 +454,41 @@ static void test_core_only_reaches_nothing(void)
     lisp_free(L);
 }
 
+/* An ungranted grant module fails clearly and cannot be satisfied by a
+ * load-path file of the same name. */
+static void test_require_ungranted_module(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_fs(L); /* fs granted; dns not */
+    LispObject *out = NULL;
+
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'fs)", &out), LISP_OK);
+    ASSERT_EQ(lisp_try_eval_string(L, "(require 'dns)", &out), LISP_SIGNALED);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_package_error);
+    ASSERT_NOT_NULL(LISP_ERROR_MESSAGE(out));
+    ASSERT_TRUE(strstr(LISP_ERROR_MESSAGE(out), "not granted") != NULL);
+
+    /* A file named fs.lisp on the load path does not grant the module. */
+    FILE *f = fopen("fs.lisp", "w");
+    ASSERT_NOT_NULL(f);
+    fputs("(provide 'fs)\n", f);
+    fclose(f);
+    const char *dirs[] = { "." };
+    lisp_set_load_path(L, dirs, 1);
+    Lisp *G = lisp_new(); /* no grants at all */
+    ASSERT_NOT_NULL(G);
+    lisp_set_load_path(G, dirs, 1);
+    ASSERT_EQ(lisp_try_eval_string(G, "(require 'fs)", &out), LISP_SIGNALED);
+    ASSERT_EQ(LISP_ERROR_TYPE(out), sym_package_error);
+    ASSERT_EQ(lisp_try_eval_string(G, "(bound? 'fs:open)", &out), LISP_OK);
+    ASSERT_EQ(out, NIL);
+    remove("fs.lisp");
+
+    lisp_free(G);
+    lisp_free(L);
+}
+
 static void test_exit_unwinds_with_cleanups(void)
 {
     Lisp *L = lisp_new();
@@ -598,6 +633,7 @@ int main(void)
     RUN_TEST(test_addr_format_parse_and_dns_resolve);
     RUN_TEST(test_package_completion_and_per_binding_docs);
     RUN_TEST(test_core_only_reaches_nothing);
+    RUN_TEST(test_require_ungranted_module);
     RUN_TEST(test_exit_unwinds_with_cleanups);
     RUN_TEST(test_output_redirect);
     RUN_TEST(test_load_path_host_owned);

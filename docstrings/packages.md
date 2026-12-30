@@ -102,7 +102,9 @@ Load a library if it has not already been loaded.
 
 Checks if the feature is already in `*features*`. If so, returns immediately.
 Host modules granted by the host (for example `fs`, `os`, `tty`, `dns`,
-`net`, `http`) succeed here only when granted, without loading a file.
+`net`, `http`) succeed here only when granted, without loading a file; an
+ungranted one signals `package-error` ("module 'fs' is not granted by the
+host"), even if a file of the same name sits on the load path.
 Otherwise, searches the host-owned load path for the library file, loads it
 (which should call `provide`), and verifies the feature was provided.
 
@@ -282,17 +284,15 @@ Initially `nil`.
 ## `*load-path*`
 
 A list of directory strings that `require` searches (in order) for libraries.
-Populated at startup by the CLI from the entry script's directory,
-`DITTY_LISP_PATH`, and XDG data directories. In embedded use (no CLI) it
-starts as `nil` and `require` falls back to the environment-derived search.
-
-Mutating `*load-path*` at runtime is supported and affects subsequent
-`require` calls, so an application can add plugin or per-user library
-directories programmatically:
+Owned by the host: `lisp_set_load_path` sets it (the CLI derives it from the
+entry script's directory, `DITTY_LISP_PATH` and XDG data directories at
+startup). In embedded use it starts as `nil` and `require` finds nothing
+until the host sets a path. Lisp can read it, but `set!` on the root binding
+signals `program-error`; use `fs:add-load-path` to prepend a directory:
 
 ```lisp
-(set! *load-path* (cons "/path/to/plugins" *load-path*))
-(require 'my-plugin) ; now searches /path/to/plugins
+(fs:add-load-path "/path/to/plugins")
+(require 'my-plugin) ; now searches /path/to/plugins first
 ```
 
 ```lisp
