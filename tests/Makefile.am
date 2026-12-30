@@ -76,7 +76,6 @@ test_interpreters_CPPFLAGS = \
     -I$(top_srcdir)/include \
     -I$(top_srcdir)/src \
     -I$(top_builddir)/src \
-    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
 test_interpreters_LDADD = \
@@ -314,6 +313,7 @@ TESTS = \
     basic/hash_tables.lisp \
     basic/integer_ops.lisp \
     basic/integers.lisp \
+    basic/json.lisp \
     basic/keywords.lisp \
     basic/length.lisp \
     basic/list_cxr.lisp \
@@ -455,6 +455,7 @@ EXTRA_DIST = \
     basic/hash_tables.lisp \
     basic/integer_ops.lisp \
     basic/integers.lisp \
+    basic/json.lisp \
     basic/keywords.lisp \
     basic/length.lisp \
     basic/list_cxr.lisp \

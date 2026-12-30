@@ -3119,7 +3119,7 @@ empty or contains only whitespace and comments. Raises `reader-error`
 
 ### `read-json`
 
-Read JSON from a file stream or input string port (basic parser).
+Read one JSON value from a file stream or input string port.
 
 #### Parameters
 
@@ -3130,29 +3130,38 @@ Read JSON from a file stream or input string port (basic parser).
 
 Lisp object representing JSON:
 
-- JSON object → hash table
-- JSON array → list (NOT YET SUPPORTED)
-- JSON string → string
+- JSON object → hash table with string keys (nested objects nest)
+- JSON array → list (`[]` is `nil`)
+- JSON string → string (escapes, including `\uXXXX` surrogate pairs, decoded)
 - JSON number → integer or float
 - JSON true → `#t`
 - JSON false/null → `nil`
 
+Empty or whitespace-only input returns `nil`.
+
+#### Errors
+
+Malformed input signals `reader-error` with the offending position; trailing
+content after the value is an error. Nesting is capped at 256 levels. An
+unpaired `\u` surrogate or an escaped NUL decodes as U+FFFD, since ditty
+strings are NUL-terminated UTF-8.
+
 #### Examples
 
 ```lisp
-(define obj (read-json (open-input-string "{\"name\": \"Alice\"}")))
-(hash-ref obj "name")  ; => "Alice"
+(define obj (read-json (open-input-string "{\"name\": \"Alice\", \"tags\": [\"a\", \"b\"]}")))
+(hash-ref obj "name")           ; => "Alice"
+(hash-ref obj "tags")           ; => ("a" "b")
+
+;; An HTTP response body (see the http module)
+(define r (http:request "https://example.com/api"))
+(read-json (open-input-string (alist-get 'body r)))
 
 ;; From an open file stream
 (define f (fs:open "data.json" "r"))
 (define data (read-json f))
 (close f)
 ```
-
-#### Limitations
-
-- Basic implementation: nested objects and arrays not yet supported
-- Only top-level objects work reliably
 
 #### See Also
 
