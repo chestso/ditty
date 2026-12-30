@@ -18,7 +18,9 @@ fi
 status=0
 for arg in "$@"; do
 	binary=$arg
-	if [ ! -f "$binary" ] && [ -f "$binary.exe" ]; then
+	# MSYS can stat an executable without its .exe suffix, while nm cannot
+	# read that spelling. Prefer the real PE image whenever it exists.
+	if [ -f "$binary.exe" ]; then
 		binary=$binary.exe
 	fi
 	if [ ! -f "$binary" ]; then
