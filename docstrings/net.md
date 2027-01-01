@@ -8,10 +8,18 @@ addresses on every connect; scripts can tighten but never relax it.
 Connections are generic handles (`LISP_HANDLE`). A closed connection signals
 `network-error` with `error-data` `:closed`; network failures signal
 `network-error` whose `error-data` is a kind keyword (`:dns`, `:socket`,
-`:tls`, `:timeout`, `:closed`, `:protocol`, ...).
+`:tls`, `:timeout`, `:closed`, `:cancelled`, `:protocol`, ...).
+
+A connection is born dialing, becomes connected (through a TLS handshake when
+asked for), or becomes terminal: a failed or cancelled connect leaves a
+tombstone handle whose every operation signals the latched error until
+`net:close` (or the garbage collector) frees it. `net:wait` accepts a
+connecting connection and steps it without blocking.
 
 Certificate verification is always on. `:ca` takes PEM text in memory, never a
-file path, so granting `net` does not grant file reads.
+file path, so granting `net` does not grant file reads. Name resolution is
+synchronous in `net:connect` (one lookup per uncached name); everything after
+it can be stepped.
 
 ## `net:connect`
 
@@ -28,23 +36,53 @@ Open a TCP connection, optionally upgrading it to TLS.
 - `:public-only` (optional) - When truthy, refuse private and loopback
   addresses. A host grant with `LISP_NET_PUBLIC_ONLY` enforces this
   regardless of the value passed here.
-- `:timeout` (optional) - Milliseconds for the whole call (default 30000).
+- `:timeout` (optional) - Millisecond budget for the dial and TLS handshake
+  (default 30000). Without `:async`, `0` gives the connect one step's chance.
+  With `:async #t`, `0` disables the self-timeout: the handle keeps
+  connecting until it connects, fails or is cancelled (each address still
+  gets the default 750 ms attempt budget so a dead one is abandoned).
+- `:async` (optional) - When truthy, return the handle immediately after name
+  resolution instead of driving the connect to completion. The handle starts
+  in the connecting state (`net:connecting?` is `#t`) and is waitable: park
+  it in `net:wait` and step it with any operation (`net:read` with
+  `:timeout 0` is the usual no-op step). A failed or timed-out connect is
+  latched on the handle instead of being signalled from `net:connect`;
+  the first operation signals it.
+
+Every operation that needs a connection (`net:read`, `net:read-line`,
+`net:write`, `net:start-tls`) finishes a pending connect within its own
+`:timeout` budget, exactly as if it had called `net:connect` itself. With
+`:timeout 0` such an operation takes one step: `net:read` and `net:read-line`
+return `timeout`, while `net:write` and `net:start-tls` signal `:timeout` and
+close the handle.
 
 ### Returns
 
-A net connection handle.
+A net connection handle (connect still pending when `:async` is truthy).
 
 ### Errors
 
 Signals `network-error` with `error-data` `:dns` (name resolution), `:socket`
 (refused or non-public address), `:tls` (TLS unavailable, configuration or
-handshake failure), or `:timeout`.
+handshake failure), or `:timeout`. With `:async #t` only name resolution and
+configuration errors are signalled here; dial and handshake failures, and
+cancellation, are reported by later operations as `:socket`, `:tls`,
+`:timeout`, `:closed` or `:cancelled`.
 
 ### Examples
 
 ```lisp
 (define c (net:connect "irc.libera.chat" 6697 :tls #t))
 (define s (net:connect "127.0.0.1" 8080 :timeout 2000))
+
+;; Non-blocking connect in a cooperative loop
+(define a (net:connect "example.com" 443 :tls #t :async #t))
+(let loop ()
+  (when (net:connecting? a)
+    (net:wait (list a) 100)
+    (net:read a :max 1 :timeout 0)   ; one step; consumes nothing yet
+    (loop)))
+(net:read a :timeout 0)              ; now reads (or signals the latched error)
 ```
 
 ## `net:write`
@@ -65,7 +103,9 @@ The number of bytes written (integer).
 
 Signals `network-error` on failure. A write that times out closes the
 connection (a partial TLS write cannot be abandoned safely) and signals
-`error-data` `:timeout`.
+`error-data` `:timeout`. On a still-connecting handle the write drives the
+connect within its own `:timeout` first; `:timeout 0` therefore signals
+`:timeout` and closes the handle.
 
 ### Examples
 
@@ -88,7 +128,9 @@ Read up to `:max` bytes from a connection.
 ### Returns
 
 A bytevector of 1–`:max` bytes, the symbol `timeout` when no data arrived
-before the timeout, or `nil` at end of file.
+before the timeout, or `nil` at end of file. On a still-connecting handle the
+read drives the connect within its `:timeout` first, so `:timeout 0` returns
+`timeout` until the connection is established.
 
 ### Examples
 
@@ -111,8 +153,14 @@ Wait until at least one waitable handle is ready, or a timeout expires.
 A list of the ready handles, in the order they appeared in `handles`, or
 `nil` when the timeout expires first. A connection is ready when it has
 buffered data, already-decrypted TLS plaintext (`ditty_tls_pending()`), end of
-file, or a readable socket. An HTTP stream is ready when it has a body chunk,
-has finished, needs its next step, or its request deadline is due.
+file, a readable socket, a failed or cancelled terminal state, or when a
+pending connect needs stepping (its dial socket wants the connection or its
+budget is due). An HTTP stream is ready when it has a body chunk, has
+finished, needs its next step, or its request deadline is due.
+
+Readiness means "call an operation to step this handle", not "connected":
+`net:wait` itself never steps a connect, so a waking handle may still be
+dialing or handshaking and needs one more step to advance.
 
 ### Errors
 
@@ -166,28 +214,41 @@ Upgrade an already-connected plain connection to TLS.
   connection's host or `:server-name` from `net:connect`).
 - `:ca` (optional) - Extra trust anchors as PEM text.
 - `:timeout` (optional) - Milliseconds for the whole call (default 30000).
+- `:async` (optional) - When truthy, start the handshake and return the
+  handle immediately; it stays connecting (`net:connecting?`) until a later
+  operation steps it to connected. `:timeout 0` then disables the handshake
+  self-timeout. The plaintext guards are still checked before returning.
 
 ### Returns
 
-The connection handle (now TLS).
+The connection handle (now TLS, or handshaking with `:async #t`).
 
 ### Errors
 
 Signals `network-error` `:protocol` if plaintext data is still buffered in the
 connection or pending on the socket (STARTTLS injection guard), `:protocol` if
 the connection is already TLS, `:tls` on backend/configuration/handshake
-failure, `:closed` or `:timeout` on transport failure.
+failure, `:closed` or `:timeout` on transport failure. A failed handshake
+closes the handle: a started handshake may have put bytes on the wire.
 
 ### Examples
 
 ```lisp
 (net:start-tls c)
 (net:start-tls c :server-name "mail.example" :ca ca-pem-text)
+
+;; Non-blocking upgrade
+(net:start-tls c :async #t)
+(net:wait (list c) 1000)
+(net:read-line c :timeout 0)
 ```
 
 ## `net:close`
 
-Close a net connection. Idempotent.
+Close a net connection. Idempotent. An in-flight connect or handshake is
+aborted; the handle is freed immediately and later operations signal
+`network-error` `:closed`. Use `net:cancel` instead when someone may be
+parked on the handle in `net:wait` and needs to observe the cancellation.
 
 ### Parameters
 
@@ -203,6 +264,68 @@ Close a net connection. Idempotent.
 (net:close c)
 ```
 
+## `net:connecting?`
+
+Test whether a connection is still dialing or handshaking.
+
+### Parameters
+
+- `connection` - Net connection handle.
+
+### Returns
+
+`#t` while the handle is connecting (an `:async` connect or `:async`
+`net:start-tls` that has not finished), `#f` once it is connected, failed,
+cancelled or closed. It performs no I/O and never signals a network error.
+
+### Errors
+
+Signals `type-error` for a value that is not a net connection handle.
+
+### Examples
+
+```lisp
+(net:connecting? (net:connect "example.com" 443 :async #t))  ; => #t
+```
+
+## `net:cancel`
+
+Abort a connection without closing it.
+
+### Parameters
+
+- `connection` - Net connection handle.
+
+### Behaviour
+
+Whatever the handle is doing is aborted and `:cancelled` is latched: an
+in-flight dial or TLS handshake is abandoned, or a connected socket is closed.
+The handle stays open, terminal and ready, so a waiter parked on it in
+`net:wait` wakes; every operation on it (`net:read`, `net:read-line`,
+`net:write`, `net:start-tls`) signals `network-error` `:cancelled`; `net:close`
+frees it.
+
+Cancelling an already terminal handle (failed or cancelled) is a no-op: the
+first latched outcome is kept.
+
+### Returns
+
+`nil`.
+
+### Errors
+
+Signals `type-error` for a non-connection and `network-error` `:closed` for a
+closed handle.
+
+### Examples
+
+```lisp
+(net:cancel c)
+(condition-case e (net:read c)
+  (network-error (error-data e)))   ; => :cancelled
+(net:close c)
+```
+
 ## `net:connection?`
 
 Test whether a value is a net connection handle.
@@ -213,7 +336,9 @@ Test whether a value is a net connection handle.
 
 ### Returns
 
-`#t` when `value` is a net connection handle, `#f` otherwise.
+`#t` when `value` is a net connection handle, `#f` otherwise. A closed
+handle is still a net connection handle; `net:connecting?` and the operations
+report its state.
 
 ### Examples
 
