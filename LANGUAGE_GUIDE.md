@@ -1300,7 +1300,7 @@ variables, the terminal and the network are all grants.
 
 ## Tail Recursion Optimization
 
-Ditty Lisp implements **tail call optimization** (TCO) using a trampoline-based approach. This allows recursive functions to execute without growing the call stack, enabling efficient recursive algorithms that would otherwise cause stack overflow.
+Ditty Lisp implements **tail call optimization** (TCO) on an explicit continuation machine: evaluation is one driver loop over heap-allocated continuation frames, and a call in tail position reuses the enclosing function's frame instead of pushing a new one. This allows tail-recursive functions to execute without growing the call stack, enabling efficient recursive algorithms that would otherwise cause stack overflow.
 
 ### What is Tail Position?
 
@@ -1311,24 +1311,28 @@ An expression is in **tail position** if it is the last operation performed befo
 - Last expression in a lambda body
 - Last expression in `progn`, `let`, `let*`
 - Both branches of `if` (then and else)
-- Return expressions in `cond` and `case` clauses
-- Body of `do` loop (result expression)
+- Return expressions in `cond` and `case` clauses (including `else`)
+- Last operand of `and` and `or`
+- A `condition-case` handler body (it inherits the tail position of the form; the body is never in tail position)
 
 **NOT in tail position:**
 
 - Arguments to function calls: `(+ 1 (factorial 5))` - factorial call is NOT in tail position
 - Non-final expressions in sequence
 - Operands of arithmetic or comparison operators
+- `do` (neither its body nor its result expressions)
+- `unwind-protect` body and cleanup forms
+- `condition-case` body
+- Value expressions of `define` and `set!`
+- Initialization expressions of `let`, `let*` and named `let`
 
 ### How It Works
 
-When a function call appears in tail position, instead of executing it immediately and growing the stack, the interpreter:
+The evaluator is a small state machine (`src/eval.c`). Evaluating a compound expression pushes a compact GC-allocated continuation frame recording the pending work (the remaining forms of a `progn`, the rest of a call's arguments, a binding loop, and so on); a single driver loop alternates between evaluating an expression and delivering a value to the innermost frame.
 
-1. Creates a tail call object with the function and its evaluated arguments
-2. Returns this object to the trampoline loop
-3. The trampoline unwraps and executes the call iteratively
+When a call to a lambda appears in tail position, the machine **reuses the enclosing call's boundary frame** instead of pushing a new one: the old call-stack frame is popped and the callee's pushed in place, and the body is evaluated against the same continuation. Tail recursion therefore runs in constant frame space.
 
-This converts deep recursion into iteration at the interpreter level.
+Builtins are C boundaries and are never tail-called. Macro expansion is evaluated through a nested synchronous drive, and a C builtin that calls back into Lisp (such as `map` or `apply`) starts a nested drive too.
 
 ### Examples
 
@@ -1403,7 +1407,7 @@ This converts deep recursion into iteration at the interpreter level.
 
 ### Non-Tail Recursion (Still Works)
 
-Non-tail recursive functions still work but use stack space:
+Non-tail recursive functions still work but keep pending work on the heap as continuation frames rather than on the C stack:
 
 ```lisp
 ;; NOT tail-recursive (multiplication happens after recursive call)
@@ -1413,14 +1417,15 @@ Non-tail recursive functions still work but use stack space:
         1
         (* n (factorial-normal (- n 1))))))  ; NOT in tail position
 
-(factorial-normal 10)   ; => 3628800 (works but uses stack)
+(factorial-normal 10)   ; => 3628800
 ```
+
+Deep non-tail Lisp recursion is therefore bounded by available memory, not by a fixed C stack limit. Recursion that passes through a C builtin callback (for example `map` calling a recursive function) still nests a synchronous machine drive on the C stack, so that depth remains C-stack-bounded.
 
 ### Benefits
 
-- **No stack overflow**: Recursive algorithms can run indefinitely
-- **Constant memory**: Stack size remains constant regardless of recursion depth
-- **Performance**: Recursion is as efficient as iteration
+- **No C stack overflow**: Tail recursion is constant-space; deep non-tail Lisp recursion is heap-bounded
+- **Constant memory**: Tail-call frame usage is constant regardless of recursion depth
 - **Functional style**: Write clean recursive code without worrying about stack limits
 
 ### When to Use

@@ -178,9 +178,9 @@ include/           Public headers (installed to $includedir/ditty/)
 src/               Library source → builds libditty.a
   lisp.c           Object constructors, symbol interning, lisp_new()/lisp_free(), lisp_load_file()
   reader.c         S-expression parser (lisp_read) — returns parse results, never signals
-  eval.c           Evaluator with trampoline-based TCO, special form dispatch, unwinding forms
+  eval.c           Evaluator machine: heap continuation frames, one driver loop, TCO by frame reuse, special forms, conditions on the heap chain
   condition.c      EvalFrames, lisp_raise, lisp_try_* boundaries, handler matching
-  condition_internal.h  Frame push/pop/unwind, setjmp wrappers, LISP_UNWIND_PROTECT
+  condition_internal.h  C boundary frames (lisp_try_*, LISP_UNWIND_PROTECT), setjmp wrappers
   print.c          Print/princ/prin1 output, lisp_error_report
   env.c            Environment frames, profiling, global call stack
   builtins.c       Dispatches to per-category registration, assigns SF docstrings
@@ -219,12 +219,12 @@ For the full object representation and GC rules, see [EMBEDDING.md](EMBEDDING.md
 
 ### Evaluator flow
 
-1. `lisp_eval()` is the public entry point. It calls `lisp_eval_internal()` with `in_tail_position=1`.
-2. `lisp_eval_internal()` dispatches by type: self-evaluating literals, symbol lookup via `env_lookup()`, or cons-cell form evaluation via `eval_list()`.
-3. `eval_list()` checks the first element against interned special form symbols (`sym_quote`, `sym_if`, etc.), then falls through to function application.
-4. For tail calls, the evaluator returns a `LISP_TAIL_CALL` sentinel. The trampoline loop in `lisp_eval()` unwraps it by calling `apply()`, repeating until a real result emerges.
-5. `lisp_apply()` is the public "call a function with evaluated args" API.
-6. Failure paths call `lisp_raise()` (`src/condition.c`), which captures the stack trace once and longjmps to the innermost `EvalFrame`: a `condition-case`, an `unwind-protect`, or a `lisp_try_*` boundary. `frame_unwind()` restores `L->call_stack`, so an abandoned evaluation leaves no phantom call frames.
+1. `lisp_eval()` is the public entry point. It creates a `Machine` (GC-allocated) and runs a drive: one driver loop evaluates expressions (`M_EVAL`) and delivers values to continuation frames (`M_RETURN`). `lisp_apply()` starts a drive in apply mode; `lisp_call_*` wrap it.
+2. Evaluating a cons dispatches on the first element against interned special form symbols (`sym_quote`, `sym_if`, etc.) or falls through to function application. Each special form is a small transition over one of the frame kinds (`FRAME_SEQ`, `FRAME_ARGS`, `FRAME_IF`, `FRAME_LET`, `FRAME_DO`, `FRAME_QQ`, `FRAME_CALL`, `FRAME_CC`, `FRAME_UW`, ...). Atoms and symbol lookup resolve inline in the current step.
+3. Tail position is a flag (`m->tail`): a lambda applied in tail position reuses the enclosing `FRAME_CALL` boundary (call-stack frame popped and pushed in place), so tail recursion pushes no frame. Builtins are C boundaries and are never tail-called.
+4. `condition-case` and `unwind-protect` push `FRAME_CC` / `FRAME_UW` on the heap continuation chain. Failure paths call `lisp_raise()` (`src/condition.c`), which captures the stack trace once and longjmps to the innermost `EvalFrame`: a `LISP_UNWIND_PROTECT` C guard, a `lisp_try_*` boundary, or the root frame of the current evaluator drive.
+5. The drive root catch restores the abandoned step's call-stack depth and macro-expansion context, then `machine_unwind()` walks the heap chain: it pops `FRAME_CALL` call-stack frames, runs `unwind-protect` cleanups (as ordinary machine steps), and matches `condition-case` handlers. A raise no heap frame handles is re-raised outward to the enclosing C boundary.
+6. Builtins that call back into Lisp (`map`, `apply`, `eval`, macro expansion, `load`) start a nested drive (a C island) with its own root frame; the nested machine links to its parent via `Machine.parent`.
 
 ### Flare pipeline
 

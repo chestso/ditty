@@ -422,15 +422,6 @@ LispObject *lisp_make_macro(LispObject *params, LispObject *body, Environment *c
     return obj;
 }
 
-LispObject *lisp_make_tail_call(LispObject *func, LispObject *args)
-{
-    LispObject *obj = GC_malloc(sizeof(LispObject));
-    obj->type = LISP_TAIL_CALL;
-    obj->value.tail_call.func = func;
-    obj->value.tail_call.args = args;
-    return obj;
-}
-
 LispObject *lisp_make_string_port(const char *str)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));

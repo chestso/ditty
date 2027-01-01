@@ -219,10 +219,6 @@ static inline int lisp_object_has_alias(LispObject *obj)
 #define LISP_HT_ENTRY_COUNT(v)  ((v)->value.hash_table->entry_count)
 #define LISP_HT_CAPACITY(v)     ((v)->value.hash_table->capacity)
 
-/* ---- Tail call ---- */
-#define LISP_TAIL_CALL_FUNC(v) ((v)->value.tail_call.func)
-#define LISP_TAIL_CALL_ARGS(v) ((v)->value.tail_call.args)
-
 /* ---- Regex ---- */
 #define LISP_REGEX_CODE(v) ((v)->value.regex.code)
 
