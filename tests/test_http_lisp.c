@@ -74,6 +74,7 @@ static void test_http_grant_and_validation(void)
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:response)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:read)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:close)"), LISP_TRUE);
+    ASSERT_EQ(eval_ok(granted, "(bound? 'http:cancel)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'request)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(string? (documentation 'http:request))"),
               LISP_TRUE);
@@ -98,6 +99,8 @@ static void test_http_grant_and_validation(void)
         "(http:open \"http://x\" :max-body 1)",
         "(http:open \"http://x\" :output (open-output-string))",
         "(http:close 42)",
+        "(http:cancel 42)",
+        "(http:cancel)",
         "(http:read 42)",
         "(http:response 42)",
     };
@@ -109,7 +112,7 @@ static void test_http_grant_and_validation(void)
         ASSERT_EQ(out, lisp_intern(granted, "caught"));
     }
 
-    /* Invalid URL: both entry points report a protocol network-error. */
+    /* Invalid URL: both entry points report a :url network-error. */
     LispObject *out = eval_ok(
         granted,
         "(list "
@@ -117,8 +120,8 @@ static void test_http_grant_and_validation(void)
         "   (network-error (error-data e))) "
         " (condition-case e (http:open \"not-a-url\") "
         "   (network-error (error-data e))))");
-    ASSERT_EQ(nth(out, 0), lisp_make_keyword(granted, ":protocol"));
-    ASSERT_EQ(nth(out, 1), lisp_make_keyword(granted, ":protocol"));
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(granted, ":url"));
+    ASSERT_EQ(nth(out, 1), lisp_make_keyword(granted, ":url"));
 
     /* :public-only refuses loopback before connecting. */
     out = eval_ok(granted,
@@ -195,6 +198,7 @@ typedef struct Handler
     size_t split_at; /* 0 = send in one piece */
     int split_pause_ms;
     int stall_before_reply_ms; /* hold the connection open before replying */
+    int hold_open_ms;          /* keep the connection open after replying */
 } Handler;
 
 typedef struct LoopServer
@@ -334,6 +338,8 @@ static int serve_conn(int cfd, const Handler *h)
     } else {
         send_all_raw(cfd, h->reply, h->reply_len);
     }
+    if (h->hold_open_ms > 0)
+        usleep((useconds_t)h->hold_open_ms * 1000);
     return 0;
 }
 
@@ -563,7 +569,7 @@ static void test_http_request_status_and_body_limit(void)
     ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "missing");
     server_expect_ok(srv);
 
-    /* A body over :max-body is a protocol network-error. */
+    /* A body over :max-body signals network-error :body-limit. */
     const unsigned char long_body[] = "0123456789";
     rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
                       long_body, sizeof(long_body) - 1);
@@ -577,7 +583,7 @@ static void test_http_request_status_and_body_limit(void)
         L,
         "(condition-case e (http:request url :max-body 4) "
         "  (network-error (error-data e)))");
-    ASSERT_EQ(out, lisp_make_keyword(L, ":protocol"));
+    ASSERT_EQ(out, lisp_make_keyword(L, ":body-limit"));
     server_expect_ok(srv);
     lisp_free(L);
 }
@@ -887,6 +893,123 @@ static void test_http_stream_nonblocking_step(void)
     lisp_free(L);
 }
 
+/* http:cancel: cancels an in-flight stream without closing it. A waiter
+ * parked on it in net:wait wakes (the stream reports ready), operations
+ * report :cancelled, bytes already received are still delivered, and a
+ * finished stream's outcome is never overwritten. */
+static void test_http_stream_cancel(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    char url[128];
+
+    /* Cancel before the response head arrives. */
+    const char *stalled =
+        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello";
+    Handler h;
+    memset(&h, 0, sizeof(h));
+    h.reply = (const unsigned char *)stalled;
+    h.reply_len = strlen(stalled);
+    h.stall_before_reply_ms = 5000;
+    LoopServer srv = server_start(&h);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/stalled", srv.port);
+    define_string(L, "url", url);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define s (http:open url)) "
+        "  (define first (http:response s :timeout 0)) "
+        "  (define c (http:cancel s)) "
+        "  (define again (http:cancel s)) "
+        "  (define rsp "
+        "    (condition-case e (http:response s) "
+        "      (network-error (error-data e)))) "
+        "  (define rd "
+        "    (condition-case e (http:read s) "
+        "      (network-error (error-data e)))) "
+        "  (define woke (length (net:wait (list s) 0))) "
+        "  (define closed (http:close s)) "
+        "  (list (eq? first 'timeout) c again rsp rd woke closed))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), NIL);
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(nth(out, 3), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 5)), 1);
+    ASSERT_EQ(nth(out, 6), NIL);
+    server_stop(srv);
+
+    /* Cancel after the head, with body bytes already buffered: the bytes
+     * come first, then :cancelled; the head is never returned again. */
+    const char *partial =
+        "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nhello";
+    memset(&h, 0, sizeof(h));
+    h.reply = (const unsigned char *)partial;
+    h.reply_len = strlen(partial);
+    h.hold_open_ms = 5000;
+    srv = server_start(&h);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/partial", srv.port);
+    define_string(L, "url", url);
+
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define s (http:open url :binary #t)) "
+        "  (define r (http:response s :timeout 1000)) "
+        "  (define c (http:cancel s)) "
+        "  (define b1 (http:read s :timeout 0)) "
+        "  (define b2 "
+        "    (condition-case e (http:read s :timeout 0) "
+        "      (network-error (error-data e)))) "
+        "  (define rsp "
+        "    (condition-case e (http:response s) "
+        "      (network-error (error-data e)))) "
+        "  (http:close s) "
+        "  (list (alist-get 'status r) c b1 b2 rsp))");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 200);
+    ASSERT_EQ(nth(out, 1), NIL);
+    LispObject *b1 = nth(out, 2);
+    ASSERT_EQ(LISP_TYPE(b1), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(b1), 5);
+    ASSERT_MEM_EQ(LISP_BYTEVECTOR_DATA(b1), "hello", 5);
+    ASSERT_EQ(nth(out, 3), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":cancelled"));
+    server_stop(srv);
+
+    /* A finished stream is not overwritten by a cancel. */
+    unsigned char reply[256];
+    const unsigned char body[] = "hello";
+    size_t rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
+                             body, sizeof(body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start(&h);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/done", srv.port);
+    define_string(L, "url", url);
+
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define s (http:open url :binary #t)) "
+        "  (http:response s) "
+        "  (http:read s :timeout 1000) "
+        "  (define eof (http:read s :timeout 1000)) "
+        "  (define c (http:cancel s)) "
+        "  (define after (http:read s :timeout 0)) "
+        "  (http:close s) "
+        "  (list eof c after))");
+    ASSERT_EQ(nth(out, 0), NIL);
+    ASSERT_EQ(nth(out, 1), NIL);
+    ASSERT_EQ(nth(out, 2), NIL);
+    server_expect_ok(srv);
+
+    lisp_free(L);
+}
+
 /* :max-body semantics: a positive integer caps at that many bytes, nil
  * removes the cap, omission keeps the 4 MiB default, 0 is refused. */
 static void test_http_max_body_semantics(void)
@@ -948,6 +1071,7 @@ int main(void)
     RUN_TEST(test_http_redirect_and_secret_headers);
     RUN_TEST(test_http_stream_net_wait);
     RUN_TEST(test_http_stream_nonblocking_step);
+    RUN_TEST(test_http_stream_cancel);
 #endif
     TEST_SUMMARY();
 }
