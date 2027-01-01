@@ -177,10 +177,12 @@ and returns `nil` after a clean stop or stdin EOF, or the error object.
 - `:keyboard` (default `#t`) pushes kitty keyboard flags 1 once the probe
   shows support, and pops them during cleanup.
 - `:handles` is a thunk returning a list of waitable handles (net connections,
-  HTTP streams) to wait on alongside stdin. It is called before every wait, so
+  including ones still connecting from `net:connect :async #t`, HTTP streams)
+  to wait on alongside stdin. It is called before every wait, so
   the handler or `:on-idle` can open and close connections. Each ready handle
   is delivered as a `handle-ready` event with the handle in its `handle`
-  field, one event per ready handle, in input order.
+  field, one event per ready handle, in input order. A ready handle still
+  needs one operation call to advance it (readiness means "step me").
 - `:wait-fn`, `:read-byte-fn`, `:available-fn`, `:tty-p` are test/embedding
   seams that default to the builtins. `:wait-fn` is called with the timeout
   alone when there are no handles, and with `(timeout handles)` otherwise.

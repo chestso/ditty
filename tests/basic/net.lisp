@@ -9,6 +9,8 @@
 (assert-true (bound? 'net:read-line) "net:read-line is bound")
 (assert-true (bound? 'net:wait) "net:wait is bound")
 (assert-true (bound? 'net:start-tls) "net:start-tls is bound")
+(assert-true (bound? 'net:connecting?) "net:connecting? is bound")
+(assert-true (bound? 'net:cancel) "net:cancel is bound")
 (assert-true (bound? 'net:close) "net:close is bound")
 (assert-true (bound? 'net:connection?) "net:connection? is bound")
 (assert-true (bound? 'net:tls-backend) "net:tls-backend is bound")
@@ -19,6 +21,10 @@
  "net:connect has a docstring")
 (assert-true (string? (documentation 'net:wait))
  "net:wait has a docstring")
+(assert-true (string? (documentation 'net:connecting?))
+ "net:connecting? has a docstring")
+(assert-true (string? (documentation 'net:cancel))
+ "net:cancel has a docstring")
 
 ;; tls-backend reports "mbedtls" or nil when built without TLS.
 (define backend (net:tls-backend))
@@ -47,6 +53,10 @@
  "negative timeout signals")
 (assert-error (net:connect "127.0.0.1" 80 :timeout "5")
  "non-integer timeout signals")
+(assert-error (net:connecting?) "net:connecting? requires an argument")
+(assert-error (net:connecting? 42) "net:connecting? requires a net connection")
+(assert-error (net:cancel) "net:cancel requires an argument")
+(assert-error (net:cancel 42) "net:cancel requires a net connection")
 (assert-error (net:close 42) "net:close requires a net connection")
 (assert-error (net:read 42) "net:read requires a net connection")
 (assert-error (net:read-line 42) "net:read-line requires a net connection")
@@ -96,3 +106,49 @@
      (network-error (error-data e)))
    "TLS request without backend signals :tls")
   (assert-equal "mbedtls" backend "TLS backend name when compiled in"))
+
+;; :async returns a connecting handle without any I/O; closing it ends that
+;; state and cancel/read on the closed handle signal :closed.
+(define ac (net:connect "127.0.0.1" 1 :async #t))
+
+(assert-true (net:connection? ac) ":async returns a connection handle")
+(assert-true (net:connecting? ac) ":async handle starts connecting")
+
+(assert-nil (net:close ac) "closing an async handle returns nil")
+(assert-nil (net:connecting? ac) "a closed handle is not connecting")
+
+(assert-equal ':closed
+ (condition-case e (net:cancel ac)
+   (network-error (error-data e)))
+ "cancel on a closed handle signals :closed")
+(assert-equal ':closed
+ (condition-case e (net:read ac)
+   (network-error (error-data e)))
+ "read on a closed handle signals :closed")
+
+;; A refused async dial latches :socket: the handle is a tombstone that every
+;; operation reports and cancel does not overwrite until it is closed.
+(define rc (net:connect "127.0.0.1" 1 :async #t :timeout 2000))
+
+(define refused
+  (let loop ((tries 0))
+    (if (>= tries 50)
+      'still-connecting
+      (let ((r
+             (condition-case e (net:read rc :max 10 :timeout 0)
+               (network-error (error-data e)))))
+        (if (eq? r 'timeout)
+          (progn (net:wait (list rc) 20) (loop (+ tries 1)))
+          r)))))
+
+(assert-equal ':socket refused "refused async dial signals :socket")
+
+(assert-nil (net:connecting? rc) "a failed dial is no longer connecting")
+(assert-nil (net:cancel rc) "cancel does not overwrite a latched error")
+
+(assert-equal ':socket
+ (condition-case e (net:read rc)
+   (network-error (error-data e)))
+ "the latched error persists until close")
+
+(assert-nil (net:close rc) "closing the tombstone frees it")
