@@ -1520,12 +1520,12 @@ Returns an error if the seed is not an integer.
 ## Async
 
 The `async` library (`lisp/async.lisp`, loaded with `(require 'async)`). It
-provides promises as ordinary Lisp data plus the small callback and timer
-machinery around them: deferreds, `then`/`catch` chains, `all`/`any`
-combinators, deadline promises and a `select` wait. Nothing suspends the
-evaluator yet, so it is useful immediately for callback-style code (for
-example inside `terminal:event-loop`) and is the substrate a later fiber
-scheduler builds on.
+provides promises as ordinary Lisp data, the callback and timer machinery
+around them (`then`/`catch` chains, `all`/`any` combinators, deadline
+promises and a `select` wait), and fibers that can `await` a pending promise
+without blocking other fibers. The minimal scheduler `run` drains the shared
+job queue and ticks timers; a callback-style event loop remains the other way
+to drive promises (for example inside `terminal:event-loop`).
 
 ### `async` library
 
@@ -1570,6 +1570,23 @@ consults the `os` module's sleep only when it actually has to block and no
   waits; it does not read stdin or poll handles. An event loop keeps owning
   the loop: resolve promises from its handlers (callbacks run inline), call
   `tick` when timers may be due, or poll with `(select ps 0)`.
+- **Fibers suspend at `await`.** A fiber is a first-class object with a
+  result promise. `spawn` queues a start job; `await` suspends the current
+  fiber when its promise is pending and resumes it with the value (or raises
+  the rejection at the await point). `condition-case` handlers and
+  `unwind-protect` cleanups may themselves await.
+- **C islands are barriers.** A pending `await` inside a C call boundary
+  (macro expansion, `load`/`require`, a host builtin that calls Lisp)
+  signals `program-error` naming the boundary. `await` on an already-settled
+  promise never suspends and works anywhere.
+- **Cancellation is a catchable, sticky condition.** `cancel` signals
+  `cancel-error` at a parked await point so cleanups run; a later `await` in
+  the same fiber raises it again without suspending. A `:new` fiber is
+  rejected without running its thunk.
+- **The scheduler is a library.** `run` drains the job queue, ticks timers
+  and blocks through `:wait-fn` (default `os:sleep` slices) until the root
+  fiber settles; it does not own handles or poll I/O yet. A deadlocked root
+  signals `program-error`.
 
 #### Public symbols exported from the `async` package
 
@@ -1580,9 +1597,18 @@ consults the `os` module's sleep only when it actually has to block and no
 - `delay`, `tick`
 - `select`
 - `drain`
+- `await`, `spawn`, `join`, `cancel`
+- `fiber?`, `fiber-state`
+- `run`, `with-timeout`
+
+Note: `join` is also the name of the core string-joining builtin. After
+`(use-package 'async)`, unqualified `join` resolves to the fiber `join`;
+use `core:join` (or do not `use-package` `async`) when you need string join.
 
 Internal helpers (the private `async::` package syntax) hold the promise
-layout, job queue and timer list; they are not part of the public API.
+layout, job queue and timer list; they are not part of the public API. The
+core runtime primitives behind fibers are named `%fiber-...` and are internal
+to `lisp/async.lisp`.
 
 #### Promise lifecycle
 
@@ -1760,6 +1786,126 @@ user code; it is useful after an interrupted drain left jobs queued (or for
 a host loop that wants an explicit turn). Calling it from inside a callback
 is a no-op.
 
+#### Fiber lifecycle and `await`
+
+```lisp
+(require 'async)
+(use-package 'async)
+
+(run (lambda ()                       ; root fiber
+       (let ((p (make-promise)))
+         (spawn (lambda () (resolve p 41)))
+         (+ 1 (await p)))))           ; => 42
+```
+
+A fiber runs until its thunk returns (`:fulfilled`, result promise fulfilled
+with the value), raises an uncaught ordinary error (`:rejected`, result
+promise rejected with the exact error object), or suspends at an `await`
+(`:suspended`). `interrupt-error` and `exit` are not converted into fiber
+rejections: the fiber becomes `:aborted` with the error stored and the
+condition propagates outward; `join` on an aborted fiber re-signals it.
+
+#### `await`
+
+```
+(await PROMISE) -> value
+```
+
+Return the fulfilled value of `PROMISE`. A rejected promise re-signals its
+exact error object at the await point. An already-settled promise returns or
+re-raises immediately anywhere. When `PROMISE` is pending, `await` suspends
+the current fiber until the promise settles; resuming with a value returns
+it, resuming with an error raises it at the await point (so `condition-case`
+and `unwind-protect` around the await work). Signals `type-error` for a
+non-promise. Pending `await` outside a fiber signals `program-error`
+(`"async:await: no running fiber"`); inside a C island within a fiber it
+signals `program-error` naming the boundary (`"async:await: cannot suspend
+across C boundary '<name>'"`).
+
+#### `spawn`
+
+```
+(spawn THUNK) -> fiber
+```
+
+Create a fiber around `THUNK` (a function or builtin, called with no
+arguments; macros are rejected with `type-error`), enqueue its start job in
+the promise job queue, and return the fiber. `spawn` does not drain: a
+`:new` fiber starts on the next `drain`, `run`, or scheduler turn.
+
+#### `join`
+
+```
+(join FIBER) -> value
+```
+
+Wait for `FIBER` and return its result value; if the fiber was rejected,
+re-signal its exact error object at the join point. Repeatable: joins share
+the fiber's result promise. A fiber in `:aborted` state re-signals its
+stored interrupt/exit error. Signals `type-error` for a non-fiber.
+
+#### `cancel`
+
+```
+(cancel FIBER) -> fiber
+```
+
+Request cancellation of `FIBER` and return it. A `:new` fiber becomes
+`:rejected` with a `cancel-error` without running its thunk. A `:suspended`
+fiber is resumed synchronously with a `cancel-error` at its await point, so
+`condition-case` and `unwind-protect` run; cancellation is sticky, so a
+later `await` in the same fiber raises the same condition without
+suspending. Cancelling the currently running fiber arms its next await. A
+terminal or `:aborted` fiber is a no-op. Signals `type-error` for a
+non-fiber.
+
+#### `fiber?`
+
+```
+(fiber? X) -> boolean
+```
+
+`#t` for a fiber object, `#f` otherwise; never raises. Compare fibers with
+`eq?`.
+
+#### `fiber-state`
+
+```
+(fiber-state FIBER) -> keyword
+```
+
+Return one of `:new`, `:running`, `:suspended`, `:fulfilled`, `:rejected`
+or `:aborted`. Signals `type-error` for a non-fiber.
+
+#### `run`
+
+```
+(run THUNK [OPTS]) -> value
+```
+
+Run `THUNK` as the root fiber and return its value, re-signalling its error
+if it fails. Drains the job queue, ticks timers and blocks until the root
+fiber settles. `OPTS` is an alist; `:wait-fn` overrides the blocking
+primitive with the same `(fn ms-or-nil)` contract as `select` (the default
+sleeps in ≤100 ms `os:sleep` slices). Signals `program-error` when the root
+stays pending with no queued jobs or pending timers (deadlock), or when
+called inside a fiber or promise callback. `run` does not own handles or
+poll I/O; it returns when the root fiber settles and leaves other suspended
+fibers in their current state.
+
+#### `with-timeout`
+
+```
+(with-timeout MS BODY...) -> value          ; macro
+```
+
+Run `BODY` in a child fiber. If it does not finish within `MS` milliseconds
+(`nil` or a non-negative integer), cancel it (running its `unwind-protect`
+cleanups) and signal `timeout-error`. A body error or value completes
+normally and is returned/re-raised. A numeric timeout requires a running
+fiber (for example inside `run`); `nil` runs the body directly with no
+timeout. Signals `type-error` for an invalid `MS`.
+
 #### Error and edge semantics
 
 | Situation                                        | Result                                                      |
@@ -1778,6 +1924,17 @@ is a no-op.
 | `delay 0`                                        | already fulfilled with `nil`                                |
 | `delay` deadline passed before `tick`/`select`   | still `:pending`; `settled?` does not tick                  |
 | no waiters on a rejected promise                 | silent (no unhandled-rejection reporting)                   |
+| `await` pending outside a fiber                  | `program-error` "no running fiber"                          |
+| `await` pending inside a C island                | `program-error` naming the C boundary                       |
+| `await` rejected promise                         | exact error object re-signaled at the await point           |
+| fiber uncaught ordinary error                    | `:rejected`; `join` re-signals the exact error              |
+| fiber uncaught `interrupt-error` or `exit`       | `:aborted`; condition propagates outward; result pending    |
+| stale resume after cancel/done/re-await          | ignored (wait token mismatch)                               |
+| `cancel` on a `:suspended` fiber                 | synchronous resume with `cancel-error`; cleanups run        |
+| `cancel` on a `:new` fiber                       | `:rejected` with `cancel-error`; thunk never runs           |
+| `run` root pending, no jobs/timers               | `program-error` deadlock                                    |
+| `run` inside a fiber or callback                 | `program-error`                                             |
+| `with-timeout` expiry                            | cancels body fiber, then signals `timeout-error`            |
 
 #### Event-loop interop
 
@@ -3060,6 +3217,8 @@ children. Clauses are tried in order and the first match wins.
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 | `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL, `lisp_interrupt()`)  |
+| `cancel-error`     | `error`            | A fiber was cancelled (`async:cancel` resumes an await with this)    |
+| `timeout-error`    | `error`            | An `async:with-timeout` body did not finish in time                  |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for

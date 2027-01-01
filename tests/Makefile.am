@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_eval_machine test_modules test_addr_cache test_net test_http test_http_lisp $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_eval_machine test_async_fibers test_modules test_addr_cache test_net test_http test_http_lisp $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -91,6 +91,19 @@ test_eval_machine_CPPFLAGS = \
     $(GC_CFLAGS) \
     $(PCRE2_CFLAGS)
 test_eval_machine_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS)
+
+test_async_fibers_SOURCES = test_async_fibers.c
+test_async_fibers_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS)
+test_async_fibers_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
@@ -291,6 +304,7 @@ $(test_utf16_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_utf8_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_interpreters_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_eval_machine_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_async_fibers_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_modules_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_net_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -361,6 +375,7 @@ TESTS = \
     basic/terminal_modes.lisp \
     basic/terminal_query.lisp \
     basic/terminal_utf8.lisp \
+    advanced/async_fibers.lisp \
     advanced/collection_iteration.lisp \
     advanced/cond_case.lisp \
     advanced/condition-system.lisp \
@@ -403,6 +418,7 @@ TESTS = \
     test_utf8 \
     test_interpreters \
     test_eval_machine \
+    test_async_fibers \
     test_modules \
     test_addr_cache \
     test_net \
@@ -440,6 +456,7 @@ EXTRA_DIST = \
     test_utf8.c \
     test_interpreters.c \
     test_eval_machine.c \
+    test_async_fibers.c \
     test_modules.c \
     test_addr_cache.c \
     test_net.c \
@@ -507,6 +524,7 @@ EXTRA_DIST = \
     basic/terminal_modes.lisp \
     basic/terminal_query.lisp \
     basic/terminal_utf8.lisp \
+    advanced/async_fibers.lisp \
     advanced/collection_iteration.lisp \
     advanced/cond_case.lisp \
     advanced/condition-system.lisp \

@@ -267,6 +267,8 @@ children. Clauses are tried in order and the first match wins.
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package              |
 | `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure (data: kind keyword) |
 | `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL, `lisp_interrupt()`)  |
+| `cancel-error`     | `error`            | A fiber was cancelled (`async:cancel` resumes an await with this)    |
+| `timeout-error`    | `error`            | An `async:with-timeout` body did not finish in time                  |
 
 `error` is the root of the hierarchy and the catch-all handler name. A
 handler for `arithmetic-error` catches `division-by-zero`; a handler for

@@ -141,10 +141,11 @@
  "outer expansion hygiene survives a caught inner expansion error")
 
 ;; ===========================================
-;; eval / apply re-entrancy (nested drives)
+;; eval / apply machine jumps (no C island)
 ;; ===========================================
-(assert-equal 5 (eval '(+ 2 3)) "eval builtin works in a nested drive")
-(assert-equal 10 (apply + '(4 6)) "apply builtin works in a nested drive")
+(assert-equal 5 (eval '(+ 2 3)) "eval builtin evaluates in the current machine")
+(assert-equal 10 (apply + '(4 6))
+ "apply builtin applies in the current machine")
 
 (define (eval-in-handler)
   (condition-case e (error "x") (error (eval '(+ 20 22)))))
@@ -154,7 +155,7 @@
 (define (deep-apply n)
   (if (= n 0) 0 (+ 1 (apply (lambda (x) (deep-apply x)) (list (- n 1))))))
 
-(assert-equal 200 (deep-apply 200) "nested apply drives at depth 200")
+(assert-equal 200 (deep-apply 200) "deep apply at depth 200")
 
 ;; ===========================================
 ;; Corner semantics preserved

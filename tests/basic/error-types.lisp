@@ -136,6 +136,18 @@
  "interrupt-error? is nil for an ordinary error")
 (assert-false (interrupt-error? 42) "interrupt-error? is nil for a non-error")
 
+(assert-equal 'cancel-error
+ (condition-case e (signal 'cancel-error "x") (error (error-type e)))
+ "error root catches cancel-error")
+(assert-equal 'cancel-error
+ (condition-case e (signal 'cancel-error "x") (cancel-error (error-type e)))
+ "cancel-error matches its own handler")
+(assert-equal 'timeout-error
+ (condition-case e (signal 'timeout-error "x") (error (error-type e)))
+ "error root catches timeout-error")
+(assert-equal 'timeout-error
+ (condition-case e (signal 'timeout-error "x") (timeout-error (error-type e)))
+ "timeout-error matches its own handler")
 (assert-equal 'caught
  (condition-case e (signal 'network-error "x") (network-error 'caught))
  "network-error handler runs")

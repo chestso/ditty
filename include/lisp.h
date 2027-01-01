@@ -98,7 +98,8 @@ typedef enum
     LISP_BYTEVECTOR,
     LISP_HASH_TABLE,
     LISP_STRING_PORT,
-    LISP_REGEX
+    LISP_REGEX,
+    LISP_FIBER
 } LispType;
 
 /* Built-in function pointer type */
@@ -227,6 +228,32 @@ typedef struct HandleInfo
     struct HandleNode *node;     /* open-handle registry link (internal) */
 } HandleInfo;
 
+/* Fiber state (LISP_FIBER, boxed out). The fiber runtime lives in eval.c;
+ * Lisp code in lisp/async.lisp builds the public API. */
+typedef enum
+{
+    FIBER_NEW,       /* created; start job not run yet */
+    FIBER_RUNNING,   /* currently executing (observable from inside only) */
+    FIBER_SUSPENDED, /* parked at an await; machine + continuation retained */
+    FIBER_FULFILLED, /* returned normally; value set */
+    FIBER_REJECTED,  /* uncaught ordinary error; error set */
+    FIBER_ABORTED    /* interrupt/exit escaped; error set, result pending */
+} FiberState;
+
+typedef struct FiberInfo
+{
+    struct Machine *machine;  /* GC Machine while running/suspended, else NULL */
+    LispObject *thunk;        /* lambda or builtin called with no arguments */
+    LispObject *result;       /* Lisp promise settled on fulfilled/rejected */
+    LispObject *value;        /* result value when fulfilled, else NIL */
+    LispObject *error;        /* error object when rejected/aborted, else NIL */
+    LispObject *wait_token;   /* token of the current suspension, else NIL */
+    LispObject *cancel_error; /* sticky cancellation error, else NIL */
+    int state;                /* FiberState */
+    int cancel_pending;       /* sticky cancellation flag */
+    LispObject *self;         /* the LISP_FIBER LispObject wrapper */
+} FiberInfo;
+
 typedef struct StringPortInfo
 {
     char *buffer;    /* The string data */
@@ -302,6 +329,7 @@ struct LispObject
         ErrorInfo *error_with_stack; /* Boxed out — stable pointer */
         StringPortInfo *string_port; /* Boxed out — stable pointer */
         HandleInfo *handle;          /* Boxed out — stable pointer */
+        FiberInfo *fiber;            /* Boxed out — stable pointer */
         struct
         {
             pcre2_code *code; /* Compiled PCRE2 pattern; freed by GC finalizer */
@@ -535,6 +563,9 @@ LispObject *lisp_make_gensym(Lisp *L, const char *prefix);
  * nothing is signaled. Most callers want lisp_raise* instead. */
 LispObject *lisp_make_typed_error(LispObject *error_type, const char *message, LispObject *data);
 LispObject *lisp_make_builtin(BuiltinFunc func, const char *name);
+/* Like lisp_make_builtin, but marks the builtin as machine-native with the
+ * given LISP_NATIVE_* kind (see include/lisp_value.h). */
+LispObject *lisp_make_builtin_native(BuiltinFunc func, const char *name, int kind);
 LispObject *lisp_make_lambda(LispObject *params, LispObject *body, Environment *closure, const char *name);
 LispObject *lisp_make_lambda_ext(LispObject *params, LispObject *required_params, LispObject *optional_params,
                                  LispObject *optional_defaults, LispObject *rest_param, int required_count,
@@ -640,7 +671,9 @@ SPECIAL_FORMS(DECLARE_SYM)
     X(sym_unclosed_input, "unclosed-input", sym_reader_error)         \
     X(sym_package_error, "package-error", sym_error)                  \
     X(sym_network_error, "network-error", sym_error)                  \
-    X(sym_interrupt_error, "interrupt-error", sym_error)
+    X(sym_interrupt_error, "interrupt-error", sym_error)              \
+    X(sym_cancel_error, "cancel-error", sym_error)                    \
+    X(sym_timeout_error, "timeout-error", sym_error)
 
 /* Declare error-type symbol globals (third column ignored) */
 #define DECLARE_ERROR_SYM(c_name, lisp_name, ...) extern LispObject *c_name;

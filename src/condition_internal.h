@@ -47,6 +47,10 @@ void frame_unwind(Lisp *L, EvalFrame *f);
  * handler form `(TYPE BODY...)`, or NIL when nothing matches. */
 LispObject *condition_find_handler(Lisp *L, LispObject *handlers, LispObject *error);
 
+/* True when ERROR is an error object whose (canonicalized) type matches
+ * TYPE_SYMBOL. Used by the fiber prompt to pass interrupt-error through. */
+int condition_error_type_is(Lisp *L, LispObject *error, LispObject *type_symbol);
+
 /* Build the error-type ancestor table from the ERROR_TYPES X-macro. Called
  * once by lisp_new() after the type symbols are interned. */
 void condition_init_types(void);

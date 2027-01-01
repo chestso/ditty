@@ -1104,6 +1104,10 @@ Clauses are tried in order; the first match wins.
 | `reader-error`     | `error`            | Reader/parse syntax failure                             |
 | `unclosed-input`   | `reader-error`     | End-of-input inside an unclosed list/vector/string      |
 | `package-error`    | `error`            | Unknown package, use-package conflict or sealed package |
+| `network-error`    | `error`            | DNS, socket, TLS, HTTP or other network failure         |
+| `interrupt-error`  | `error`            | Evaluation was interrupted (Ctrl-C in the REPL)         |
+| `cancel-error`     | `error`            | A fiber was cancelled                                   |
+| `timeout-error`    | `error`            | An `with-timeout` body did not finish in time           |
 
 `error` is the hierarchy root and the catch-all handler name: a handler for
 `arithmetic-error` catches `division-by-zero`, and `error` catches

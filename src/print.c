@@ -262,6 +262,34 @@ static void print_object(LispObject *obj, char **buffer, size_t *size, size_t *p
     case LISP_REGEX:
         append_str(buffer, size, pos, "#<regex>");
         break;
+
+    case LISP_FIBER:
+    {
+        switch (LISP_FIBER_STATE(obj)) {
+        case FIBER_NEW:
+            append_str(buffer, size, pos, "#<fiber new>");
+            break;
+        case FIBER_RUNNING:
+            append_str(buffer, size, pos, "#<fiber running>");
+            break;
+        case FIBER_SUSPENDED:
+            append_str(buffer, size, pos, "#<fiber suspended>");
+            break;
+        case FIBER_FULFILLED:
+            append_str(buffer, size, pos, "#<fiber fulfilled>");
+            break;
+        case FIBER_REJECTED:
+            append_str(buffer, size, pos, "#<fiber rejected>");
+            break;
+        case FIBER_ABORTED:
+            append_str(buffer, size, pos, "#<fiber aborted>");
+            break;
+        default:
+            append_str(buffer, size, pos, "#<fiber>");
+            break;
+        }
+        break;
+    }
     }
 }
 
@@ -497,6 +525,33 @@ static void princ_object(LispObject *obj, char **buffer, size_t *size, size_t *p
     case LISP_REGEX:
         princ_printf(buffer, size, pos, "#<regex>");
         break;
+
+    case LISP_FIBER:
+    {
+        const char *state = "?";
+        switch (LISP_FIBER_STATE(obj)) {
+        case FIBER_NEW:
+            state = "new";
+            break;
+        case FIBER_RUNNING:
+            state = "running";
+            break;
+        case FIBER_SUSPENDED:
+            state = "suspended";
+            break;
+        case FIBER_FULFILLED:
+            state = "fulfilled";
+            break;
+        case FIBER_REJECTED:
+            state = "rejected";
+            break;
+        case FIBER_ABORTED:
+            state = "aborted";
+            break;
+        }
+        princ_printf(buffer, size, pos, "#<fiber %s>", state);
+        break;
+    }
     }
 }
 

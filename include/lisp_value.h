@@ -105,6 +105,24 @@ static inline long long lisp_int_val_inline(LispObject *v)
  * ever add the bit. */
 #define LISP_FLAG_HAS_ALIAS 1u
 
+/* Native-builtin classification: for LISP_BUILTIN objects bits 1-3 hold the
+ * machine-native kind (0 = ordinary C builtin). Bits 0 is the alias flag and
+ * is never set on builtins. */
+#define LISP_NATIVE_KIND_SHIFT 1
+#define LISP_NATIVE_KIND_MASK  0x7u
+enum
+{
+    LISP_NATIVE_NONE = 0,
+    LISP_NATIVE_APPLY,
+    LISP_NATIVE_EVAL,
+    LISP_NATIVE_MAP,
+    LISP_NATIVE_MAPCAR,
+    LISP_NATIVE_FOREACH,
+    LISP_NATIVE_FILTER
+};
+#define LISP_NATIVE_KIND(v)           (((v)->flags >> LISP_NATIVE_KIND_SHIFT) & LISP_NATIVE_KIND_MASK)
+#define LISP_SET_NATIVE_KIND(v, kind) ((v)->flags = ((v)->flags & ~(LISP_NATIVE_KIND_MASK << LISP_NATIVE_KIND_SHIFT)) | (((unsigned)(kind)) << LISP_NATIVE_KIND_SHIFT))
+
 /* Follow an alias symbol's base chain back to the original symbol. */
 static inline Symbol *lisp_symbol_root(Symbol *sym)
 {
@@ -203,6 +221,16 @@ static inline int lisp_object_has_alias(LispObject *obj)
 #define LISP_HANDLE_CLOSE_FN(v) ((v)->value.handle->close_fn)
 #define LISP_HANDLE_POLL(v)     ((v)->value.handle->poll)
 #define LISP_HANDLE_CLOSED(v)   ((v)->value.handle->ptr == NULL)
+
+/* ---- Fiber (boxed out — pointer indirection) ---- */
+#define LISP_FIBER_INFO(v)         ((v)->value.fiber)
+#define LISP_FIBER_STATE(v)        ((v)->value.fiber->state)
+#define LISP_FIBER_MACHINE(v)      ((v)->value.fiber->machine)
+#define LISP_FIBER_RESULT(v)       ((v)->value.fiber->result)
+#define LISP_FIBER_VALUE(v)        ((v)->value.fiber->value)
+#define LISP_FIBER_ERROR(v)        ((v)->value.fiber->error)
+#define LISP_FIBER_WAIT_TOKEN(v)   ((v)->value.fiber->wait_token)
+#define LISP_FIBER_CANCEL_ERROR(v) ((v)->value.fiber->cancel_error)
 
 /* ---- Vector (boxed out — pointer indirection) ---- */
 #define LISP_VECTOR_ITEMS(v)    ((v)->value.vector->items)

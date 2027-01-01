@@ -361,8 +361,16 @@ LispObject *lisp_make_builtin(BuiltinFunc func, const char *name)
 {
     LispObject *obj = GC_malloc(sizeof(LispObject));
     obj->type = LISP_BUILTIN;
+    obj->flags = 0;
     obj->value.builtin.func = func;
     obj->value.builtin.name = name;
+    return obj;
+}
+
+LispObject *lisp_make_builtin_native(BuiltinFunc func, const char *name, int kind)
+{
+    LispObject *obj = lisp_make_builtin(func, name);
+    LISP_SET_NATIVE_KIND(obj, kind);
     return obj;
 }
 
@@ -715,8 +723,8 @@ static LispObject *lisp_copy_value(Lisp *dst, LispObject *value, LispObject *map
         return copy;
     }
     default:
-        /* Functions, macros, errors, streams and handles are not plain
-         * data. */
+        /* Functions, macros, errors, streams, handles and fibers are not
+         * plain data. */
         return NULL;
     }
 }
