@@ -711,6 +711,326 @@ static void test_read_timeouts(void)
     lisp_free(L);
 }
 
+/* Set the host interrupt flag and pass its argument through. Evaluating it
+ * as the last argument of a call leaves the flag set when the builtin runs,
+ * which is exactly the state a signal handler or another thread produces. */
+static LispObject *arm_interrupt_builtin(Lisp *L, LispObject *args,
+                                         Environment *env)
+{
+    (void)env;
+    lisp_interrupt(L);
+    return args == NIL ? NIL : lisp_car(args);
+}
+
+/* A pending interrupt must surface as interrupt-error from a blocking net
+ * call instead of being cleared and swallowed there. */
+static void test_interrupt_raises_from_read(void)
+{
+    Server srv = server_start(handler_silent);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+    env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "arm")),
+               lisp_make_builtin(arm_interrupt_builtin, "arm"), pkg_user);
+    eval_ok(L,
+            "(progn (define c (net:connect \"127.0.0.1\" port :timeout 2000)) c)");
+
+    LispObject *out = eval_ok(
+        L,
+        "(condition-case e (net:read c :timeout (arm 2000)) "
+        "  (interrupt-error 'caught))");
+    ASSERT_EQ(out, lisp_intern(L, "caught"));
+    out = eval_ok(
+        L,
+        "(condition-case e (net:read-line c :timeout (arm 2000)) "
+        "  (interrupt-error 'caught))");
+    ASSERT_EQ(out, lisp_intern(L, "caught"));
+    eval_ok(L, "(net:close c)");
+    server_kill(srv);
+    lisp_free(L);
+}
+
+/* net:connect :async #t returns a connecting handle immediately; net:wait
+ * plus an operation step it to connected without blocking the caller. */
+static void test_async_connect_plain(void)
+{
+    Server srv = server_start(handler_plain);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define t0 (current-time-ms)) "
+        "  (define c (net:connect \"127.0.0.1\" port :async #t :timeout 5000)) "
+        "  (define connect-ms (- (current-time-ms) t0)) "
+        "  (define was-connecting (net:connecting? c)) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (and (net:connecting? c) (< tries 500)) "
+        "      (net:wait (list c) 50) "
+        "      (net:read c :max 10 :timeout 0) "
+        "      (set! tries (+ tries 1)) "
+        "      (loop))) "
+        "  (define connected (not (net:connecting? c))) "
+        "  (define w1 (net:write c \"PING\\n\" :timeout 2000)) "
+        "  (define line1 (net:read-line c :timeout 2000)) "
+        "  (define b1 (net:read c :max 3 :timeout 2000)) "
+        "  (define b2 (net:read c :max 100 :timeout 2000)) "
+        "  (define w2 (net:write c #u8(1 2 0 255 10) :timeout 2000)) "
+        "  (define line2 (net:read-line c :timeout 2000)) "
+        "  (define eof (net:read c :max 10 :timeout 2000)) "
+        "  (net:close c) "
+        "  (list was-connecting (< connect-ms 200) connected w1 line1 b2 "
+        "        w2 line2 eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE); /* connecting right after connect */
+    ASSERT_EQ(nth(out, 1), LISP_TRUE); /* returned without dialing */
+    ASSERT_EQ(nth(out, 2), LISP_TRUE); /* reached connected */
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 5);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 4)), "pong");
+    LispObject *b2 = nth(out, 5);
+    ASSERT_EQ(LISP_TYPE(b2), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(b2), 3);
+    ASSERT_MEM_EQ(LISP_BYTEVECTOR_DATA(b2), "ail", 3);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 6)), 5);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 7)), "ok");
+    ASSERT_EQ(nth(out, 8), NIL);
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
+/* net:cancel on a connected handle: the handle stays open and ready, every
+ * operation reports :cancelled, a second cancel is a no-op, and close frees
+ * it like any other handle. */
+static void test_net_cancel_connected(void)
+{
+    Server srv = server_start(handler_silent);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (define c1 (net:cancel c)) "
+        "  (define c2 (net:cancel c)) "
+        "  (define connecting (net:connecting? c)) "
+        "  (define woke (length (net:wait (list c) 0))) "
+        "  (define rd (condition-case e (net:read c) "
+        "               (network-error (error-data e)))) "
+        "  (define rl (condition-case e (net:read-line c) "
+        "               (network-error (error-data e)))) "
+        "  (define wr (condition-case e (net:write c \"x\") "
+        "               (network-error (error-data e)))) "
+        "  (define st (condition-case e (net:start-tls c) "
+        "               (network-error (error-data e)))) "
+        "  (define closed (null? (net:close c))) "
+        "  (define after (condition-case e (net:read c) "
+        "                  (network-error (error-data e)))) "
+        "  (list c1 c2 connecting woke rd rl wr st closed after))");
+    ASSERT_EQ(nth(out, 0), NIL);
+    ASSERT_EQ(nth(out, 1), NIL);
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 1);
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 5), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 6), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 7), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 8), LISP_TRUE);
+    ASSERT_EQ(nth(out, 9), lisp_make_keyword(L, ":closed"));
+    server_kill(srv);
+    lisp_free(L);
+}
+
+/* A failed async connect latches :socket on the handle; the handle is a
+ * tombstone (operations report the error, cancel does not overwrite it)
+ * until net:close. The refusal arrives asynchronously (one probe may still
+ * report "in progress" after the first step), so step until it lands. */
+static void test_async_connect_refused(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" 1 :async #t :timeout 10000)) "
+        "  (define was-connecting (net:connecting? c)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define kind nil) "
+        "  (let loop () "
+        "    (when (and (or (null? kind) (eq? kind 'timeout)) "
+        "               (< (- (current-time-ms) t0) 6000)) "
+        "      (net:wait (list c) 20) "
+        "      (set! kind (condition-case e (net:read c :max 10 :timeout 0) "
+        "                   (network-error (error-data e)))) "
+        "      (loop))) "
+        "  (define still (net:connecting? c)) "
+        "  (define ready (length (net:wait (list c) 0))) "
+        "  (define cancel (net:cancel c)) "
+        "  (define again (condition-case e (net:read c) "
+        "                  (network-error (error-data e)))) "
+        "  (define closed (null? (net:close c))) "
+        "  (list was-connecting kind still ready cancel again closed))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), lisp_make_keyword(L, ":socket"));
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 1);
+    ASSERT_EQ(nth(out, 4), NIL); /* cancel is a no-op on a terminal handle */
+    ASSERT_EQ(nth(out, 5), lisp_make_keyword(L, ":socket"));
+    ASSERT_EQ(nth(out, 6), LISP_TRUE);
+    lisp_free(L);
+}
+
+#if defined(DITTY_TLS_MBEDTLS)
+
+/* A TLS handshake against a silent listener stays in the connecting state:
+ * it can be cancelled (the handle wakes its waiter and reports :cancelled)
+ * or left to its connect budget (:timeout), and it never holds another
+ * handle in the same net:wait. */
+static void test_async_connect_tls_pending_and_cancel(void)
+{
+    Server srv = server_start(handler_silent);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :tls #t :async #t "
+        "                        :timeout 5000)) "
+        "  (define starts-connecting (net:connecting? c)) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (< tries 5) "
+        "      (net:wait (list c) 20) "
+        "      (net:read c :max 10 :timeout 0) "
+        "      (set! tries (+ tries 1)) "
+        "      (loop))) "
+        "  (define still-connecting (net:connecting? c)) "
+        "  (define cancelled (net:cancel c)) "
+        "  (define now-connecting (net:connecting? c)) "
+        "  (define woke (length (net:wait (list c) 0))) "
+        "  (define rd (condition-case e (net:read c) "
+        "               (network-error (error-data e)))) "
+        "  (define wr (condition-case e (net:write c \"x\") "
+        "               (network-error (error-data e)))) "
+        "  (define st (condition-case e (net:start-tls c) "
+        "               (network-error (error-data e)))) "
+        "  (define cancel2 (net:cancel c)) "
+        "  (net:close c) "
+        "  (define after-close (condition-case e (net:cancel c) "
+        "                        (network-error (error-data e)))) "
+        "  (define q-after-close (net:connecting? c)) "
+        "  (list starts-connecting still-connecting cancelled now-connecting "
+        "        woke rd wr st cancel2 after-close q-after-close))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), LISP_TRUE); /* handshake still pending */
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(nth(out, 3), NIL);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 4)), 1);
+    ASSERT_EQ(nth(out, 5), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 6), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 7), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 8), NIL);
+    ASSERT_EQ(nth(out, 9), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 10), NIL);
+    server_kill(srv);
+
+    /* The connect budget expires on its own: net:wait wakes when the
+     * deadline is due and the next step reports :timeout. */
+    srv = server_start(handler_silent);
+    define_int(L, "port", srv.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :tls #t :async #t "
+        "                        :timeout 150)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define kind nil) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (and (or (null? kind) (eq? kind 'timeout)) (< tries 200)) "
+        "      (net:wait (list c) 50) "
+        "      (set! kind (condition-case e (net:read c :timeout 0) "
+        "                   (network-error (error-data e)))) "
+        "      (set! tries (+ tries 1)) "
+        "      (loop))) "
+        "  (define waited (- (current-time-ms) t0)) "
+        "  (define connecting (net:connecting? c)) "
+        "  (define kind2 (condition-case e (net:read c) "
+        "                  (network-error (error-data e)))) "
+        "  (net:close c) "
+        "  (list kind (< waited 1500) connecting kind2))");
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(L, ":timeout"));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(nth(out, 3), lisp_make_keyword(L, ":timeout"));
+    server_kill(srv);
+    lisp_free(L);
+}
+
+/* Acceptance: one stalled TLS handshake in a net:wait list must not delay a
+ * healthy async connect in the same list. */
+static void test_net_wait_stalled_handshake_does_not_block(void)
+{
+    Server silent = server_start(handler_silent);
+    Server plain = server_start(handler_plain);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "slow-port", silent.port);
+    define_int(L, "fast-port", plain.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define h1 (net:connect \"127.0.0.1\" slow-port :tls #t :async #t)) "
+        "  (define h2 (net:connect \"127.0.0.1\" fast-port :async #t "
+        "                          :timeout 5000)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define connected nil) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (and (not connected) (< tries 50)) "
+        "      (net:wait (list h1 h2) 100) "
+        "      (net:read h2 :max 10 :timeout 0) "
+        "      (set! connected (not (net:connecting? h2))) "
+        "      (set! tries (+ tries 1)) "
+        "      (loop))) "
+        "  (define elapsed (- (current-time-ms) t0)) "
+        "  (define h1-still (net:connecting? h1)) "
+        "  (define w1 (net:write h2 \"PING\\n\" :timeout 2000)) "
+        "  (define line1 (net:read-line h2 :timeout 2000)) "
+        "  (define b1 (net:read h2 :max 3 :timeout 2000)) "
+        "  (define b2 (net:read h2 :max 100 :timeout 2000)) "
+        "  (define w2 (net:write h2 #u8(1 2 0 255 10) :timeout 2000)) "
+        "  (define line2 (net:read-line h2 :timeout 2000)) "
+        "  (define eof (net:read h2 :max 10 :timeout 2000)) "
+        "  (net:close h1) "
+        "  (net:close h2) "
+        "  (list connected (< elapsed 1000) h1-still line1 line2 eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(nth(out, 2), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "pong");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 4)), "ok");
+    ASSERT_EQ(nth(out, 5), NIL);
+    server_kill(silent);
+    server_wait_ok(plain);
+    lisp_free(L);
+}
+
+#endif /* DITTY_TLS_MBEDTLS */
+
 static int handler_inject_leftover(int fd)
 {
     const char *msg = "line\r\nLEFT";
@@ -987,6 +1307,32 @@ static void test_net_tls_connect_and_starttls(void)
     ASSERT_EQ(nth(out, 2), NIL);
     tls_server_wait_ok(srv);
 
+    /* Non-blocking STARTTLS: :async returns a handshaking handle that
+     * net:wait plus an operation step to connected. */
+    srv = tls_server_start(cert, key, "upgraded\r\n");
+    define_int(L, "port", srv.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define a (net:connect \"localhost\" port :timeout 5000)) "
+        "  (net:start-tls a :ca ca-pem :async #t :timeout 5000) "
+        "  (define connecting (net:connecting? a)) "
+        "  (define got nil) "
+        "  (let loop ((tries 0)) "
+        "    (when (and (null? got) (< tries 200)) "
+        "      (net:wait (list a) 50) "
+        "      (let ((r (net:read-line a :timeout 0))) "
+        "        (if (eq? r 'timeout) (loop (+ tries 1)) (set! got r))))) "
+        "  (define now-connecting (net:connecting? a)) "
+        "  (define eof (net:read a :max 10 :timeout 2000)) "
+        "  (net:close a) "
+        "  (list connecting got now-connecting eof))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "upgraded");
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(nth(out, 3), NIL);
+    tls_server_wait_ok(srv);
+
     free(pem);
     lisp_free(L);
 }
@@ -1007,9 +1353,17 @@ int main(void)
     RUN_TEST(test_plain_loopback);
     RUN_TEST(test_connection_gc_finalizer);
     RUN_TEST(test_read_timeouts);
+    RUN_TEST(test_interrupt_raises_from_read);
+    RUN_TEST(test_async_connect_plain);
+    RUN_TEST(test_net_cancel_connected);
+    RUN_TEST(test_async_connect_refused);
     RUN_TEST(test_starttls_injection_guards);
     RUN_TEST(test_net_wait_two_connections);
     RUN_TEST(test_terminal_loop_key_during_slow_response);
+#if defined(DITTY_TLS_MBEDTLS)
+    RUN_TEST(test_async_connect_tls_pending_and_cancel);
+    RUN_TEST(test_net_wait_stalled_handshake_does_not_block);
+#endif
 #if defined(DITTY_TLS_MBEDTLS)
     RUN_TEST(test_net_tls_connect_and_starttls);
 #endif

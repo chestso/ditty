@@ -26,13 +26,33 @@
 #define NET_ERR_MAX            320
 #define NET_CONNECTION_TYPE    "net-connection"
 
+/* Connect state machine. A connection is born DIALING and reaches
+ * CONNECTED through an optional TLS handshake; TERMINAL is a tombstone
+ * whose latched error every operation reports until net:close (or GC)
+ * frees it. net:wait steps it: source/wait_ms follow the dial or the
+ * handshake, ready is 1 for a terminal handle. */
+typedef enum
+{
+    NET_CONN_DIALING,
+    NET_CONN_HANDSHAKE,
+    NET_CONN_CONNECTED,
+    NET_CONN_TERMINAL,
+} NetConnState;
+
 typedef struct NetConn
 {
-    intptr_t sock;           /* -1 when closed */
-    DittyTls *tls;           /* non-NULL once TLS is active */
+    NetConnState state;
+    DittyDial dial;          /* owns its socket while DIALING */
+    intptr_t sock;           /* taken from the dial on connect; -1 until then */
+    DittyTls *tls;           /* non-NULL once TLS is active or handshaking */
     DittyTlsConfig *tls_cfg; /* owned (:ca) or borrowed (interpreter default) */
     int tls_cfg_owned;
-    int is_tls;
+    int is_tls;            /* TLS requested (:tls) or active (start-tls) */
+    unsigned hs_interest;  /* DITTY_IO_* the handshake last wanted */
+    double deadline;       /* monotonic connect/handshake budget; 0 = none */
+    long long timeout_ms;  /* for timeout messages */
+    char err[NET_ERR_MAX]; /* latched terminal failure message */
+    const char *err_kind;  /* latched terminal kind keyword, e.g. ":socket" */
     int eof;
     char host[NET_HOST_MAX];         /* encoded host from connect */
     char server_name[NET_HOST_MAX];  /* default SNI / verification name */
@@ -146,6 +166,7 @@ static void net_conn_close(void *ptr)
     NetConn *c = ptr;
     if (!c)
         return;
+    ditty_dial_close(&c->dial); /* closes dial.sock while DIALING */
     if (c->tls) {
         ditty_tls_free(c->tls);
         c->tls = NULL;
@@ -163,12 +184,145 @@ static void net_conn_close(void *ptr)
     free(c);
 }
 
-/* Wait interface: buffered data, decrypted TLS plaintext, EOF or the socket
- * itself makes the connection ready for reading. */
+/* ---- Connect state machine (dial walk + TLS handshake) ---- */
+
+/* Milliseconds left before the connect/handshake budget, 0 when due, -1
+ * when the connection has no budget (async :timeout 0). */
+static int conn_deadline_left(const NetConn *c)
+{
+    if (c->deadline <= 0)
+        return -1;
+    return ditty_until_ms(c->deadline);
+}
+
+/* Latch a terminal failure: close the socket, free TLS state, keep the
+ * handle (a tombstone until net:close / GC). Always returns -1. */
+static int conn_fail(NetConn *c, const char *kind, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(c->err, sizeof(c->err), fmt, ap);
+    va_end(ap);
+    c->err_kind = kind;
+    ditty_dial_close(&c->dial);
+    if (c->tls) {
+        ditty_tls_free(c->tls);
+        c->tls = NULL;
+    }
+    if (c->sock >= 0) {
+        ditty_net_close(c->sock);
+        c->sock = -1;
+    }
+    c->state = NET_CONN_TERMINAL;
+    return -1;
+}
+
+/* Advance the connect without blocking: one dial step or one TLS handshake
+ * flight. 1 = connected, 0 = still in flight, -1 = terminal failure latched. */
+static int conn_connect_step(NetConn *c)
+{
+    for (;;) {
+        if (c->state == NET_CONN_CONNECTED)
+            return 1;
+        if (c->state == NET_CONN_TERMINAL)
+            return -1;
+        if (c->state == NET_CONN_DIALING) {
+            int st = ditty_dial_step(&c->dial);
+            if (st < 0) {
+                return conn_fail(c, ":socket", "connect %s: %s", c->host,
+                                 c->dial.error[0] ? c->dial.error
+                                                  : "connect failed");
+            }
+            if (st == 0) {
+                if (conn_deadline_left(c) == 0)
+                    return conn_fail(c, ":timeout",
+                                     "connect to %s timed out after %lld ms",
+                                     c->host, c->timeout_ms);
+                return 0;
+            }
+            c->sock = ditty_dial_take(&c->dial);
+            if (!c->is_tls) {
+                c->state = NET_CONN_CONNECTED;
+                return 1;
+            }
+            char err[NET_ERR_MAX] = "";
+            c->tls = ditty_tls_new(c->tls_cfg, c->sock, c->server_name, err,
+                                   sizeof(err));
+            if (!c->tls)
+                return conn_fail(c, ":tls", "%s",
+                                 err[0] ? err : "TLS setup failed");
+            c->state = NET_CONN_HANDSHAKE;
+            continue;
+        }
+        /* NET_CONN_HANDSHAKE: one attempt per step. */
+        if (!c->tls)
+            return conn_fail(c, ":tls", "TLS state is missing");
+        DittyTlsStatus st = ditty_tls_handshake(c->tls);
+        if (st == DITTY_TLS_OK) {
+            c->state = NET_CONN_CONNECTED;
+            return 1;
+        }
+        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE) {
+            c->hs_interest = st == DITTY_TLS_WANT_WRITE ? DITTY_IO_WRITE
+                                                        : DITTY_IO_READ;
+            if (conn_deadline_left(c) == 0)
+                return conn_fail(c, ":timeout", "TLS handshake timed out");
+            return 0;
+        }
+        if (st == DITTY_TLS_CLOSED)
+            return conn_fail(c, ":closed",
+                             "connection closed during TLS handshake");
+        const char *e = ditty_tls_error(c->tls);
+        return conn_fail(c, ":tls", "%s", e && *e ? e : "TLS handshake failed");
+    }
+}
+
+/* Milliseconds until the connect needs stepping: the current attempt's or
+ * handshake's budget, or -1 when it is purely interest-driven. */
+static int conn_wait_ms(const NetConn *c)
+{
+    if (c->state == NET_CONN_DIALING) {
+        int ms = ditty_dial_wait_ms(&c->dial);
+        int left = conn_deadline_left(c);
+        if (left >= 0 && (ms < 0 || left < ms))
+            ms = left;
+        return ms;
+    }
+    if (c->state == NET_CONN_HANDSHAKE)
+        return conn_deadline_left(c);
+    return -1;
+}
+
+/* The socket the connect is waiting on and its DITTY_IO_* interest. */
+static intptr_t conn_wait_source(const NetConn *c, unsigned *interest)
+{
+    if (c->state == NET_CONN_DIALING) {
+        if (interest)
+            *interest = DITTY_IO_WRITE;
+        return c->dial.n ? c->dial.sock : -1;
+    }
+    if (c->state == NET_CONN_HANDSHAKE) {
+        if (interest)
+            *interest = c->hs_interest ? c->hs_interest : DITTY_IO_READ;
+        return c->sock;
+    }
+    if (interest)
+        *interest = 0;
+    return -1;
+}
+
+/* Wait interface: a terminal handle is ready (a waiter wakes to collect
+ * the error), a connecting handle reports the dial socket / handshake
+ * interest, and a connected one buffered data, TLS plaintext, EOF or its
+ * socket. */
 static int net_conn_poll_ready(void *ptr)
 {
     NetConn *c = ptr;
     if (!c)
+        return 0;
+    if (c->state == NET_CONN_TERMINAL)
+        return 1;
+    if (c->state != NET_CONN_CONNECTED)
         return 0;
     if (c->buf_off < c->buf_len)
         return 1;
@@ -182,7 +336,14 @@ static int net_conn_poll_ready(void *ptr)
 static intptr_t net_conn_poll_source(void *ptr, unsigned *interest)
 {
     NetConn *c = ptr;
-    if (!c || c->sock < 0) {
+    if (!c) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    if (c->state == NET_CONN_DIALING || c->state == NET_CONN_HANDSHAKE)
+        return conn_wait_source(c, interest);
+    if (c->state == NET_CONN_TERMINAL || c->sock < 0) {
         if (interest)
             *interest = 0;
         return -1;
@@ -194,8 +355,12 @@ static intptr_t net_conn_poll_source(void *ptr, unsigned *interest)
 
 static int net_conn_poll_wait_ms(void *ptr)
 {
-    (void)ptr;
-    return -1; /* net operations carry their own timeout budgets */
+    NetConn *c = ptr;
+    if (!c)
+        return -1;
+    if (c->state == NET_CONN_DIALING || c->state == NET_CONN_HANDSHAKE)
+        return conn_wait_ms(c);
+    return -1; /* connected operations carry their own timeout budgets */
 }
 
 static const LispHandlePoll net_conn_poll = {
@@ -205,15 +370,13 @@ static const LispHandlePoll net_conn_poll = {
 };
 
 /* Wait for socket interest until DEADLINE. 1 = ready, 0 = deadline expired,
- * -1 = wait error, -2 = interrupted (flag cleared). */
+ * -1 = wait error, -2 = interrupted (flag left set for lisp_check_interrupt). */
 static int wait_socket_until(Lisp *L, intptr_t sock, unsigned interest,
                              double deadline)
 {
     for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
+        if (L->interrupted)
             return -2;
-        }
         int ms = ditty_until_ms(deadline);
         if (ms <= 0)
             return 0;
@@ -224,6 +387,71 @@ static int wait_socket_until(Lisp *L, intptr_t sock, unsigned interest,
             return -1;
         /* 0 = timeout or interrupted; loop re-checks the flag/deadline. */
     }
+}
+
+/* Drive a pending connect within DEADLINE (monotonic seconds; a due deadline
+ * allows one step). 1 = connected, 0 = the budget expired, -1 = terminal
+ * failure (message and kind copied out), -2 = interrupted (flag still set).
+ * Never blocks past DEADLINE; an async connect is never driven here by
+ * net:wait -- only operations call this. */
+static int conn_connect_until(Lisp *L, NetConn *c, double deadline, char *err,
+                              size_t errcap, const char **kind)
+{
+    for (;;) {
+        int st = conn_connect_step(c);
+        if (st == 1)
+            return 1;
+        if (st < 0) {
+            if (err && errcap)
+                snprintf(err, errcap, "%s", c->err);
+            if (kind)
+                *kind = c->err_kind;
+            return -1;
+        }
+        if (L->interrupted)
+            return -2;
+        int left = ditty_until_ms(deadline);
+        if (left <= 0)
+            return 0;
+        int wait_ms = conn_wait_ms(c);
+        if (wait_ms == 0)
+            continue; /* the next step opens a socket or advances */
+        if (wait_ms > 0 && wait_ms < left)
+            left = wait_ms;
+        unsigned interest = 0;
+        intptr_t sock = conn_wait_source(c, &interest);
+        if (sock < 0 || !interest)
+            continue;
+        double until = ditty_monotonic_seconds() + (double)left / 1000.0;
+        int w = wait_socket_until(L, sock, interest, until);
+        if (w == -2)
+            return -2;
+        if (w == -1) {
+            if (err && errcap)
+                snprintf(err, errcap, "wait failed");
+            if (kind)
+                *kind = ":socket";
+            return -1;
+        }
+        /* w == 0: an attempt or the budget expired; step again. */
+    }
+}
+
+/* Finish a pending connect within the operation's DEADLINE. 1 = connected,
+ * 0 = the operation's budget expired (the handle keeps connecting), -2 =
+ * interrupted (flag still set). A terminal connection raises its latched
+ * error; the handle stays open as a tombstone. */
+static int require_connected(Lisp *L, NetConn *c, double deadline)
+{
+    if (c->state == NET_CONN_CONNECTED)
+        return 1;
+    char err[NET_ERR_MAX] = "";
+    const char *kind = NULL;
+    int r = conn_connect_until(L, c, deadline, err, sizeof(err), &kind);
+    if (r == -1)
+        net_raise(L, (kind && kind[0]) ? kind : ":socket",
+                  err[0] ? err : "connect failed");
+    return r;
 }
 
 /* One non-blocking read attempt. 1 = data in *got, 0 = EOF, -2 = would block
@@ -317,10 +545,8 @@ static int conn_fill_buf(Lisp *L, NetConn *c, double deadline, char *err,
         return 0;
     c->buf_off = c->buf_len = 0;
     for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
+        if (L->interrupted)
             return -3;
-        }
         size_t got = 0;
         unsigned interest = DITTY_IO_READ;
         int r = conn_read_once(c, c->buf, sizeof(c->buf), &got, &interest,
@@ -349,50 +575,6 @@ static int conn_fill_buf(Lisp *L, NetConn *c, double deadline, char *err,
         }
         if (w == 0)
             return -2;
-    }
-}
-
-/* Drive a non-blocking TLS handshake. 0 = done, -1 = error (err/kind set),
- * -2 = interrupted (flag cleared). */
-static int tls_handshake_until(Lisp *L, DittyTls *tls, intptr_t sock,
-                               double deadline, char *err, size_t errcap,
-                               const char **kind)
-{
-    for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
-            return -2;
-        }
-        DittyTlsStatus st = ditty_tls_handshake(tls);
-        if (st == DITTY_TLS_OK)
-            return 0;
-        if (st == DITTY_TLS_WANT_READ || st == DITTY_TLS_WANT_WRITE) {
-            unsigned interest = st == DITTY_TLS_WANT_WRITE ? DITTY_IO_WRITE
-                                                           : DITTY_IO_READ;
-            int w = wait_socket_until(L, sock, interest, deadline);
-            if (w == -2)
-                return -2;
-            if (w == -1) {
-                snprintf(err, errcap, "wait failed");
-                *kind = ":socket";
-                return -1;
-            }
-            if (w == 0) {
-                snprintf(err, errcap, "TLS handshake timed out");
-                *kind = ":timeout";
-                return -1;
-            }
-            continue;
-        }
-        if (st == DITTY_TLS_CLOSED) {
-            snprintf(err, errcap, "connection closed during TLS handshake");
-            *kind = ":closed";
-            return -1;
-        }
-        const char *e = ditty_tls_error(tls);
-        snprintf(err, errcap, "%s", e && *e ? e : "TLS handshake failed");
-        *kind = ":tls";
-        return -1;
     }
 }
 
@@ -433,7 +615,7 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
         return lisp_raise_typed(L, sym_program_error,
                                 "net:connect: port must be between 1 and 65535");
 
-    int use_tls = 0, public_only = 0;
+    int use_tls = 0, public_only = 0, async = 0;
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
     const char *server_name_in = NULL;
     const char *ca_pem = NULL;
@@ -462,6 +644,8 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
                 ca_pem = need_string(L, value, "net:connect: :ca must be a PEM string");
         } else if (kw_is(kw, ":timeout")) {
             timeout_ms = parse_timeout(L, value);
+        } else if (kw_is(kw, ":async")) {
+            async = lisp_is_truthy(value);
         } else {
             return lisp_raise_typed(L, sym_program_error,
                                     "net:connect: unknown keyword argument");
@@ -503,109 +687,70 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
                               host);
     }
 
-    double deadline = deadline_after_ms(timeout_ms);
-    DittyDial dial;
-    ditty_dial_start(&dial, addrs, n, timeout_ms > 0 ? (int)timeout_ms : 1);
-    intptr_t sock = -1;
-    for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
-            ditty_dial_close(&dial);
-            lisp_check_interrupt(L);
-        }
-        int st = ditty_dial_step(&dial);
-        if (st == 1) {
-            sock = ditty_dial_take(&dial);
-            break;
-        }
-        if (st < 0) {
-            snprintf(err, sizeof(err), "%s",
-                     dial.error[0] ? dial.error : "connect failed");
-            ditty_dial_close(&dial);
-            return net_raisef(L, ":socket", "connect %s: %s", host, err);
-        }
-        int overall = ditty_until_ms(deadline);
-        if (overall <= 0) {
-            ditty_dial_close(&dial);
-            return net_raisef(L, ":timeout",
-                              "connect to %s timed out after %lld ms", host,
-                              timeout_ms);
-        }
-        int attempt = ditty_dial_wait_ms(&dial);
-        int ms = (attempt > 0 && attempt < overall) ? attempt : overall;
-        if (ms <= 0)
-            ms = 1;
-        double wait_t = ditty_monotonic_seconds() + (double)ms / 1000.0;
-        int w = wait_socket_until(L, dial.sock, DITTY_IO_WRITE, wait_t);
-        if (w == -2) {
-            ditty_dial_close(&dial);
-            lisp_check_interrupt(L);
-        }
-        if (w == -1) {
-            ditty_dial_close(&dial);
-            return net_raisef(L, ":socket", "connect to %s: wait failed", host);
-        }
-        /* w == 0: the attempt or overall deadline expired; step again. */
-    }
-
-    DittyTls *tls = NULL;
+    /* TLS configuration and :ca validation happen before dialing, so a bad
+     * :ca still raises from net:connect and the state machine never needs
+     * the interpreter. */
     DittyTlsConfig *cfg = NULL;
     int cfg_owned = 0;
     if (use_tls) {
         cfg = connect_tls_config(L, ca_pem, &cfg_owned, err, sizeof(err));
-        if (!cfg) {
-            ditty_net_close(sock);
+        if (!cfg)
             return net_raise(L, ":tls", err[0] ? err : "TLS configuration failed");
-        }
-        tls = ditty_tls_new(cfg, sock, server_name, err, sizeof(err));
-        if (!tls) {
-            if (cfg_owned)
-                ditty_tls_config_free(cfg);
-            ditty_net_close(sock);
-            return net_raise(L, ":tls", err[0] ? err : "TLS setup failed");
-        }
-        const char *kind = ":tls";
-        int hs = tls_handshake_until(L, tls, sock, deadline, err, sizeof(err),
-                                     &kind);
-        if (hs != 0) {
-            ditty_tls_free(tls);
-            if (cfg_owned)
-                ditty_tls_config_free(cfg);
-            ditty_net_close(sock);
-            if (hs == -2)
-                lisp_check_interrupt(L);
-            return net_raise(L, kind ? kind : ":tls",
-                             err[0] ? err : "TLS handshake failed");
-        }
     } else if (ca_pem) {
         /* Validate and retain the extra anchors for a later net:start-tls. */
         cfg = ditty_tls_config_new_pem(ca_pem, err, sizeof(err));
-        if (!cfg) {
-            ditty_net_close(sock);
+        if (!cfg)
             return net_raise(L, ":tls", err[0] ? err : "cannot parse CA PEM text");
-        }
         cfg_owned = 1;
     }
 
     NetConn *c = calloc(1, sizeof(*c));
     if (!c) {
-        if (tls)
-            ditty_tls_free(tls);
         if (cfg_owned && cfg)
             ditty_tls_config_free(cfg);
-        ditty_net_close(sock);
         lisp_raise_error(L, "out of memory");
     }
-    c->sock = sock;
-    c->tls = tls;
+    c->state = NET_CONN_DIALING;
+    c->sock = -1;
     c->tls_cfg = cfg;
     c->tls_cfg_owned = cfg_owned;
     c->is_tls = use_tls;
     c->read_interest = DITTY_IO_READ;
+    c->timeout_ms = timeout_ms;
     snprintf(c->host, sizeof(c->host), "%s", host);
     snprintf(c->server_name, sizeof(c->server_name), "%s", server_name);
-    return lisp_make_handle_poll(L, NET_CONNECTION_TYPE, c, net_conn_close,
-                                 &net_conn_poll);
+    if (async) {
+        /* :timeout 0 disables the self-timeout; each address still gets the
+         * default attempt budget so a dead one is abandoned. */
+        c->deadline = timeout_ms > 0 ? deadline_after_ms(timeout_ms) : 0.0;
+        ditty_dial_start(&c->dial, addrs, n,
+                         timeout_ms > 0 ? (int)timeout_ms
+                                        : DITTY_NET_CONNECT_ATTEMPT_MS);
+    } else {
+        c->deadline = deadline_after_ms(timeout_ms);
+        ditty_dial_start(&c->dial, addrs, n, timeout_ms > 0 ? (int)timeout_ms : 1);
+    }
+
+    LispObject *handle = lisp_make_handle_poll(L, NET_CONNECTION_TYPE, c,
+                                               net_conn_close, &net_conn_poll);
+    if (async)
+        return handle;
+
+    /* Synchronous: drive the same state machine to completion. */
+    char cerr[NET_ERR_MAX] = "";
+    const char *kind = NULL;
+    int r = conn_connect_until(L, c, c->deadline, cerr, sizeof(cerr), &kind);
+    if (r == 1)
+        return handle;
+    lisp_handle_close(handle);
+    if (r == -2)
+        lisp_check_interrupt(L);
+    if (r == 0)
+        return net_raisef(L, ":timeout",
+                          "connect to %s timed out after %lld ms", host,
+                          timeout_ms);
+    return net_raise(L, (kind && kind[0]) ? kind : ":socket",
+                     cerr[0] ? cerr : "connect failed");
 }
 
 /* ---- net:write ---- */
@@ -659,11 +804,21 @@ static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env
         return lisp_make_integer(0);
 
     double deadline = deadline_after_ms(timeout_ms);
+    int cr = require_connected(L, c, deadline);
+    if (cr == -2) {
+        lisp_handle_close(handle);
+        lisp_check_interrupt(L);
+    }
+    if (cr == 0) {
+        lisp_handle_close(handle);
+        return net_raisef(L, ":timeout",
+                          "net:write timed out after %lld ms; connection closed",
+                          timeout_ms);
+    }
     size_t off = 0;
     char err[NET_ERR_MAX];
     while (off < len) {
         if (L->interrupted) {
-            L->interrupted = 0;
             lisp_handle_close(handle);
             lisp_check_interrupt(L);
         }
@@ -740,6 +895,11 @@ static LispObject *builtin_net_read(Lisp *L, LispObject *args, Environment *env)
                                 "net:read: malformed keyword arguments");
 
     double deadline = deadline_after_ms(timeout_ms);
+    int cr = require_connected(L, c, deadline);
+    if (cr == -2)
+        lisp_check_interrupt(L);
+    if (cr == 0)
+        return lisp_intern(L, "timeout");
     if (c->buf_off >= c->buf_len) {
         char err[NET_ERR_MAX];
         const char *kind = ":socket";
@@ -832,6 +992,11 @@ static LispObject *builtin_net_read_line(Lisp *L, LispObject *args, Environment 
                                 "net:read-line: malformed keyword arguments");
 
     double deadline = deadline_after_ms(timeout_ms);
+    int cr = require_connected(L, c, deadline);
+    if (cr == -2)
+        lisp_check_interrupt(L);
+    if (cr == 0)
+        return lisp_intern(L, "timeout");
     for (;;) {
         if (c->buf_off < c->buf_len) {
             while (c->buf_off < c->buf_len) {
@@ -890,6 +1055,7 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
     const char *server_name_in = NULL;
     const char *ca_pem = NULL;
+    int async = 0;
     LispObject *rest = lisp_cdr(args);
     while (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
         LispObject *kw = lisp_car(rest);
@@ -900,6 +1066,8 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
         LispObject *value = lisp_car(value_cell);
         if (kw_is(kw, ":timeout")) {
             timeout_ms = parse_timeout(L, value);
+        } else if (kw_is(kw, ":async")) {
+            async = lisp_is_truthy(value);
         } else if (kw_is(kw, ":server-name")) {
             if (value == NIL)
                 server_name_in = NULL;
@@ -921,6 +1089,20 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
         return lisp_raise_typed(L, sym_program_error,
                                 "net:start-tls: malformed keyword arguments");
 
+    /* A handle from an async net:connect may still be connecting. */
+    double deadline = deadline_after_ms(timeout_ms);
+    int cr = require_connected(L, c, deadline);
+    if (cr == -2) {
+        lisp_handle_close(handle);
+        lisp_check_interrupt(L);
+    }
+    if (cr == 0) {
+        lisp_handle_close(handle);
+        return net_raisef(L, ":timeout",
+                          "net:start-tls timed out after %lld ms; connection closed",
+                          timeout_ms);
+    }
+
     if (c->is_tls)
         return net_raise(L, ":protocol", "net:start-tls: connection is already TLS");
     if (ditty_tls_backend() == NULL)
@@ -928,10 +1110,8 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
     if (c->buf_off < c->buf_len || c->line_len > 0)
         return net_raise(L, ":protocol",
                          "net:start-tls: plaintext is still buffered; read it first");
-    if (L->interrupted) {
-        L->interrupted = 0;
+    if (L->interrupted)
         lisp_check_interrupt(L);
-    }
     int pending = ditty_net_wait(c->sock, DITTY_IO_READ, 0);
     if (pending == 1)
         return net_raise(L, ":protocol",
@@ -970,23 +1150,8 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
         return net_raise(L, ":tls", err[0] ? err : "TLS setup failed");
     }
 
-    double deadline = deadline_after_ms(timeout_ms);
-    const char *kind = ":tls";
-    int hs = tls_handshake_until(L, tls, c->sock, deadline, err, sizeof(err),
-                                 &kind);
-    if (hs != 0) {
-        ditty_tls_free(tls);
-        if (candidate_owned)
-            ditty_tls_config_free(cfg);
-        /* A started handshake may have put bytes on the wire: the connection
-         * can no longer be used as plaintext. */
-        lisp_handle_close(handle);
-        if (hs == -2)
-            lisp_check_interrupt(L);
-        return net_raise(L, kind ? kind : ":tls",
-                         err[0] ? err : "TLS handshake failed");
-    }
-
+    /* Install the TLS state on the connection before driving anything: the
+     * handle owns the config and frees both on close. */
     if (candidate_owned) {
         if (c->tls_cfg_owned && c->tls_cfg)
             ditty_tls_config_free(c->tls_cfg);
@@ -996,6 +1161,50 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
     c->tls = tls;
     c->is_tls = 1;
     snprintf(c->server_name, sizeof(c->server_name), "%s", server_name);
+    c->timeout_ms = timeout_ms;
+    c->deadline = timeout_ms > 0 ? deadline : 0.0;
+    c->state = NET_CONN_HANDSHAKE;
+    c->hs_interest = DITTY_IO_READ;
+    if (async)
+        return handle;
+
+    /* Synchronous: one state-machine step at a time, waiting on the socket
+     * interest the handshake asks for. 0 = done, -1 = failed, -2 =
+     * interrupted. */
+    const char *kind = ":tls";
+    for (;;) {
+        if (L->interrupted)
+            lisp_check_interrupt(L);
+        if (conn_connect_step(c) == 1)
+            break;
+        if (c->state == NET_CONN_TERMINAL) {
+            /* A started handshake may have put bytes on the wire: the
+             * connection can no longer be used as plaintext. */
+            kind = c->err_kind ? c->err_kind : ":tls";
+            snprintf(err, sizeof(err), "%s",
+                     c->err[0] ? c->err : "TLS handshake failed");
+            lisp_handle_close(handle);
+            return net_raise(L, kind, err);
+        }
+        int left = ditty_until_ms(deadline);
+        if (left <= 0) {
+            lisp_handle_close(handle);
+            return net_raise(L, ":timeout", "TLS handshake timed out");
+        }
+        unsigned interest = 0;
+        intptr_t sock = conn_wait_source(c, &interest);
+        int w = wait_socket_until(
+            L, sock, interest,
+            ditty_monotonic_seconds() + (double)left / 1000.0);
+        if (w == -2) {
+            lisp_handle_close(handle);
+            lisp_check_interrupt(L);
+        }
+        if (w == -1) {
+            lisp_handle_close(handle);
+            return net_raise(L, ":socket", "net:start-tls: wait failed");
+        }
+    }
     return handle;
 }
 
@@ -1027,6 +1236,44 @@ static LispObject *builtin_net_wait(Lisp *L, LispObject *args, Environment *env)
         return lisp_raise_typed(L, sym_program_error,
                                 "net:wait takes at most 2 arguments");
     return lisp_wait_handles(L, handles, timeout_ms, "net:wait");
+}
+
+/* ---- net:close / net:connection? / net:tls-backend ---- */
+
+/* ---- net:connecting? / net:cancel ---- */
+
+static LispObject *builtin_net_connecting_question(Lisp *L, LispObject *args,
+                                                   Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("net:connecting?");
+    LispObject *obj = lisp_car(args);
+    if (!is_net_connection(obj))
+        return lisp_raise_typed(L, sym_type_error,
+                                "net:connecting? requires a net connection");
+    NetConn *c = LISP_HANDLE_PTR(obj);
+    if (!c)
+        return NIL; /* closed */
+    return (c->state == NET_CONN_DIALING || c->state == NET_CONN_HANDSHAKE)
+               ? LISP_TRUE
+               : NIL;
+}
+
+static LispObject *builtin_net_cancel(Lisp *L, LispObject *args,
+                                      Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("net:cancel");
+    LispObject *handle = lisp_car(args);
+    NetConn *c = require_connection(L, handle, "net:cancel");
+    if (c->state == NET_CONN_TERMINAL)
+        return NIL; /* already terminal: the first latched outcome wins */
+    int was_connected = c->state == NET_CONN_CONNECTED;
+    char msg[NET_ERR_MAX];
+    snprintf(msg, sizeof(msg), was_connected ? "connection to %s cancelled" : "connect to %s cancelled",
+             c->host);
+    conn_fail(c, ":cancelled", "%s", msg);
+    return NIL;
 }
 
 /* ---- net:close / net:connection? / net:tls-backend ---- */
@@ -1096,6 +1343,10 @@ static const LispExport net_exports[] = {
       "Wait until any handle is ready; returns the ready handles or nil on timeout." },
     { "start-tls", builtin_net_start_tls,
       "Upgrade a plain connection to TLS; signals if plaintext is buffered." },
+    { "connecting?", builtin_net_connecting_question,
+      "Return #t while an async connection is still dialing or handshaking." },
+    { "cancel", builtin_net_cancel,
+      "Abort a connection; later operations signal network-error :cancelled." },
     { "close", builtin_net_close, "Close a net connection." },
     { "connection?", builtin_net_connection_question,
       "Return #t when the value is a net connection handle." },
