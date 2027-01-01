@@ -6,7 +6,7 @@ pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = ditty.pc
 
 dittydatadir = $(datadir)/ditty/lisp
-dittydata_DATA = lisp/lisp-fmt.lisp lisp/fmt.lisp lisp/terminal.lisp lisp/async.lisp
+dittydata_DATA = lisp/lisp-fmt.lisp lisp/fmt.lisp lisp/terminal.lisp lisp/async.lisp lisp/async-io.lisp
 
 # App icon and desktop entry
 icondir = $(datadir)/icons/hicolor/scalable/apps
@@ -29,6 +29,7 @@ EXTRA_DIST = \
     lisp/fmt.lisp \
     lisp/terminal.lisp \
     lisp/async.lisp \
+    lisp/async-io.lisp \
     scripts/gen-docstrings.sh \
     scripts/gen-builtin-ref.sh \
     scripts/check-core-linkage.sh \
@@ -39,6 +40,7 @@ EXTRA_DIST = \
     cli/ditty.rc \
     docstrings/arithmetic.md \
     docstrings/async.md \
+    docstrings/async-io.md \
     docstrings/bytevectors.md \
     docstrings/characters.md \
     docstrings/comparison.md \

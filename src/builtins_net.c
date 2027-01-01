@@ -1253,7 +1253,8 @@ static LispObject *builtin_net_step(Lisp *L, LispObject *args, Environment *env)
     case NET_CONN_CONNECTED:
         return lisp_make_keyword(L, ":connected");
     case NET_CONN_DIALING:
-    case NET_CONN_HANDSHAKE: {
+    case NET_CONN_HANDSHAKE:
+    {
         int st = conn_connect_step(c);
         if (st == 1)
             return lisp_make_keyword(L, ":connected");

@@ -108,6 +108,12 @@ connection (a partial TLS write cannot be abandoned safely) and signals
 connect within its own `:timeout` first; `:timeout 0` therefore signals
 `:timeout` and closes the handle.
 
+`net:write` remains a blocking call even inside an async fiber: it can wait
+for the send window until its `:timeout` expires. `:timeout 0` is destructive
+(it closes the handle) and cannot be used as a non-blocking step; use
+`net:step` for connection progress. The `async-io` wrappers cover reads and
+connect/TLS, not writes.
+
 ### Examples
 
 ```lisp

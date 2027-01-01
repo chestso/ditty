@@ -44,6 +44,8 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `round`
   - `random`
   - `random-seed`
+- [Async I/O](#async-io)
+  - `async-io`
 - [Async](#async)
   - `async`
 - [Bytevectors](#bytevectors)
@@ -200,6 +202,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `net:write`
   - `net:read`
   - `net:wait`
+  - `net:step`
   - `net:read-line`
   - `net:start-tls`
   - `net:close`
@@ -1517,15 +1520,251 @@ Returns an error if the seed is not an integer.
 
 ---
 
+## Async I/O
+
+The `async-io` library (`lisp/async-io.lisp`, loaded with
+`(require 'async-io)`) wraps the blocking `http`, `net` and `tty` module
+operations as fiber-blocking functions. Each wrapper accepts the same
+arguments and keyword options as its blocking counterpart and returns the
+same values or signals the same errors. Instead of blocking the thread, a
+wrapper steps the underlying handle with a zero-timeout operation and, when
+that returns `'timeout`, suspends only the calling fiber through `await`
+until the handle is ready again.
+
+### `async-io` library
+
+The library requires `async` and lives in its own `async-io` package. It
+loads with no host grants; each wrapper checks lazily that its module was
+granted and signals `program-error` naming the missing module otherwise.
+
+```lisp
+(require 'async)
+(require 'async-io)
+(use-package 'async)
+(use-package 'async-io)
+
+(run
+  (lambda ()
+    (let ((s (http:open "http://example.com/")))
+      (unwind-protect
+          (let ((head (http-response s)))
+            (do ((chunk (http-read s) (http-read s))
+                 (n 0 (+ n (string-length chunk))))
+                ((null? chunk) (list (alist-get 'status head) n))))
+        (http:close s)))))
+```
+
+Wrappers are ordinary functions: they return values, not promises. Use
+`spawn`/`join`/`await`/`with-timeout` to run several of them concurrently.
+Raw module builtins keep working unchanged: `http:read`, `net:connect
+:async #t`, `net:wait` and `tty:wait` do not suspend fibers.
+
+#### Exports and timeout behavior
+
+| Wrapper           | Underlying op                                                      | Returns                                                   | `:timeout` default                                        | `:timeout 0`                                                          | Handle ownership                                                                         |
+| ----------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `http-response`   | `http:response` steps                                              | head alist or `'timeout`                                  | none (waits for head; request inactivity timeout applies) | one step, `'timeout` if not ready, never suspends                     | none (caller's stream)                                                                   |
+| `http-read`       | `http:read` steps                                                  | chunk (string or bytevector), `nil` at EOF, or `'timeout` | none (same)                                               | same                                                                  | none                                                                                     |
+| `net-connect`     | `net:connect :async #t` + `net:step`                               | connection handle                                         | 30000                                                     | blocking one-step connect: handle or exact error, closes on failure   | owns the new handle; closes unless it returns successfully                               |
+| `net-read`        | `net:read` steps                                                   | bytevector, `nil` at EOF, or `'timeout`                   | 30000                                                     | one step, `'timeout`                                                  | none                                                                                     |
+| `net-read-line`   | `net:read-line` steps                                              | string, `nil` at EOF, or `'timeout`                       | 30000                                                     | one step, `'timeout`                                                  | none                                                                                     |
+| `net-start-tls`   | connect finish + `net:start-tls :async #t` + `net:step`            | connection handle                                         | 30000                                                     | blocking one-step handshake: handle or exact error, closes on failure | closes on handshake failure/timeout/cancel; keeps on success and on pre-handshake errors |
+| `tty-read-byte`   | `tty:input-available?` + `tty:read-byte-timeout 0` + `:input` wait | byte integer, or `nil` at EOF                             | none (use `with-timeout`)                                 | —                                                                     | none                                                                                     |
+| `tty-wait-resize` | `tty:resized?` + `:resize` wait                                    | `#t`                                                      | none (use `with-timeout`)                                 | —                                                                     | none                                                                                     |
+
+Options are passed through verbatim; the wrapper appends its own override
+(`:timeout 0`, `:async #t` or `:async nil`) at the end, relying on the C
+parsers' last-value-wins rule. All argument and option validation is done by
+the underlying C builtin, so error types, messages and timing match the
+blocking call; the Lisp layer never parses keys. A malformed option list is
+passed through so the C validator raises its exact error.
+
+Read/response/read-line wrappers compute one absolute deadline from the
+`async` clock seam for the whole call once the first zero-timeout step
+returns `'timeout`. A positive timeout that expires returns `'timeout` and
+leaves the handle open with its state retained. The handle's own deadlines
+(a connect attempt or handshake budget, the HTTP request's inactivity
+timeout) wake the scheduler through its wait interface; the next step raises
+the module's exact `network-error` (`:timeout`, `:socket`, `:tls`,
+`:cancelled`, ...). `net-connect` and `net-start-tls` report a positive
+timeout as that latched `network-error :timeout` and close the handle, like
+the blocking calls. Ready beats expiry: a final step that finds a ready
+handle delivers its data/error before the wrapper's budget is considered
+expired.
+
+#### `http-response`
+
+```
+(http-response STREAM [:timeout MS]) -> alist | 'timeout
+```
+
+Wait for an HTTP stream's status and headers. Takes `http:response`'s exact
+arguments. With `:timeout` omitted, waits for the head while the stream's own
+inactivity timeout still applies. `:timeout 0` steps once and returns
+`'timeout` without suspending. Never closes the caller's stream. Requires the
+`http` module.
+
+#### `http-read`
+
+```
+(http-read STREAM [:timeout MS]) -> string | bytevector | nil | 'timeout
+```
+
+Wait for the next body chunk. Takes `http:read`'s exact arguments. Returns a
+string (text, UTF-8 boundaries preserved) or bytevector (`:binary`), `nil` at
+end of stream, or `'timeout`. `:timeout 0` steps once and never suspends.
+Never closes the caller's stream. Requires the `http` module.
+
+#### `net-connect`
+
+```
+(net-connect HOST PORT [OPTIONS...]) -> connection | (signals)
+```
+
+Connect without blocking the scheduler. Takes `net:connect`'s exact
+arguments and options (`:tls`, `:server-name`, `:ca`, `:public-only`,
+`:timeout`, `:async`). The wrapper chooses the async strategy itself: a
+user-supplied `:async` is overridden. With effective `:timeout 0` it runs the
+blocking builtin's one-step connect path (returning the handle or signalling
+its exact error). Otherwise it starts the dial with `:async #t`, advances it
+with `net:step`, and awaits the handle between steps. A failed, timed-out,
+cancelled, interrupted or exited dial closes the handle the wrapper created.
+Requires the `net` module.
+
+#### `net-read`
+
+```
+(net-read CONNECTION [:max N] [:timeout MS]) -> bytevector | nil | 'timeout
+```
+
+Wait for bytes from a connection. Takes `net:read`'s exact arguments. The
+default total-call timeout is 30000 ms. `:timeout 0` steps once and returns
+`'timeout` without suspending. Errors (including the underlying builtin
+closing the connection on a socket failure) come from the C builtin
+unchanged; a timeout leaves the connection open. Requires the `net` module.
+
+#### `net-read-line`
+
+```
+(net-read-line CONNECTION [:timeout MS]) -> string | nil | 'timeout
+```
+
+Wait for a line. Takes `net:read-line`'s exact arguments. Default timeout
+30000 ms; `:timeout 0` steps once. A partial line stays in the connection
+across timeouts. Never closes the connection. Requires the `net` module.
+
+#### `net-start-tls`
+
+```
+(net-start-tls CONNECTION [OPTIONS...]) -> connection | (signals)
+```
+
+Upgrade a connection to TLS without blocking the scheduler. Takes
+`net:start-tls`'s exact arguments (`:server-name`, `:ca`, `:timeout`,
+`:async`); `:async` is overridden. Effective `:timeout 0` runs the blocking
+builtin's one-step handshake path. Otherwise a pending connect is finished
+cooperatively with `await` + `net:step` (its latched connect error is raised
+with the handle left open, like the blocking builtin's `require_connected`),
+then the handshake starts with `:async #t`. Pre-handshake validation and
+plaintext-guard errors leave the handle open; from the moment the handshake
+starts, failure, timeout, cancellation, interrupt and `exit` close the
+handle. Requires the `net` module.
+
+#### `tty-read-byte`
+
+```
+(tty-read-byte) -> byte | nil
+```
+
+Wait for one byte of terminal input and return it as an integer, or `nil` at
+EOF. Checks `tty:input-available?` first (EOF counts as readable), reads with
+`tty:read-byte-timeout 0`, and otherwise waits on an `:input` wait through the
+scheduler. No timeout of its own; wrap in `with-timeout` for a bounded wait.
+Requires the `tty` module.
+
+#### `tty-wait-resize`
+
+```
+(tty-wait-resize) -> #t
+```
+
+Wait for the next terminal resize and return `#t`. Checks `tty:resized?`
+first (which clears the flag) and otherwise waits on a `:resize` wait through
+the scheduler. No timeout of its own; wrap in `with-timeout`. Requires the
+`tty` module.
+
+#### Grants and loading
+
+Loading `async-io` requires no host module. Each wrapper signals
+`program-error` `"async-io:<name>: the <module> module is not granted"` when
+its module is missing. `http:open`, `http:close`, `http:cancel`,
+`net:connecting?`, `net:close`, `net:cancel`, `net:connection?`,
+`net:tls-backend`, `tty:size`, `tty:raw`, `tty:restore` and the other
+immediate or non-blocking module builtins need no wrapper and remain
+module-qualified calls.
+
+#### Limits
+
+- **`net:write` stays blocking.** A fiber calling it can stall the scheduler
+  on a full send window for up to its `:timeout` (default 30 s); `net:write`
+  with `:timeout 0` is destructive (closes the connection and signals
+  `:timeout`) and cannot be used as a step. A non-blocking write step is
+  future C work.
+- **`http:request` stays blocking.** Stream with `http:open` +
+  `http-response`/`http-read` as above; a collected wrapper built on the
+  streaming API can be added later.
+- **Raw builtins do not suspend.** `http:read`, `net:connect :async #t`,
+  `net:read :timeout 0`, `net:wait` and `tty:wait` stay cooperative/blocking
+  primitives. A pending raw blocking call inside a fiber blocks the scheduler
+  until it returns.
+- **Name resolution is synchronous** in `net-connect` and `http:open`.
+- **Cancellation is cooperative**: a wrapper close runs through
+  `unwind-protect`; streaming wrappers never close a caller's handle, so the
+  caller's own `unwind-protect` must.
+
+#### The concurrent fetch pattern
+
+```lisp
+(require 'async)
+(require 'async-io)
+(use-package 'async)
+(use-package 'async-io)
+
+(define (fetch url)
+  (condition-case err
+      (let ((s (http:open url)))
+        (unwind-protect
+            (let ((status (alist-get 'status (http-response s))))
+              (do ((chunk (http-read s) (http-read s))
+                   (n 0 (+ n (string-length chunk))))
+                  ((null? chunk) (list url status n))))
+          (http:close s)))
+    (network-error (list url 'failed (error-message err)))))
+
+(run
+  (lambda ()
+    (let ((f1 (spawn (lambda () (fetch "https://example.com"))))
+          (f2 (spawn (lambda () (fetch "https://example.org")))))
+      (with-timeout 5000
+        (list (join f1) (join f2))))))
+```
+
+`http:open` and `http:close` stay immediate module builtins; the response and
+read calls suspend only the calling fiber, and the `unwind-protect` closes
+each stream on success, error and cancellation.
+
+---
+
 ## Async
 
 The `async` library (`lisp/async.lisp`, loaded with `(require 'async)`). It
 provides promises as ordinary Lisp data, the callback and timer machinery
 around them (`then`/`catch` chains, `all`/`any` combinators, deadline
 promises and a `select` wait), and fibers that can `await` a pending promise
-without blocking other fibers. The minimal scheduler `run` drains the shared
-job queue and ticks timers; a callback-style event loop remains the other way
-to drive promises (for example inside `terminal:event-loop`).
+or a waitable handle without blocking other fibers. The scheduler `run`
+drains the shared job queue, ticks timers and waits for pending handle and
+terminal waits; a callback-style event loop remains the other way to drive
+promises (for example inside `terminal:event-loop`).
 
 ### `async` library
 
@@ -1566,10 +1805,29 @@ consults the `os` module's sleep only when it actually has to block and no
   re-signals it instead of turning it into a rejected promise; `exit`
   unwinds normally. If an interrupt aborts a drain, the remaining jobs stay
   queued and run on the next drain (or next `resolve`/`then`/`select`).
-- **No loop ownership.** `select` only advances promises and timers while it
-  waits; it does not read stdin or poll handles. An event loop keeps owning
-  the loop: resolve promises from its handlers (callbacks run inline), call
-  `tick` when timers may be due, or poll with `(select ps 0)`.
+- **`select` is promise/timer-only; `run` owns the scheduler loop.** `select`
+  never drives wait records and does not read stdin or poll handles. `run`
+  gathers pending waits, computes one budget from timers and wait deadlines,
+  blocks once per turn through the interpreter's wait provider (or
+  `tty:wait` when terminal waits are pending, or a user `:poll-fn`), and
+  settles ready or expired waits without running user code.
+- **Waits are Lisp data owned by the awaiting fiber.** A wait record
+  `{kind, handle, promise, deadline, owner}` lives in `*ops*`, a top-level
+  binding in the `async` package (per interpreter). Settling a wait only
+  fulfils its private promise through `settle-promise!`, which enqueues waiter
+  jobs for the scheduler's next drain; it never resumes a fiber directly and
+  never runs user code. A fiber's pending waits are dropped when it reaches
+  `:fulfilled`, `:rejected` or `:aborted`.
+- **Readiness, not stepping.** `await HANDLE` returns the handle when it can
+  be operated on without waiting (or its next step is due), or when it is
+  closed — the same readiness `net:wait` reports. `await` never calls an
+  operation and never consumes data; callers such as the `async-io` wrappers
+  step the handle afterwards with `:timeout 0`.
+- **Closed handles are ready for `await`, not for `net:wait`/`tty:wait`.**
+  Direct `net:wait` and `tty:wait` keep raising `network-error :closed` for a
+  closed handle. The scheduler filters closed handles and settles their
+  waits as ready, so the awaiting wrapper's next operation reports the
+  module's exact `network-error :closed` without aborting another task.
 - **Fibers suspend at `await`.** A fiber is a first-class object with a
   result promise. `spawn` queues a start job; `await` suspends the current
   fiber when its promise is pending and resumes it with the value (or raises
@@ -1808,19 +2066,84 @@ condition propagates outward; `join` on an aborted fiber re-signals it.
 #### `await`
 
 ```
-(await PROMISE) -> value
+(await WAITABLE [TIMEOUT-MS]) -> value | handle | 'timeout
 ```
 
-Return the fulfilled value of `PROMISE`. A rejected promise re-signals its
-exact error object at the await point. An already-settled promise returns or
-re-raises immediately anywhere. When `PROMISE` is pending, `await` suspends
-the current fiber until the promise settles; resuming with a value returns
-it, resuming with an error raises it at the await point (so `condition-case`
-and `unwind-protect` around the await work). Signals `type-error` for a
-non-promise. Pending `await` outside a fiber signals `program-error`
-(`"async:await: no running fiber"`); inside a C island within a fiber it
-signals `program-error` naming the boundary (`"async:await: cannot suspend
-across C boundary '<name>'"`).
+Wait for a promise or a waitable handle. `WAITABLE` must be a promise
+(`promise?`) or a generic handle (`%handle?`); anything else signals
+`type-error` `"async:await: expected a promise or waitable handle"`.
+`TIMEOUT-MS` is `nil`/omitted (no deadline), `0` (poll once without
+suspending), or a positive integer; anything else signals `type-error`
+`"async:await: timeout must be nil or a non-negative integer"`.
+
+**Promises.** A fulfilled promise returns its value; a rejected promise
+re-signals its exact error object at the await point. Both ignore the
+timeout and work anywhere (including C islands). A pending promise:
+
+- with no timeout: suspends the current fiber until it settles; resuming with
+  a value returns it, resuming with an error raises it at the await point (so
+  `condition-case` and `unwind-protect` around the await work);
+- with `TIMEOUT-MS` `0`: returns `'timeout` without suspending;
+- with a positive timeout: suspends after racing the promise against
+  `(delay TIMEOUT-MS)`. The promise winning returns its value or re-signals
+  its exact error and settles the losing timer away without draining; the
+  timer winning returns `'timeout` (the promise's race waiter stays until it
+  settles, as with `with-timeout`).
+
+**Waitable handles.** `await` returns the handle itself when it is ready to
+be operated on without waiting, or when it is closed. Readiness is exactly
+what `net:wait` would report: the handle's own readiness callback, a due
+step (`wait_ms() == 0`), or a readable/writable poll source. Readiness means
+"step me": `await` never calls an operation and never consumes data. The
+caller performs the operation after `await` returns (the `async-io` wrappers
+do). A closed handle returns immediately anywhere; the next operation raises
+the module's exact `network-error :closed`.
+
+A pending handle returns `'timeout` without suspending when `TIMEOUT-MS` is
+`0`. With no timeout or a positive one, `await` records a `:handle` wait for
+the current fiber and suspends; the scheduler resumes it with the handle when
+it becomes ready or closed, or with `'timeout` when its deadline expires
+(ready/closed wins at the same instant). Cancellation resumes the await point
+with `cancel-error`. A non-waitable handle signals `type-error` from the
+shared wait validation, with `"async:await"` as the caller name. Several
+fibers may await one handle; each gets its own wait and all settle on
+readiness in registration order.
+
+**Errors.** Pending `await` on a promise or handle outside a fiber signals
+`program-error` `"async:await: no running fiber"`; inside a C island within a
+fiber it signals `program-error` naming the boundary (`"async:await: cannot
+suspend across C boundary '<name>'"`). No wait record is left behind when
+that error is raised.
+
+#### Scheduler waits and the default wait provider
+
+Wait records live in `*ops*` (private to the `async` package, per
+interpreter). Kinds are `:handle` (a waitable handle, settled with the handle
+when ready or closed), `:input` and `:resize` (terminal waits without a
+handle, settled with `#t`). A wait record's deadline is absolute clock time
+from `*clock*`; expiry settles the wait with `'timeout` after that turn's
+events have been processed, so readiness wins over an expired deadline.
+
+The default wait provider depends on what is pending:
+
+- With terminal waits pending, `run` calls `(tty:wait budget handles)` — one
+  composite call watching stdin, resize events and handles, with input and
+  resize keeping their usual priority. This requires the `tty` module; the
+  scheduler signals `program-error` `"async:run: terminal waits need the tty
+  module"` if it ever finds a terminal wait without the grant (the `async-io`
+  wrappers check the grant when called).
+- Otherwise it calls `(%wait-handles handles budget "async:run")`, which
+  delegates to the interpreter's handle wait provider installed by the `net`
+  or `http` grant. With no provider it signals `program-error`
+  `"async:run: no handle wait provider; grant net or http"`. Loading or using
+  `async` requires no grant; a missing grant is reported by the call that
+  needs it.
+
+Closed handles are filtered out before the provider is called and their
+waits settle as ready. Direct `net:wait`/`tty:wait` callers still get
+`network-error :closed` for a closed handle. `tty:wait` is consulted only
+when a terminal wait is pending because it also consumes stdin and resize
+events.
 
 #### `spawn`
 
@@ -1884,14 +2207,44 @@ or `:aborted`. Signals `type-error` for a non-fiber.
 ```
 
 Run `THUNK` as the root fiber and return its value, re-signalling its error
-if it fails. Drains the job queue, ticks timers and blocks until the root
-fiber settles. `OPTS` is an alist; `:wait-fn` overrides the blocking
-primitive with the same `(fn ms-or-nil)` contract as `select` (the default
-sleeps in ≤100 ms `os:sleep` slices). Signals `program-error` when the root
-stays pending with no queued jobs or pending timers (deadlock), or when
-called inside a fiber or promise callback. `run` does not own handles or
-poll I/O; it returns when the root fiber settles and leaves other suspended
-fibers in their current state.
+if it fails. `OPTS` is an alist:
+
+- `:wait-fn` — `(fn ms-or-nil)` blocking primitive with the same contract as
+  `select` (default `os:sleep` in ≤100 ms slices). It is used when no waits
+  are pending (the timer-only path is unchanged, including the timer budgets
+  it receives and the deadlock message). If explicitly supplied while waits
+  are pending and no `:poll-fn` is, `run` calls it with the computed budget
+  and then polls the default provider with a zero timeout.
+- `:poll-fn` — `(fn handles ms-or-nil)` returning a ready-handle list,
+  `'input`, `'resize`, `'timeout` or `nil`. When supplied it replaces the
+  default provider whenever waits are pending. `handles` is the unique list
+  of open handles in registration order; `ms` is the turn's budget: an
+  integer (0 when some deadline is already due) or `nil` for no deadline.
+  Validation is `type-error` `"async:run: :poll-fn must be a function"`.
+
+The loop drains the job queue, checks the root, ticks timers, settles closed
+handles (draining and re-checking the root if any settled), then blocks once
+per turn through the wait provider with a budget equal to the earliest timer
+or wait deadline (or without a deadline when neither has one). Events are
+processed before expired waits, so a ready or closed handle wins over its
+expired deadline; settlement only enqueues waiter jobs and the next turn's
+drain resumes the fibers. Nested `run` inside a fiber or callback is
+rejected. When the root settles, `run` returns its value (or re-signals its
+error); background fibers and their waits stay registered for a later `run`.
+A deadlocked root with no queued jobs, timers or waits signals `program-error`
+`"async:run: deadlock: no queued jobs or pending timers"`.
+
+Interrupts and `exit` propagate out of `run`; `lisp_check_interrupt` inside
+the wait provider raises `interrupt-error` and leaves fibers suspended, jobs
+queued and waits registered, so the interpreter is reusable and a later `run`
+resumes the work. `exit` unwinds through fiber prompts (`:aborted`) and user/
+wrapper `unwind-protect` cleanups (which close handles), drops the aborted
+fiber's waits, and reaches the host boundary with the exit code.
+
+`run` does not step handles: a resumed fiber's wrapper performs its operation
+with `:timeout 0`. `net:write` and `http:request` remain blocking C builtins
+inside fibers; use the `async-io` wrappers for scheduler-friendly HTTP and
+network reads.
 
 #### `with-timeout`
 
@@ -1906,35 +2259,56 @@ normally and is returned/re-raised. A numeric timeout requires a running
 fiber (for example inside `run`); `nil` runs the body directly with no
 timeout. Signals `type-error` for an invalid `MS`.
 
+Around I/O, cancellation resumes the body's `await` with `cancel-error`, so
+its `unwind-protect` runs (closing streams/handles as the code does), the
+fiber's pending waits are dropped, and the `timeout-error` propagates to the
+caller.
+
 #### Error and edge semantics
 
-| Situation                                        | Result                                                      |
-| ------------------------------------------------ | ----------------------------------------------------------- |
-| wrong argument type / non-promise / non-callable | `type-error` raised at the call                             |
-| `reject` with an error object                    | stored verbatim (identity preserved)                        |
-| `reject` with a non-error                        | wrapped in a `simple-error` object                          |
-| `resolve`/`reject` after settlement              | no-op, returns the promise                                  |
-| `then` handler raises an ordinary error          | derived promise rejected with that exact object             |
-| callback signals `interrupt-error`               | re-signaled; derived promise left pending; drain flag reset |
-| `then` handler returns the derived promise       | rejected with `program-error`                               |
-| `then` handler returns another promise           | adopted                                                     |
-| `then` handler absent                            | that outcome mirrors verbatim (no adoption)                 |
-| `all '()`                                        | fulfilled with `nil`                                        |
-| `any '()`                                        | rejected with a `simple-error` object                       |
-| `delay 0`                                        | already fulfilled with `nil`                                |
-| `delay` deadline passed before `tick`/`select`   | still `:pending`; `settled?` does not tick                  |
-| no waiters on a rejected promise                 | silent (no unhandled-rejection reporting)                   |
-| `await` pending outside a fiber                  | `program-error` "no running fiber"                          |
-| `await` pending inside a C island                | `program-error` naming the C boundary                       |
-| `await` rejected promise                         | exact error object re-signaled at the await point           |
-| fiber uncaught ordinary error                    | `:rejected`; `join` re-signals the exact error              |
-| fiber uncaught `interrupt-error` or `exit`       | `:aborted`; condition propagates outward; result pending    |
-| stale resume after cancel/done/re-await          | ignored (wait token mismatch)                               |
-| `cancel` on a `:suspended` fiber                 | synchronous resume with `cancel-error`; cleanups run        |
-| `cancel` on a `:new` fiber                       | `:rejected` with `cancel-error`; thunk never runs           |
-| `run` root pending, no jobs/timers               | `program-error` deadlock                                    |
-| `run` inside a fiber or callback                 | `program-error`                                             |
-| `with-timeout` expiry                            | cancels body fiber, then signals `timeout-error`            |
+| Situation                                        | Result                                                                        |
+| ------------------------------------------------ | ----------------------------------------------------------------------------- |
+| wrong argument type / non-promise / non-callable | `type-error` raised at the call                                               |
+| `reject` with an error object                    | stored verbatim (identity preserved)                                          |
+| `reject` with a non-error                        | wrapped in a `simple-error` object                                            |
+| `resolve`/`reject` after settlement              | no-op, returns the promise                                                    |
+| `then` handler raises an ordinary error          | derived promise rejected with that exact object                               |
+| callback signals `interrupt-error`               | re-signaled; derived promise left pending; drain flag reset                   |
+| `then` handler returns the derived promise       | rejected with `program-error`                                                 |
+| `then` handler returns another promise           | adopted                                                                       |
+| `then` handler absent                            | that outcome mirrors verbatim (no adoption)                                   |
+| `all '()`                                        | fulfilled with `nil`                                                          |
+| `any '()`                                        | rejected with a `simple-error` object                                         |
+| `delay 0`                                        | already fulfilled with `nil`                                                  |
+| `delay` deadline passed before `tick`/`select`   | still `:pending`; `settled?` does not tick                                    |
+| no waiters on a rejected promise                 | silent (no unhandled-rejection reporting)                                     |
+| `await` non-promise, non-handle value            | `type-error` "expected a promise or waitable handle"                          |
+| `await` bad timeout                              | `type-error` "timeout must be nil or a non-negative integer"                  |
+| `await` settled promise (any timeout)            | value / exact error re-signaled at the await point                            |
+| `await` pending outside a fiber                  | `program-error` "no running fiber"                                            |
+| `await` pending inside a C island                | `program-error` naming the C boundary                                         |
+| `await` pending promise, timeout 0               | `'timeout` without suspending, anywhere                                       |
+| `await` pending promise, timeout > 0             | suspends; promise wins → value/error, expiry → `'timeout`                     |
+| `await` ready or closed handle                   | the handle, immediately, anywhere                                             |
+| `await` non-waitable handle                      | `type-error` from the shared wait validation                                  |
+| `await` pending handle, timeout 0                | `'timeout` without suspending, anywhere                                       |
+| `await` pending handle, timeout nil/positive     | suspends; ready/closed → handle; expiry → `'timeout`; cancel → `cancel-error` |
+| `await` rejected promise                         | exact error object re-signaled at the await point                             |
+| fiber uncaught ordinary error                    | `:rejected`; `join` re-signals the exact error                                |
+| fiber uncaught `interrupt-error` or `exit`       | `:aborted`; condition propagates outward; result pending                      |
+| stale resume after cancel/done/re-await          | ignored (wait token mismatch)                                                 |
+| `cancel` on a `:suspended` fiber                 | synchronous resume with `cancel-error`; cleanups run                          |
+| `cancel` on a `:new` fiber                       | `:rejected` with `cancel-error`; thunk never runs                             |
+| `run` root pending, no jobs/timers/waits         | `program-error` deadlock                                                      |
+| `run` inside a fiber or callback                 | `program-error`                                                               |
+| `run` waits pending, no `:poll-fn`/`:wait-fn`    | `%wait-handles` or `tty:wait` if a terminal wait is pending                   |
+| `run` waits + legacy `:wait-fn` only             | `(wait-fn budget)` then a zero-timeout default poll                           |
+| `run` with handles but no wait provider          | `program-error` "no handle wait provider; grant net or http"                  |
+| `run` terminal wait without the tty grant        | `program-error` "terminal waits need the tty module"                          |
+| closed handle while a wait is pending            | settles as ready with the handle; next operation signals `:closed`            |
+| `run` interrupted during a wait                  | `interrupt-error` out of `run`; waits stay registered                         |
+| `select` with promises/timers                    | unchanged; does not drive waits                                               |
+| `with-timeout` expiry                            | cancels body fiber, then signals `timeout-error`                              |
 
 #### Event-loop interop
 
@@ -6161,10 +6535,11 @@ Open a TCP connection, optionally upgrading it to TLS.
 - `:async` (optional) - When truthy, return the handle immediately after name
   resolution instead of driving the connect to completion. The handle starts
   in the connecting state (`net:connecting?` is `#t`) and is waitable: park
-  it in `net:wait` and step it with any operation (`net:read` with
-  `:timeout 0` is the usual no-op step). A failed or timed-out connect is
-  latched on the handle instead of being signalled from `net:connect`;
-  the first operation signals it.
+  it in `net:wait` and step it with `net:step` (or with any operation;
+  `net:read` with `:timeout 0` also steps, but may consume a byte when that
+  step completes the dial). A failed or timed-out connect is latched on the
+  handle instead of being signalled from `net:connect`; the first operation
+  signals it.
 
 Every operation that needs a connection (`net:read`, `net:read-line`,
 `net:write`, `net:start-tls`) finishes a pending connect within its own
@@ -6197,7 +6572,7 @@ cancellation, are reported by later operations as `:socket`, `:tls`,
 (let loop ()
   (when (net:connecting? a)
     (net:wait (list a) 100)
-    (net:read a :max 1 :timeout 0)   ; one step; consumes nothing yet
+    (net:step a)                     ; one non-consuming step
     (loop)))
 (net:read a :timeout 0)              ; now reads (or signals the latched error)
 ```
@@ -6223,6 +6598,12 @@ connection (a partial TLS write cannot be abandoned safely) and signals
 `error-data` `:timeout`. On a still-connecting handle the write drives the
 connect within its own `:timeout` first; `:timeout 0` therefore signals
 `:timeout` and closes the handle.
+
+`net:write` remains a blocking call even inside an async fiber: it can wait
+for the send window until its `:timeout` expires. `:timeout 0` is destructive
+(it closes the handle) and cannot be used as a non-blocking step; use
+`net:step` for connection progress. The `async-io` wrappers cover reads and
+connect/TLS, not writes.
 
 #### Examples
 
@@ -6290,6 +6671,49 @@ interpreter interrupt raises an error and clears the interrupt flag.
 ```lisp
 (define ready (net:wait (list c1 c2) 5000))
 (if (null? ready) "idle" (net:read-line (car ready)))
+```
+
+### `net:step`
+
+Advance an asynchronous connection (dial or TLS handshake) by one
+non-blocking step.
+
+#### Parameters
+
+- `connection` - Net connection handle.
+
+#### Returns
+
+`:connected` when the connection is ready for data, or `:connecting` when
+the dial or handshake is still in progress. A connected handle returns
+`:connected` as a no-op.
+
+#### Errors
+
+Signals `type-error` for a non-connection, and `network-error` `:closed` for
+a closed handle. A failed or cancelled terminal handle signals its latched
+`network-error` (`:socket`, `:tls`, `:timeout`, `:closed`, `:cancelled`, ...)
+without changing state; the handle stays open as a tombstone until
+`net:close` (or the garbage collector) frees it, exactly as for
+`net:connect :async #t`.
+
+#### Behaviour
+
+`net:step` never blocks, never reads or writes user data and never clears or
+overwrites the first latched outcome. It is the non-consuming step for
+cooperative loops and `async-io` wrappers: `net:read` with `:timeout 0` is
+not a substitute because a step that completes the dial may also read and
+return bytes. When a handle is connecting, `net:wait` wakes on its socket or
+deadline; call `net:step` after each wakeup.
+
+#### Examples
+
+```lisp
+(define a (net:connect "example.com" 443 :tls #t :async #t))
+(let loop ()
+  (case (net:step a)
+    (:connected (net:write a "GET / HTTP/1.0\r\n\r\n"))
+    (:connecting (net:wait (list a) 100) (loop))))
 ```
 
 ### `net:read-line`
