@@ -802,6 +802,57 @@ static void test_async_connect_plain(void)
     lisp_free(L);
 }
 
+static int handler_ping_pong_once(int fd)
+{
+    char ping[5];
+    if (read_exact(fd, ping, sizeof(ping)) != 0)
+        return 1;
+    if (memcmp(ping, "PING\n", 5) != 0)
+        return 1;
+    if (write_all(fd, "pong\n", 5) != 0)
+        return 1;
+    return drain_until_eof(fd);
+}
+
+/* net:step advances an async dial without reading or writing user data. */
+static void test_net_step_loopback(void)
+{
+    Server srv = server_start(handler_ping_pong_once);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :async #t :timeout 5000)) "
+        "  (define s1 (net:step c)) "
+        "  (let loop () "
+        "    (when (net:connecting? c) "
+        "      (net:wait (list c) 50) "
+        "      (set! s1 (net:step c)) "
+        "      (loop))) "
+        "  (define s2 (net:step c)) "
+        "  (define noop (net:step c)) "
+        "  (net:write c \"PING\\n\" :timeout 2000) "
+        "  (define line (net:read-line c :timeout 2000)) "
+        "  (net:close c) "
+        "  (define closed (condition-case e (net:step c) "
+        "                  (network-error (error-data e)))) "
+        "  (define nonconn (condition-case e (net:step 42) "
+        "                   (type-error 'type))) "
+        "  (list s1 s2 noop line closed nonconn))");
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(L, ":connected"));
+    ASSERT_EQ(nth(out, 1), lisp_make_keyword(L, ":connected"));
+    ASSERT_EQ(nth(out, 2), lisp_make_keyword(L, ":connected"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "pong");
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 5), lisp_intern(L, "type"));
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
 /* net:cancel on a connected handle: the handle stays open and ready, every
  * operation reports :cancelled, a second cancel is a no-op, and close frees
  * it like any other handle. */
@@ -1355,6 +1406,7 @@ int main(void)
     RUN_TEST(test_read_timeouts);
     RUN_TEST(test_interrupt_raises_from_read);
     RUN_TEST(test_async_connect_plain);
+    RUN_TEST(test_net_step_loopback);
     RUN_TEST(test_net_cancel_connected);
     RUN_TEST(test_async_connect_refused);
     RUN_TEST(test_starttls_injection_guards);

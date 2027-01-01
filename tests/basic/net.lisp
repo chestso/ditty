@@ -8,6 +8,7 @@
 (assert-true (bound? 'net:read) "net:read is bound")
 (assert-true (bound? 'net:read-line) "net:read-line is bound")
 (assert-true (bound? 'net:wait) "net:wait is bound")
+(assert-true (bound? 'net:step) "net:step is bound")
 (assert-true (bound? 'net:start-tls) "net:start-tls is bound")
 (assert-true (bound? 'net:connecting?) "net:connecting? is bound")
 (assert-true (bound? 'net:cancel) "net:cancel is bound")
@@ -21,6 +22,8 @@
  "net:connect has a docstring")
 (assert-true (string? (documentation 'net:wait))
  "net:wait has a docstring")
+(assert-true (string? (documentation 'net:step))
+ "net:step has a docstring")
 (assert-true (string? (documentation 'net:connecting?))
  "net:connecting? has a docstring")
 (assert-true (string? (documentation 'net:cancel))
@@ -70,6 +73,13 @@
 (assert-error (net:wait nil -1) "negative timeout signals")
 (assert-error (net:wait nil "x") "non-integer timeout signals")
 (assert-error (net:wait nil 0 0) "too many arguments signals")
+
+;; net:step validation.
+(assert-error (net:step) "net:step requires an argument")
+(assert-error (net:step 42) "net:step requires a net connection")
+(assert-equal 'type-error
+ (condition-case e (net:step 42) (error (error-type e)))
+ "net:step rejects a non-connection with type-error")
 
 (assert-nil (net:wait nil 0) "net:wait with no handles times out")
 
@@ -125,6 +135,10 @@
  (condition-case e (net:read ac)
    (network-error (error-data e)))
  "read on a closed handle signals :closed")
+(assert-equal ':closed
+ (condition-case e (net:step ac)
+   (network-error (error-data e)))
+ "step on a closed handle signals :closed")
 
 ;; A refused async dial latches :socket: the handle is a tombstone that every
 ;; operation reports and cancel does not overwrite until it is closed. The
@@ -152,5 +166,12 @@
  (condition-case e (net:read rc)
    (network-error (error-data e)))
  "the latched error persists until close")
+
+(assert-equal ':socket
+ (condition-case e (net:step rc)
+   (network-error (error-data e)))
+ "net:step reports the latched error without changing it")
+(assert-nil (net:connecting? rc)
+ "net:step leaves a terminal handle terminal")
 
 (assert-nil (net:close rc) "closing the tombstone frees it")
