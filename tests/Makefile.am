@@ -295,6 +295,7 @@ endif
 # Lisp script tests
 TESTS = \
     basic/alists.lisp \
+    basic/async_promises.lisp \
     basic/apply.lisp \
     basic/assert_error.lisp \
     basic/and_or_list.lisp \
