@@ -94,6 +94,7 @@ void register_builtins(Lisp *L, Environment *env)
     register_packages_builtins(L, env);
     register_filesystem_builtins(L, env);
     register_time_profiling_builtins(L, env);
+    register_async_builtins(L, env);
 
     /* Assign docstrings to special form symbols */
     SPECIAL_FORMS(SET_SF_DOC)

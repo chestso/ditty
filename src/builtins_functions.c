@@ -1,4 +1,5 @@
 #include "builtins_internal.h"
+#include "native_builtins.h"
 
 static LispObject *builtin_function_params(Lisp *L, LispObject *args, Environment *env)
 {
@@ -114,11 +115,16 @@ static LispObject *builtin_set_documentation_bang(Lisp *L, LispObject *args, Env
     return LISP_TRUE;
 }
 
+LispObject *lisp_check_eval_args(Lisp *L, LispObject *args)
+{
+    if (args == NIL)
+        return lisp_raise_typed(L, sym_program_error, "eval requires 1 argument");
+    return lisp_car(args);
+}
+
 static LispObject *builtin_eval(Lisp *L, LispObject *args, Environment *env)
 {
-    CHECK_ARGS_1("eval");
-
-    LispObject *expr = lisp_car(args);
+    LispObject *expr = lisp_check_eval_args(L, args);
 
     /* Evaluate the expression in the current environment */
     return lisp_eval(L, expr, env);
@@ -172,7 +178,7 @@ void register_functions_builtins(Lisp *L, Environment *env)
     REGISTER("documentation", builtin_documentation);
     REGISTER("bound?", builtin_bound_question);
     REGISTER("set-documentation!", builtin_set_documentation_bang);
-    REGISTER("eval", builtin_eval);
+    REGISTER_NATIVE("eval", builtin_eval, LISP_NATIVE_EVAL);
     REGISTER("exit", builtin_exit);
     REGISTER("quit", builtin_exit);
     REGISTER("interrupt-error?", builtin_interrupt_error_question);

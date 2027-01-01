@@ -165,6 +165,13 @@ static LispObject *canonical_type(Lisp *L, LispObject *type)
     return type;
 }
 
+int condition_error_type_is(Lisp *L, LispObject *error, LispObject *type_symbol)
+{
+    if (error == NULL || LISP_TYPE(error) != LISP_ERROR)
+        return 0;
+    return canonical_type(L, LISP_ERROR_TYPE(error)) == canonical_type(L, type_symbol);
+}
+
 /* The only handler matcher. Clauses are tried in order; the first whose type
  * is the signal's type or one of its ancestors wins (CL/Elisp semantics).
  * `error` is the root, so it catches every registered type; an unregistered

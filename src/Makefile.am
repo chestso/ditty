@@ -13,6 +13,8 @@ nodist_libditty_a_SOURCES = docstrings.gen.h ditty_version.h
 EXTRA_DIST = \
     builtins_internal.h \
     condition_internal.h \
+    fiber_internal.h \
+    native_builtins.h \
     http_internal.h \
     http_connection.h \
     http_inflate.h \
@@ -103,6 +105,7 @@ libditty_a_SOURCES = \
     builtins_packages.c \
     builtins_filesystem.c \
     builtins_time_profiling.c \
+    builtins_async.c \
     builtins_fs.c \
     builtins_os.c \
     builtins_tty.c \

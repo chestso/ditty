@@ -1,4 +1,5 @@
 #include "builtins_internal.h"
+#include "native_builtins.h"
 
 /* List operations */
 static LispObject *builtin_car(Lisp *L, LispObject *args, Environment *env)
@@ -523,14 +524,48 @@ static LispObject *apply_unary(Lisp *L, LispObject *func, LispObject *item,
     return lisp_call_1(L, func, item, env);
 }
 
-static LispObject *builtin_map(Lisp *L, LispObject *args, Environment *env)
+void lisp_check_apply_args(Lisp *L, LispObject *args, LispObject **func_out, LispObject **arglist_out)
 {
-    CHECK_ARGS_2("map");
+    if (args == NIL || lisp_cdr(args) == NIL)
+        lisp_raise_typed(L, sym_program_error, "apply requires 2 arguments");
+
     LispObject *func = lisp_car(args);
-    LispObject *list = lisp_car(lisp_cdr(args));
+    LispObject *func_args = lisp_car(lisp_cdr(args));
 
     if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
-        return lisp_raise_typed(L, sym_type_error, "map requires a function as first argument");
+        lisp_raise_typed(L, sym_type_error, "apply requires a function as first argument");
+
+    if (func_args != NIL && LISP_TYPE(func_args) != LISP_CONS)
+        lisp_raise_typed(L, sym_type_error, "apply requires a list as second argument");
+
+    *func_out = func;
+    *arglist_out = func_args;
+}
+
+void lisp_check_iter_args(Lisp *L, const char *who, LispObject *args, LispObject **func_out, LispObject **list_out)
+{
+    if (args == NIL || lisp_cdr(args) == NIL) {
+        char message[128];
+        snprintf(message, sizeof(message), "%s requires 2 arguments", who);
+        lisp_raise_typed(L, sym_program_error, message);
+    }
+
+    LispObject *func = lisp_car(args);
+    if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA) {
+        char message[160];
+        snprintf(message, sizeof(message), "%s requires a function as first argument", who);
+        lisp_raise_typed(L, sym_type_error, message);
+    }
+
+    *func_out = func;
+    *list_out = lisp_car(lisp_cdr(args));
+}
+
+static LispObject *builtin_map(Lisp *L, LispObject *args, Environment *env)
+{
+    LispObject *func = NULL;
+    LispObject *list = NIL;
+    lisp_check_iter_args(L, "map", args, &func, &list);
 
     LispObject *result = NIL;
     LispObject *tail = NULL;
@@ -555,12 +590,9 @@ static LispObject *builtin_mapcar(Lisp *L, LispObject *args, Environment *env)
 
 static LispObject *builtin_for_each(Lisp *L, LispObject *args, Environment *env)
 {
-    CHECK_ARGS_2("for-each");
-    LispObject *func = lisp_car(args);
-    LispObject *list = lisp_car(lisp_cdr(args));
-
-    if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
-        return lisp_raise_typed(L, sym_type_error, "for-each requires a function as first argument");
+    LispObject *func = NULL;
+    LispObject *list = NIL;
+    lisp_check_iter_args(L, "for-each", args, &func, &list);
 
     while (list != NIL && list != NULL) {
         if (LISP_TYPE(list) != LISP_CONS)
@@ -573,12 +605,9 @@ static LispObject *builtin_for_each(Lisp *L, LispObject *args, Environment *env)
 
 static LispObject *builtin_filter(Lisp *L, LispObject *args, Environment *env)
 {
-    CHECK_ARGS_2("filter");
-    LispObject *func = lisp_car(args);
-    LispObject *list = lisp_car(lisp_cdr(args));
-
-    if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA)
-        return lisp_raise_typed(L, sym_type_error, "filter requires a function as first argument");
+    LispObject *func = NULL;
+    LispObject *list = NIL;
+    lisp_check_iter_args(L, "filter", args, &func, &list);
 
     LispObject *result = NIL;
     LispObject *tail = NULL;
@@ -601,19 +630,9 @@ static LispObject *builtin_filter(Lisp *L, LispObject *args, Environment *env)
 
 static LispObject *builtin_apply(Lisp *L, LispObject *args, Environment *env)
 {
-    CHECK_ARGS_2("apply");
-
-    LispObject *func = lisp_car(args);
-    LispObject *func_args = lisp_car(lisp_cdr(args));
-
-    if (LISP_TYPE(func) != LISP_BUILTIN && LISP_TYPE(func) != LISP_LAMBDA) {
-        return lisp_raise_typed(L, sym_type_error, "apply requires a function as first argument");
-    }
-
-    if (func_args != NIL && LISP_TYPE(func_args) != LISP_CONS) {
-        return lisp_raise_typed(L, sym_type_error, "apply requires a list as second argument");
-    }
-
+    LispObject *func = NULL;
+    LispObject *func_args = NIL;
+    lisp_check_apply_args(L, args, &func, &func_args);
     return lisp_apply(L, func, func_args, env);
 }
 
@@ -647,9 +666,9 @@ void register_lists_builtins(Lisp *L, Environment *env)
     REGISTER("alist-get", builtin_alist_get);
     REGISTER("member", builtin_member);
     REGISTER("memq", builtin_memq);
-    REGISTER("map", builtin_map);
-    REGISTER("mapcar", builtin_mapcar);
-    REGISTER("for-each", builtin_for_each);
-    REGISTER("filter", builtin_filter);
-    REGISTER("apply", builtin_apply);
+    REGISTER_NATIVE("map", builtin_map, LISP_NATIVE_MAP);
+    REGISTER_NATIVE("mapcar", builtin_mapcar, LISP_NATIVE_MAPCAR);
+    REGISTER_NATIVE("for-each", builtin_for_each, LISP_NATIVE_FOREACH);
+    REGISTER_NATIVE("filter", builtin_filter, LISP_NATIVE_FILTER);
+    REGISTER_NATIVE("apply", builtin_apply, LISP_NATIVE_APPLY);
 }

@@ -1,17 +1,21 @@
-;; Async promises library.
+;; Async promises and fibers library.
 ;;
 ;; Promises as plain Lisp data: a promise is a vector tagged with a private
 ;; gensym holding a state (:pending, :fulfilled, :rejected), an outcome (the
 ;; value, or an error object for a rejection), a waiter list, and an optional
-;; deadline.  Nothing here suspends the evaluator and nothing reaches a host
-;; module by default; later async stages build on this data.
+;; deadline.  Fibers are the runtime's LISP_FIBER objects (built in eval.c)
+;; wrapped by spawn/join/await/cancel/run/with-timeout; a pending await parks
+;; the current fiber's machine and resumes it later with the value or exact
+;; error object.
 ;;
 ;; Settlement never runs user code.  It moves waiters onto a FIFO job queue
 ;; drained by one non-recursive trampoline; resolve/reject/then/select/tick
 ;; drain once at their outer entry, so callbacks run before those calls
-;; return without nesting.  A rejection stores the exact error object, ready
-;; for a future await to re-raise with (signal err); interrupt-error always
-;; propagates instead of becoming a rejection.
+;; return without nesting.  Driving a fiber holds the drain guard so promise
+;; settlements inside fiber code only enqueue; the scheduler drain runs the
+;; callback jobs after the fiber step returns.  A rejection stores the exact
+;; error object, ready for await to re-raise with (signal err);
+;; interrupt-error always propagates instead of becoming a rejection.
 ;;
 ;; Usage:
 ;;   (require 'async)
@@ -19,15 +23,18 @@
 ;;   (define p (make-promise))
 ;;   (then p (lambda (v) ...))
 ;;   (resolve p 42)
+;;   (run (lambda () (await p)))
 ;;
 ;; Exported from the `async` package:
 ;;   make-promise, promise?, pending?, settled?,
 ;;   resolve, reject, then, catch,
-;;   all, any, delay, tick, select, drain.
+;;   all, any, delay, tick, select, drain,
+;;   await, spawn, join, cancel, fiber?, fiber-state, run, with-timeout.
 ;;
-;; No host grant is required to load or use promises.  When `select` has to
-;; block it uses the os module's sleep in short slices unless the caller
-;; supplies :wait-fn (the same seam shape as terminal:event-loop).
+;; No host grant is required to load or use promises or fibers.  When
+;; `select` or `run` has to block it uses the os module's sleep in short
+;; slices unless the caller supplies :wait-fn (the same seam shape as
+;; terminal:event-loop).
 (in-package "async")
 
 (export 'make-promise
@@ -43,7 +50,15 @@
  'delay
  'tick
  'select
- 'drain)
+ 'drain
+ 'await
+ 'spawn
+ 'join
+ 'cancel
+ 'fiber?
+ 'fiber-state
+ 'run
+ 'with-timeout)
 
 ;; ---------------------------------------------------------------------------
 ;; State
@@ -467,6 +482,197 @@
       ((null? custom) default-wait)
       ((callable? custom) custom)
       (#t (type-fail "select" ":wait-fn must be a function")))))
+
+;; ---------------------------------------------------------------------------
+;; Fibers: await, spawn, join, cancel, run, with-timeout
+;; ---------------------------------------------------------------------------
+(define (program-fail name message)
+  (signal 'program-error (format nil "async:~A: ~A" name message)))
+
+(define (require-fiber f name)
+  (unless (fiber? f) (type-fail name "expected a fiber")))
+
+(define (require-function fn name)
+  (unless (or (function? fn) (builtin? fn))
+    (type-fail name "expected a function")))
+
+(define (with-drain-suspended thunk)
+  (let ((was *draining*))
+    (set! *draining* #t)
+    (unwind-protect (thunk) (set! *draining* was))))
+
+(define (settle-fiber! f)
+  (let ((state (%fiber-state f))
+        (result (%fiber-result f)))
+    (cond
+      ((eq? state :fulfilled)
+       (when (eq? (promise-state result) :pending)
+         (settle-promise! result :fulfilled (%fiber-value f)))
+       (drain))
+      ((eq? state :rejected)
+       (when (eq? (promise-state result) :pending)
+         (settle-promise! result :rejected (%fiber-error f)))
+       (drain))
+      (#t nil)))
+  f)
+
+(defun fiber? (x)
+  "Return #t when X is a fiber object, #f otherwise. Never raises.
+   Fibers are identity objects: compare them with eq?."
+  (%fiber? x))
+
+(defun fiber-state (f)
+  "Return the state keyword of fiber F: :new, :running, :suspended,
+   :fulfilled, :rejected or :aborted. Signals type-error for a non-fiber.
+   :aborted means interrupt-error or exit escaped the fiber; the result
+   promise is left pending and join re-signals the stored error."
+  (require-fiber f "fiber-state")
+  (%fiber-state f))
+
+(defun await (p)
+  "Wait for promise P and return its fulfilled value.
+   A rejected promise re-signals its exact error object at the await point.
+   An already-settled promise returns or re-raises immediately anywhere.
+   A pending promise suspends the current fiber until it settles; outside a
+   fiber, or inside a C island within a fiber, it signals program-error."
+  (require-promise p "await")
+  (let ((state (promise-state p)))
+    (cond
+      ((eq? state :fulfilled) (promise-value p))
+      ((eq? state :rejected) (signal (promise-value p)))
+      (#t
+       (let ((fiber (%fiber-current))
+             (token (cons 'await-token nil)))
+         (add-waiter!
+          p
+          (lambda (s v)
+            (enqueue-job!
+             (lambda ()
+               (let ((new
+                      (if (eq? s :fulfilled)
+                        (%fiber-resume-value fiber token v)
+                        (%fiber-resume-error fiber token v))))
+                 (when new (settle-fiber! fiber)))))))
+         (%fiber-suspend! token))))))
+
+(defun spawn (thunk)
+  "Create a fiber around THUNK (a function or builtin called with no
+   arguments), enqueue its start job in the promise job queue, and return the
+   fiber. Does not drain: the thunk starts on the next drain, run or
+   scheduler turn. THUNK may not be a macro; signals type-error otherwise."
+  (require-function thunk "spawn")
+  (let* ((result (make-promise-raw))
+         (fiber (%fiber-make thunk result)))
+    (enqueue-job!
+     (lambda ()
+       (when (eq? (%fiber-state fiber) :new) (%fiber-start fiber)
+         (settle-fiber! fiber))))
+    fiber))
+
+(defun join (f)
+  "Wait for fiber F and return its result value; a rejected fiber re-signals
+   its exact error object at the join point. A fiber in :aborted state
+   re-signals its stored interrupt/exit error immediately. Repeatable: the
+   fiber's result promise is shared. Signals type-error for a non-fiber."
+  (require-fiber f "join")
+  (if (eq? (%fiber-state f) :aborted)
+    (let ((err (%fiber-error f)))
+      (signal
+       (if (error? err)
+         err
+         (make-error 'simple-error "async:join: fiber aborted"))))
+    (await (%fiber-result f))))
+
+(defun cancel (f)
+  "Cancel fiber F and return F.
+   A :new fiber becomes :rejected with cancel-error without running its
+   thunk. A :suspended fiber is resumed synchronously with cancel-error
+   raised at its await point, so condition-case and unwind-protect run; the
+   cancellation is sticky, so any later await raises the same condition
+   without suspending. Cancelling the currently running fiber sets the
+   sticky flag for its next await. A terminal or :aborted fiber is a no-op.
+   Signals type-error for a non-fiber."
+  (require-fiber f "cancel")
+  (let ((err (make-error 'cancel-error "fiber cancelled")))
+    (with-drain-suspended (lambda () (%fiber-cancel! f err)))
+    (settle-fiber! f)
+    f))
+
+(define (race promises)
+  "Return a promise fulfilled with the first-settled input's select-style
+   result alist. Internal helper for with-timeout."
+  (let ((d (make-promise-raw)))
+    (for-each
+     (lambda (p)
+       (add-waiter!
+        p
+        (lambda (state value)
+          (when (eq? (promise-state d) :pending)
+            (settle-promise! d :fulfilled (promise-result p))))))
+     promises)
+    (drain)
+    d))
+
+(define (with-timeout-run ms thunk)
+  (unless (or (null? ms) (and (integer? ms) (>= ms 0)))
+    (type-fail "with-timeout" "timeout must be nil or a non-negative integer"))
+  (if (null? ms)
+    (thunk)
+    (progn (%fiber-current)
+      (let* ((work (spawn thunk))
+             (timer (delay ms))
+             (r (await (race (list (%fiber-result work) timer)))))
+        (if (eq? (cdr (assoc 'promise r)) timer)
+          (progn (cancel work)
+            (signal
+             (make-error 'timeout-error "async:with-timeout: timed out")))
+          (progn
+            (when (eq? (promise-state timer) :pending)
+              (settle-promise! timer :fulfilled nil))
+            (if (eq? (cdr (assoc 'status r)) :rejected)
+              (signal (cdr (assoc 'error r)))
+              (cdr (assoc 'value r)))))))))
+
+(defmacro with-timeout (ms . body)
+  "Run BODY in a child fiber; if it has not finished within MS milliseconds,
+   cancel it (running its unwind-protect cleanups) and signal timeout-error.
+   MS must be nil (no timeout) or a non-negative integer. Requires a running
+   fiber when MS is an integer."
+  `(async::with-timeout-run ,ms (lambda () ,@body)))
+
+(defun run (thunk &optional opts)
+  "Run THUNK as the root fiber and return its value (re-signalling its error
+   if it fails). OPTS is an alist; :wait-fn overrides the blocking primitive
+   with the same (fn ms-or-nil) contract as select.
+
+   Drains the job queue to exhaustion, ticks due timers, and waits for the
+   next timer deadline using the default os:sleep slices (or :wait-fn) until
+   the root fiber settles. Signals program-error when the root stays pending
+   with no queued jobs or pending timers (deadlock), or when called inside a
+   fiber or promise callback. Does not own handles or I/O; Stage 3 extends
+   this loop."
+  (require-function thunk "run")
+  (when (or *draining* (%fiber-active?))
+    (program-fail "run" "cannot run inside a fiber or callback"))
+  (let* ((custom (if (null? opts) nil (opt-value opts :wait-fn nil)))
+         (wait-fn (select-wait-fn opts))
+         (root (spawn thunk)))
+    (let loop ()
+      (drain)
+      (let ((result (%fiber-result root)))
+        (if (not (pending? result))
+          (await result)
+          (progn (tick)
+            (if (not (pending? result))
+              (await result)
+              (let ((budget (wait-budget nil)))
+                (cond
+                  ((and (not (null? budget)) (<= budget 0)) (loop))
+                  ((not (null? budget)) (wait-fn budget) (loop))
+                  ((null? custom)
+                   (program-fail "run"
+                    "deadlock: no queued jobs or pending timers"))
+                  (#t (wait-fn nil) (loop)))))))))))
 
 (defun select (promises &optional timeout-ms opts)
   "Wait until one of PROMISES settles or TIMEOUT-MS expires.

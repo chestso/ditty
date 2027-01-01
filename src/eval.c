@@ -1,5 +1,7 @@
 #include "../include/lisp.h"
 #include "condition_internal.h"
+#include "fiber_internal.h"
+#include "native_builtins.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -56,6 +58,12 @@ typedef enum
 
 typedef enum
 {
+    MACHINE_DONE,
+    MACHINE_SUSPENDED
+} MachineStop;
+
+typedef enum
+{
     MACHINE_START_NONE,
     MACHINE_START_APPLY
 } MachineStart;
@@ -78,8 +86,17 @@ typedef enum
     FRAME_QQ,
     FRAME_CALL,
     FRAME_CC,
-    FRAME_UW
+    FRAME_UW,
+    FRAME_PROMPT,
+    FRAME_ITER
 } FrameKind;
+
+typedef enum
+{
+    ITER_MAP,
+    ITER_FOREACH,
+    ITER_FILTER
+} IterKind;
 
 typedef enum
 {
@@ -255,13 +272,27 @@ typedef struct Frame
             Environment *env;
             LispObject *saved; /* body result or pending error */
         } uw;
+        struct
+        {
+            FiberInfo *fiber;
+        } prompt;
+        struct
+        {
+            IterKind kind;
+            LispObject *func;
+            LispObject *cursor;
+            LispObject *item;
+            LispObject *acc;
+            LispObject *acc_tail;
+            Environment *env;
+        } iter;
     } u;
 } Frame;
 
 typedef struct Machine
 {
     struct Machine *parent; /* enclosing drive when this is a C island */
-    int island;             /* parent != NULL (stage-2 barrier seat) */
+    int island;             /* nested drive with no fiber prompt */
     MachineStart start;
     LispObject *start_func;
     LispObject *start_args;
@@ -278,6 +309,12 @@ typedef struct Machine
     unsigned long step_call_depth;
     struct MacroExpansion *step_macro_expansion;
     unsigned long steps;
+    FiberInfo *fiber;                  /* non-NULL on a fiber's own machine */
+    const char *island_name;           /* top call frame at island entry */
+    int suspend_requested;             /* set by %fiber-suspend! */
+    CallStackFrame *parked_call_stack; /* fiber call stack while parked */
+    unsigned long parked_call_stack_depth;
+    unsigned long drive_outer_call_depth; /* outer depth to restore on exit */
 } Machine;
 
 /* Forward declarations */
@@ -286,7 +323,7 @@ static void machine_apply(Lisp *L, Machine *m, LispObject *func, LispObject *arg
 static void machine_begin_progn(Lisp *L, Machine *m, LispObject *forms, Environment *env, int tail);
 static void machine_return(Lisp *L, Machine *m);
 static int machine_unwind(Lisp *L, Machine *m, LispObject *err);
-static void machine_propagate(Lisp *L, Machine *m, LispObject *err);
+static _Noreturn void machine_propagate(Lisp *L, Machine *m, LispObject *err);
 static void machine_eval_args(Lisp *L, Machine *m, LispObject *func, LispObject *args, LispObject *acc, LispObject *acc_tail,
                               Environment *env, int tail);
 static void machine_begin_call(Lisp *L, Machine *m, LispObject *func, LispObject *args, Environment *env, int tail);
@@ -726,6 +763,7 @@ static int machine_try_eval_atomic(Lisp *L, LispObject *expr, Environment *env, 
     case LISP_HASH_TABLE:
     case LISP_REGEX:
     case LISP_ERROR:
+    case LISP_FIBER:
         *out = expr;
         return 1;
     case LISP_SYMBOL:
@@ -895,14 +933,114 @@ static void machine_setup_call(Lisp *L, Machine *m, Frame *f, LispObject *func, 
     machine_call_continue_bind(L, m, f);
 }
 
+static const char *iter_who(IterKind kind)
+{
+    switch (kind) {
+    case ITER_MAP:
+        return "map";
+    case ITER_FOREACH:
+        return "for-each";
+    case ITER_FILTER:
+        return "filter";
+    }
+    return "map";
+}
+
+static void iter_append(Lisp *L, Frame *f, LispObject *item)
+{
+    (void)L;
+    LispObject *node = lisp_make_cons(item, NIL);
+    if (f->u.iter.acc == NIL) {
+        f->u.iter.acc = node;
+        f->u.iter.acc_tail = node;
+    } else {
+        LISP_CDR(f->u.iter.acc_tail) = node;
+        f->u.iter.acc_tail = node;
+    }
+    if (lisp_object_has_alias(item))
+        lisp_mark_cons_chain(f->u.iter.acc);
+}
+
+static void iter_list_error(Lisp *L, IterKind kind)
+{
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s requires a list", iter_who(kind));
+    lisp_raise_typed(L, sym_type_error, msg);
+}
+
+static void machine_iter_begin(Lisp *L, Machine *m, IterKind kind, LispObject *func, LispObject *list, Environment *env)
+{
+    if (list == NIL || list == NULL) {
+        machine_set_return(m, NIL);
+        return;
+    }
+    if (LISP_TYPE(list) != LISP_CONS)
+        iter_list_error(L, kind);
+    Frame *f = frame_new(m, FRAME_ITER);
+    f->u.iter.kind = kind;
+    f->u.iter.func = func;
+    f->u.iter.cursor = list;
+    f->u.iter.item = lisp_car(list);
+    f->u.iter.acc = NIL;
+    f->u.iter.acc_tail = NULL;
+    f->u.iter.env = env;
+    machine_apply(L, m, func, lisp_make_cons(f->u.iter.item, NIL), env, 0);
+}
+
+static void machine_apply_native(Lisp *L, Machine *m, int kind, LispObject *args, Environment *env)
+{
+    if (kind == LISP_NATIVE_EVAL) {
+        LispObject *expr = lisp_check_eval_args(L, args);
+        machine_set_eval(m, expr, env, 0);
+        return;
+    }
+    if (kind == LISP_NATIVE_APPLY) {
+        LispObject *func = NULL;
+        LispObject *arglist = NIL;
+        lisp_check_apply_args(L, args, &func, &arglist);
+        machine_apply(L, m, func, arglist, env, 0);
+        return;
+    }
+    const char *who;
+    IterKind ik;
+    switch (kind) {
+    case LISP_NATIVE_MAP:
+    case LISP_NATIVE_MAPCAR:
+        who = "map";
+        ik = ITER_MAP;
+        break;
+    case LISP_NATIVE_FOREACH:
+        who = "for-each";
+        ik = ITER_FOREACH;
+        break;
+    case LISP_NATIVE_FILTER:
+        who = "filter";
+        ik = ITER_FILTER;
+        break;
+    default:
+        lisp_raise_error(L, "internal error: unknown native builtin kind");
+    }
+    LispObject *func = NULL;
+    LispObject *list = NIL;
+    lisp_check_iter_args(L, who, args, &func, &list);
+    machine_iter_begin(L, m, ik, func, list, env);
+}
+
 static void machine_apply(Lisp *L, Machine *m, LispObject *func, LispObject *args, Environment *env, int tail)
 {
     if (LISP_TYPE(func) == LISP_BUILTIN) {
+        int native_kind = LISP_NATIVE_KIND(func);
+        if (native_kind != LISP_NATIVE_NONE) {
+            machine_apply_native(L, m, native_kind, args, env);
+            return;
+        }
         /* Builtins are a C boundary and never tail-called. They return a
          * value or raise; a returned LISP_ERROR object is data. */
         push_call_frame(L, LISP_BUILTIN_NAME(func));
         LispObject *result = LISP_BUILTIN_FUNC(func)(L, args, env);
         pop_call_frame(L);
+        if (m->suspend_requested)
+            return; /* machine_loop returns MACHINE_SUSPENDED at the top */
         machine_set_return(m, result);
         return;
     }
@@ -931,8 +1069,35 @@ static void machine_apply(Lisp *L, Machine *m, LispObject *func, LispObject *arg
     lisp_raise_typed(L, sym_type_error, "Cannot apply non-function");
 }
 
-static void machine_propagate(Lisp *L, Machine *m, LispObject *err)
+static _Noreturn void machine_propagate(Lisp *L, Machine *m, LispObject *err)
 {
+    if (m->fiber != NULL) {
+        /* A fiber drive's entry state is the fiber base, not the outer
+         * scheduler drive. Restore the outer context from the drive root
+         * snapshot, mark the fiber aborted, and re-raise outward. */
+        FiberInfo *fiber = m->fiber;
+        EvalFrame *drive = m->drive_root;
+        Machine *outer = m->parent;
+        assert(drive != NULL);
+        assert(L->eval_frame == drive);
+        fiber->state = FIBER_ABORTED;
+        fiber->error = err;
+        fiber->wait_token = NIL;
+        fiber->machine = NULL;
+        m->parked_call_stack = NULL;
+        m->parked_call_stack_depth = 0;
+        m->cont = NULL;
+        L->call_stack = drive->call_stack;
+        L->call_stack_depth = m->drive_outer_call_depth;
+        L->macro_expansion = drive->macro_expansion;
+        frame_unwind(L, drive);
+        m->drive_root = NULL;
+        m->fiber = NULL;
+        m->parent = NULL;
+        L->machine = outer;
+        lisp_raise(L, err);
+    }
+
     assert(L->eval_frame == m->drive_root);
     assert(L->call_stack == m->entry_call_stack);
     assert(L->call_stack_depth == m->entry_call_depth);
@@ -985,6 +1150,22 @@ static int machine_unwind(Lisp *L, Machine *m, LispObject *err)
             machine_begin_progn(L, m, lisp_cdr(handler), handler_env, f->u.cc.tail);
             return 1;
         }
+        case FRAME_PROMPT:
+        {
+            FiberInfo *fiber = f->u.prompt.fiber;
+            if (L->exit_pending || condition_error_type_is(L, err, sym_interrupt_error)) {
+                /* interrupt and exit are not conditions: drop the prompt and
+                 * let the walk exhaust so the driver aborts the fiber and
+                 * propagates outward. */
+                break;
+            }
+            fiber->state = FIBER_REJECTED;
+            fiber->error = err;
+            fiber->wait_token = NIL;
+            m->cont = f->parent;
+            machine_set_return(m, NIL);
+            return 1;
+        }
         default:
             break; /* ordinary continuation: drop it */
         }
@@ -998,9 +1179,13 @@ static void machine_resume_unwind(Lisp *L, Machine *m, LispObject *err)
         machine_propagate(L, m, err);
 }
 
-static LispObject *machine_loop(Lisp *L, Machine *m)
+static MachineStop machine_loop(Lisp *L, Machine *m)
 {
     for (;;) {
+        if (m->suspend_requested) {
+            m->suspend_requested = 0;
+            return MACHINE_SUSPENDED;
+        }
         m->step_call_depth = L->call_stack_depth;
         m->step_macro_expansion = L->macro_expansion;
         m->steps++;
@@ -1032,6 +1217,7 @@ static LispObject *machine_loop(Lisp *L, Machine *m)
             case LISP_HASH_TABLE:
             case LISP_REGEX:
             case LISP_ERROR:
+            case LISP_FIBER:
                 m->value = expr;
                 m->mode = M_RETURN;
                 continue;
@@ -1052,7 +1238,7 @@ static LispObject *machine_loop(Lisp *L, Machine *m)
 
         /* M_RETURN */
         if (m->cont == NULL)
-            return m->value;
+            return MACHINE_DONE;
         machine_return(L, m);
     }
 }
@@ -1066,7 +1252,13 @@ static LispObject *machine_drive(Lisp *L, Machine *m)
     m->entry_call_depth = L->call_stack_depth;
     m->entry_macro_expansion = drive.macro_expansion;
     m->parent = L->machine;
+    m->fiber = NULL;
     m->island = (m->parent != NULL);
+    m->island_name = m->island
+                         ? ((L->call_stack != NULL && L->call_stack->function_name != NULL)
+                                ? L->call_stack->function_name
+                                : "C call")
+                         : NULL;
     L->machine = m;
 
     LispObject *volatile result = NULL;
@@ -1078,7 +1270,10 @@ static LispObject *machine_drive(Lisp *L, Machine *m)
                 m->start = MACHINE_START_NONE;
                 machine_apply(L, m, m->start_func, m->start_args, m->env, 0);
             }
-            result = machine_loop(L, m);
+            MachineStop stop = machine_loop(L, m);
+            assert(stop == MACHINE_DONE); /* barrier prevents island/top-level suspend */
+            (void)stop;
+            result = m->value;
             break;
         }
         /* lisp_raise jumped here: drive.error was set just before the jump */
@@ -1128,6 +1323,324 @@ static LispObject *machine_run_apply(Lisp *L, LispObject *func, LispObject *args
     m->start_args = args;
     m->env = env;
     return machine_drive(L, m);
+}
+
+/* ---- Fibers ---------------------------------------------------------------
+ *
+ * A fiber is a GC FiberInfo holding a parked Machine with a FRAME_PROMPT at
+ * the bottom of its continuation chain. Suspension is a machine stop
+ * (MACHINE_SUSPENDED) requested by %fiber-suspend!; resuming re-enters the
+ * drive with M_RETURN (value) or machine_unwind (error). The fiber's live
+ * call stack is detached while parked and swapped back in on resume.
+ */
+
+typedef enum
+{
+    FIBER_RESUME_START,
+    FIBER_RESUME_VALUE,
+    FIBER_RESUME_ERROR
+} FiberResume;
+
+static FiberInfo *fiber_info_checked(Lisp *L, LispObject *fiber, const char *who)
+{
+    if (fiber == NULL || LISP_TYPE(fiber) != LISP_FIBER) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "%s: expected a fiber", who);
+        lisp_raise_typed(L, sym_type_error, msg);
+    }
+    return fiber->value.fiber;
+}
+
+static LispObject *fiber_state_keyword_impl(Lisp *L, FiberInfo *f)
+{
+    switch (f->state) {
+    case FIBER_NEW:
+        return lisp_make_keyword(L, ":new");
+    case FIBER_RUNNING:
+        return lisp_make_keyword(L, ":running");
+    case FIBER_SUSPENDED:
+        return lisp_make_keyword(L, ":suspended");
+    case FIBER_FULFILLED:
+        return lisp_make_keyword(L, ":fulfilled");
+    case FIBER_REJECTED:
+        return lisp_make_keyword(L, ":rejected");
+    case FIBER_ABORTED:
+        return lisp_make_keyword(L, ":aborted");
+    default:
+        return NIL;
+    }
+}
+
+static FiberInfo *current_fiber_or_error(Lisp *L)
+{
+    Machine *m = L->machine;
+    if (m != NULL && m->fiber != NULL)
+        return m->fiber;
+    int has_ancestor_fiber = 0;
+    for (Machine *x = m; x != NULL; x = x->parent) {
+        if (x->fiber != NULL) {
+            has_ancestor_fiber = 1;
+            break;
+        }
+    }
+    if (has_ancestor_fiber) {
+        const char *name = (m != NULL && m->island_name != NULL && m->island_name[0] != '\0')
+                               ? m->island_name
+                               : "C call";
+        char msg[256];
+        snprintf(msg, sizeof(msg), "async:await: cannot suspend across C boundary '%s'", name);
+        lisp_raise_typed(L, sym_program_error, msg);
+    }
+    lisp_raise_typed(L, sym_program_error, "async:await: no running fiber");
+}
+
+static void fiber_restore_outer(Lisp *L, Machine *m, EvalFrame *drive, Machine *outer)
+{
+    L->call_stack = drive->call_stack;
+    L->call_stack_depth = m->drive_outer_call_depth;
+    L->macro_expansion = drive->macro_expansion;
+    frame_pop(L, drive);
+    L->machine = outer;
+}
+
+static void fiber_drive(Lisp *L, FiberInfo *f, FiberResume how, LispObject *arg)
+{
+    Machine *m = f->machine;
+    assert(m != NULL);
+    Machine *outer = L->machine;
+    EvalFrame drive;
+
+    /* Snapshot the outer dynamic state while it is active. */
+    frame_push(L, &drive);
+    m->drive_outer_call_depth = L->call_stack_depth;
+
+    /* Switch to the fiber's detached state. */
+    L->call_stack = m->parked_call_stack;
+    L->call_stack_depth = m->parked_call_stack_depth;
+    m->parked_call_stack = NULL;
+    m->parked_call_stack_depth = 0;
+    L->macro_expansion = NULL;
+    f->state = FIBER_RUNNING;
+    m->fiber = f;
+    m->parent = outer;
+    m->island = 0;
+    m->island_name = NULL;
+    m->drive_root = &drive;
+    m->entry_call_stack = L->call_stack;
+    m->entry_call_depth = L->call_stack_depth;
+    m->entry_macro_expansion = NULL;
+    L->machine = m;
+
+    volatile int first_setup = 1;
+    for (;;) {
+        if (EVAL_SETJMP(drive.buf) == 0) {
+            m->step_call_depth = L->call_stack_depth;
+            m->step_macro_expansion = L->macro_expansion;
+            if (first_setup) {
+                first_setup = 0;
+                if (how == FIBER_RESUME_START) {
+                    machine_apply(L, m, f->thunk, NIL, L->env, 0);
+                } else if (how == FIBER_RESUME_VALUE) {
+                    m->value = arg;
+                    m->mode = M_RETURN;
+                } else {
+                    /* Resume with an error raised at the await point. */
+                    if (!machine_unwind(L, m, arg))
+                        machine_propagate(L, m, arg);
+                }
+            }
+            MachineStop stop = machine_loop(L, m);
+            if (stop == MACHINE_SUSPENDED) {
+                assert(L->eval_frame == &drive);
+                assert(L->macro_expansion == NULL);
+                assert(m->cont != NULL);
+                assert(f->wait_token != NIL);
+                m->parked_call_stack = L->call_stack;
+                m->parked_call_stack_depth = L->call_stack_depth;
+                m->drive_root = NULL;
+                m->parent = NULL;
+                m->fiber = NULL;
+                f->state = FIBER_SUSPENDED;
+                fiber_restore_outer(L, m, &drive, outer);
+                return;
+            }
+            /* Prompt completed the fiber. */
+            assert(f->state == FIBER_FULFILLED || f->state == FIBER_REJECTED);
+            assert(L->call_stack == NULL);
+            assert(L->call_stack_depth == 0);
+            assert(m->cont == NULL);
+            m->drive_root = NULL;
+            m->parent = NULL;
+            m->fiber = NULL;
+            m->cont = NULL;
+            f->machine = NULL;
+            fiber_restore_outer(L, m, &drive, outer);
+            return;
+        }
+        /* lisp_raise jumped here: undo the abandoned step's C pushes. */
+        LispObject *err = drive.error;
+        drive.error = NULL;
+        while (L->call_stack_depth > m->step_call_depth)
+            pop_call_frame(L);
+        L->macro_expansion = m->step_macro_expansion;
+        if (!machine_unwind(L, m, err))
+            machine_propagate(L, m, err);
+    }
+}
+
+LispObject *lisp_fiber_make(Lisp *L, LispObject *thunk, LispObject *result)
+{
+    (void)L;
+    LispObject *obj = GC_malloc(sizeof(LispObject));
+    obj->type = LISP_FIBER;
+    obj->flags = 0;
+    FiberInfo *f = GC_malloc(sizeof(FiberInfo));
+    f->machine = NULL;
+    f->thunk = thunk;
+    f->result = result;
+    f->value = NIL;
+    f->error = NIL;
+    f->wait_token = NIL;
+    f->cancel_error = NIL;
+    f->state = FIBER_NEW;
+    f->cancel_pending = 0;
+    f->self = obj;
+    obj->value.fiber = f;
+    return obj;
+}
+
+LispObject *lisp_fiber_state_keyword(Lisp *L, LispObject *fiber)
+{
+    FiberInfo *f = fiber_info_checked(L, fiber, "%fiber-state");
+    return fiber_state_keyword_impl(L, f);
+}
+
+LispObject *lisp_fiber_start(Lisp *L, LispObject *fiber)
+{
+    FiberInfo *f = fiber_info_checked(L, fiber, "%fiber-start");
+    if (f->state != FIBER_NEW)
+        lisp_raise_typed(L, sym_program_error, "%fiber-start: fiber is not new");
+    if (f->machine == NULL) {
+        Machine *m = machine_alloc();
+        Frame *prompt = GC_malloc(sizeof(Frame));
+        prompt->kind = FRAME_PROMPT;
+        prompt->parent = NULL;
+        prompt->u.prompt.fiber = f;
+        m->cont = prompt;
+        f->machine = m;
+    }
+    fiber_drive(L, f, FIBER_RESUME_START, NIL);
+    return fiber_state_keyword_impl(L, f);
+}
+
+LispObject *lisp_fiber_resume_value(Lisp *L, LispObject *fiber, LispObject *token, LispObject *value)
+{
+    FiberInfo *f = fiber_info_checked(L, fiber, "%fiber-resume-value");
+    if (f->state != FIBER_SUSPENDED || f->wait_token != token)
+        return NIL;
+    f->wait_token = NIL;
+    fiber_drive(L, f, FIBER_RESUME_VALUE, value);
+    return fiber_state_keyword_impl(L, f);
+}
+
+LispObject *lisp_fiber_resume_error(Lisp *L, LispObject *fiber, LispObject *token, LispObject *error)
+{
+    FiberInfo *f = fiber_info_checked(L, fiber, "%fiber-resume-error");
+    if (error == NULL || LISP_TYPE(error) != LISP_ERROR)
+        lisp_raise_typed(L, sym_type_error, "%fiber-resume-error: expected an error object");
+    if (f->state != FIBER_SUSPENDED || f->wait_token != token)
+        return NIL;
+    f->wait_token = NIL;
+    fiber_drive(L, f, FIBER_RESUME_ERROR, error);
+    return fiber_state_keyword_impl(L, f);
+}
+
+LispObject *lisp_fiber_suspend(Lisp *L, LispObject *token)
+{
+    FiberInfo *f = current_fiber_or_error(L);
+    Machine *m = L->machine;
+    assert(m != NULL && m->fiber == f);
+    if (f->cancel_pending) {
+        LispObject *err = f->cancel_error;
+        if (err == NULL || LISP_TYPE(err) != LISP_ERROR)
+            err = lisp_make_typed_error(sym_cancel_error, "fiber cancelled", NIL);
+        lisp_raise(L, err);
+    }
+    assert(f->state == FIBER_RUNNING);
+    f->wait_token = token;
+    m->suspend_requested = 1;
+    return NIL;
+}
+
+LispObject *lisp_fiber_current(Lisp *L)
+{
+    FiberInfo *f = current_fiber_or_error(L);
+    return f->self;
+}
+
+LispObject *lisp_fiber_cancel(Lisp *L, LispObject *fiber, LispObject *error)
+{
+    FiberInfo *f = fiber_info_checked(L, fiber, "%fiber-cancel!");
+    if (error == NULL || LISP_TYPE(error) != LISP_ERROR)
+        lisp_raise_typed(L, sym_type_error, "%fiber-cancel!: expected an error object");
+    switch (f->state) {
+    case FIBER_NEW:
+        f->state = FIBER_REJECTED;
+        f->error = error;
+        f->wait_token = NIL;
+        f->cancel_pending = 1;
+        f->cancel_error = error;
+        if (f->machine != NULL) {
+            f->machine = NULL;
+        }
+        break;
+    case FIBER_RUNNING:
+        f->cancel_pending = 1;
+        f->cancel_error = error;
+        break;
+    case FIBER_SUSPENDED:
+        f->cancel_pending = 1;
+        f->cancel_error = error;
+        f->wait_token = NIL;
+        fiber_drive(L, f, FIBER_RESUME_ERROR, error);
+        break;
+    default:
+        break;
+    }
+    return fiber_state_keyword_impl(L, f);
+}
+
+LispObject *lisp_fiber_value(LispObject *fiber)
+{
+    if (fiber == NULL || LISP_TYPE(fiber) != LISP_FIBER)
+        return NIL;
+    LispObject *v = fiber->value.fiber->value;
+    return v == NULL ? NIL : v;
+}
+
+LispObject *lisp_fiber_error(LispObject *fiber)
+{
+    if (fiber == NULL || LISP_TYPE(fiber) != LISP_FIBER)
+        return NIL;
+    LispObject *v = fiber->value.fiber->error;
+    return v == NULL ? NIL : v;
+}
+
+LispObject *lisp_fiber_result(LispObject *fiber)
+{
+    if (fiber == NULL || LISP_TYPE(fiber) != LISP_FIBER)
+        return NIL;
+    LispObject *v = fiber->value.fiber->result;
+    return v == NULL ? NIL : v;
+}
+
+int lisp_fiber_active(Lisp *L)
+{
+    for (Machine *m = L->machine; m != NULL; m = m->parent) {
+        if (m->fiber != NULL)
+            return 1;
+    }
+    return 0;
 }
 
 /* ---- Special forms -------------------------------------------------------- */
@@ -2261,6 +2774,38 @@ static void machine_return(Lisp *L, Machine *m)
         LispObject *saved = f->u.uw.saved;
         m->cont = f->parent;
         machine_resume_unwind(L, m, saved);
+        return;
+    }
+    case FRAME_PROMPT:
+    {
+        FiberInfo *fiber = f->u.prompt.fiber;
+        fiber->state = FIBER_FULFILLED;
+        fiber->value = v;
+        fiber->wait_token = NIL;
+        m->cont = f->parent;
+        machine_set_return(m, v);
+        return;
+    }
+    case FRAME_ITER:
+    {
+        IterKind kind = f->u.iter.kind;
+        if (kind == ITER_MAP) {
+            iter_append(L, f, v);
+        } else if (kind == ITER_FILTER) {
+            if (v != NIL && !(LISP_TYPE(v) == LISP_BOOLEAN && LISP_BOOL_VAL(v) == 0))
+                iter_append(L, f, f->u.iter.item);
+        }
+        LispObject *next = lisp_cdr(f->u.iter.cursor);
+        if (next != NIL && next != NULL && LISP_TYPE(next) != LISP_CONS)
+            iter_list_error(L, kind);
+        if (next == NIL || next == NULL) {
+            m->cont = f->parent;
+            machine_set_return(m, (kind == ITER_FOREACH) ? NIL : f->u.iter.acc);
+            return;
+        }
+        f->u.iter.cursor = next;
+        f->u.iter.item = lisp_car(next);
+        machine_apply(L, m, f->u.iter.func, lisp_make_cons(f->u.iter.item, NIL), f->u.iter.env, 0);
         return;
     }
     }
