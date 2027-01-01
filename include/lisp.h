@@ -22,6 +22,7 @@ typedef struct EvalFrame EvalFrame;
 typedef struct Symbol Symbol;
 struct HandleNode;
 struct MacroExpansion; /* internal: active macro-expansion context (eval.c) */
+struct Machine;        /* internal: active evaluator drive (eval.c) */
 
 /* Symbol structure - interned with optional docstring.
  * For package-qualified symbols (read from `pkg:sym` syntax), `namespace`
@@ -96,7 +97,6 @@ typedef enum
     LISP_VECTOR,
     LISP_BYTEVECTOR,
     LISP_HASH_TABLE,
-    LISP_TAIL_CALL,
     LISP_STRING_PORT,
     LISP_REGEX
 } LispType;
@@ -300,11 +300,6 @@ struct LispObject
         } bytevector;
         HashTableInfo *hash_table;   /* Boxed out — stable pointer */
         ErrorInfo *error_with_stack; /* Boxed out — stable pointer */
-        struct
-        {
-            LispObject *func; /* Function to call in tail position */
-            LispObject *args; /* Already-evaluated arguments */
-        } tail_call;
         StringPortInfo *string_port; /* Boxed out — stable pointer */
         HandleInfo *handle;          /* Boxed out — stable pointer */
         struct
@@ -370,6 +365,8 @@ struct Lisp
     EvalFrame *eval_frame;     /* Innermost live eval frame */
     CallStackFrame *call_stack;
     CallStackFrame *frame_free_list;
+    unsigned long call_stack_depth; /* live call_stack frames (env.c) */
+    struct Machine *machine;        /* active evaluator drive; NULL outside eval */
     ProfileState profile;
     uint64_t random_state;
     LispObject *handles;             /* Open file streams, closed by lisp_free() */
@@ -560,7 +557,6 @@ int lisp_handle_close(LispObject *handle);
 LispObject *lisp_make_vector(size_t capacity);
 LispObject *lisp_make_bytevector(size_t length);
 LispObject *lisp_make_hash_table(void);
-LispObject *lisp_make_tail_call(LispObject *func, LispObject *args);
 LispObject *lisp_make_string_port(const char *str);
 LispObject *lisp_make_output_string_port(void);
 /* Append UTF-8 bytes to an output string port, growing its buffer. Returns 0

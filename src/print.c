@@ -253,10 +253,6 @@ static void print_object(LispObject *obj, char **buffer, size_t *size, size_t *p
         append_str(buffer, size, pos, ">");
         break;
 
-    case LISP_TAIL_CALL:
-        append_str(buffer, size, pos, "#<tail-call>");
-        break;
-
     case LISP_STRING_PORT:
         snprintf(temp, sizeof(temp), "#<string-port %zu/%zu>", LISP_STRING_PORT_CHAR_POS(obj),
                  LISP_STRING_PORT_CHAR_LEN(obj));
@@ -492,10 +488,6 @@ static void princ_object(LispObject *obj, char **buffer, size_t *size, size_t *p
     case LISP_HANDLE:
         princ_printf(buffer, size, pos, "#<handle %s%s>", LISP_HANDLE_TYPE(obj) ? LISP_HANDLE_TYPE(obj) : "?",
                      LISP_HANDLE_CLOSED(obj) ? " (closed)" : "");
-        break;
-
-    case LISP_TAIL_CALL:
-        princ_printf(buffer, size, pos, "#<tail-call>");
         break;
 
     case LISP_STRING_PORT:

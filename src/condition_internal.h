@@ -1,9 +1,16 @@
 /* condition_internal.h
  *
- * The unwinding machinery behind `condition-case`, `unwind-protect` and the
- * lisp_try_* API. A signal is a non-local control transfer: lisp_raise()
- * longjmps to the innermost EvalFrame, and the code that follows that
- * frame's setjmp decides what happens next.
+ * The C-boundary unwinding machinery behind the lisp_try_* API and
+ * LISP_UNWIND_PROTECT resource guards. Lisp-level `condition-case` and
+ * `unwind-protect` are heap continuation frames in src/eval.c (walked by
+ * machine_unwind); an EvalFrame is now only a C boundary: a lisp_try_*
+ * call, a LISP_UNWIND_PROTECT guard, or the root frame of the current
+ * evaluator drive (machine_drive in src/eval.c).
+ *
+ * A signal is a non-local control transfer: lisp_raise() longjmps to the
+ * innermost EvalFrame, and the code that follows that frame's setjmp decides
+ * what happens next (for a drive root: restore the abandoned step's
+ * call-stack depth and macro-expansion context, then walk the heap chain).
  *
  * A frame carries nothing but:
  *   - the jump target,

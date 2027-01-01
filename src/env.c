@@ -568,6 +568,7 @@ void push_call_frame_context(Lisp *L, const char *function_name, Environment *cl
     }
 
     L->call_stack = frame;
+    L->call_stack_depth++;
 }
 
 void push_call_frame_closure(Lisp *L, const char *function_name, Environment *closure)
@@ -589,6 +590,8 @@ void pop_call_frame(Lisp *L)
         }
         CallStackFrame *frame = L->call_stack;
         L->call_stack = frame->parent;
+        if (L->call_stack_depth > 0)
+            L->call_stack_depth--;
         frame->parent = L->frame_free_list;
         L->frame_free_list = frame;
     }

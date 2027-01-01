@@ -48,21 +48,28 @@ closures belong to their interpreter. `lisp_copy(dst, value)` copies plain
 data (numbers, strings, symbols, keywords, lists, vectors and hash tables)
 into `dst`; it returns `NULL` for functions, macros, errors and handles.
 
-> **Signals versus data.** Lisp signaling is a non-local exit (`longjmp` to the
-> innermost `condition-case`), not an error return value. Run Lisp from C
-> through the **protected** API — `lisp_try`, `lisp_try_eval`,
-> `lisp_try_apply`, `lisp_try_eval_string`, `lisp_try_load_file` — which
-> returns a `LispStatus` (`LISP_OK` / `LISP_SIGNALED` / `LISP_EXIT`) plus an
-> out-parameter. On `LISP_OK` the out-parameter holds the value, which may
-> itself be an error object (that is data, not a failure). On `LISP_SIGNALED`
-> it holds the signaled error. On `LISP_EXIT` — Lisp called `exit` — it holds
-> the exit code as an integer; `unwind-protect` cleanups ran on the way out
-> and `condition-case` could not catch it.
+> **Signals versus data.** Lisp signaling is a non-local exit, not an error
+> return value. `condition-case` and `unwind-protect` are frames on the
+> evaluator's heap continuation chain; `lisp_raise` captures the stack trace
+> once at the signal point and `longjmp`s to the innermost C `EvalFrame` (the
+> root of the current evaluation drive, a `LISP_UNWIND_PROTECT` resource
+> guard, or a `lisp_try_*` boundary), where the drive unwinds the heap chain
+> running cleanups and matching handlers. Run Lisp from C through the
+> **protected** API — `lisp_try`, `lisp_try_eval`, `lisp_try_apply`,
+> `lisp_try_eval_string`, `lisp_try_load_file` — which returns a `LispStatus`
+> (`LISP_OK` / `LISP_SIGNALED` / `LISP_EXIT`) plus an out-parameter. On
+> `LISP_OK` the out-parameter holds the value, which may itself be an error
+> object (that is data, not a failure). On `LISP_SIGNALED` it holds the
+> signaled error. On `LISP_EXIT` — Lisp called `exit` — it holds the exit code
+> as an integer; `unwind-protect` cleanups ran on the way out and
+> `condition-case` could not catch it.
 >
 > `lisp_eval`, `lisp_apply`, `lisp_call_*` and `lisp_load_file` **raise** and
 > are only valid while an eval frame is active — from inside a builtin or a
 > `lisp_try_*` call. Calling them with no frame aborts with an internal-error
-> diagnostic.
+> diagnostic. Each call runs a (possibly nested) evaluator drive; a raise
+> that the Lisp heap frames do not handle propagates to the enclosing
+> `lisp_try_*` boundary or C guard unchanged.
 
 > **Embedder contract.** A `LispObject *` is **not** always a real pointer — it may be a tagged immediate value (small integer, char, `NIL`, `LISP_TRUE`). Never read `obj->type` or `obj->value.X` directly; always go through the `LISP_*` accessor macros (`LISP_TYPE`, `LISP_INT_VAL`, `LISP_CAR`, `LISP_CDR`, `LISP_LAMBDA_NAME`, ...). The macros are defined in `<ditty/lisp_value.h>` and decode the tag bits and follow boxed-out pointers transparently. See [Object representation & GC](#object-representation--gc) below.
 
