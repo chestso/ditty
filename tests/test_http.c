@@ -567,6 +567,7 @@ typedef struct CallbackLog
     int done;
     int body_calls;
     int abort_after;
+    int free_in_done; /* free the request from on_done */
     int status;
     HttpStatus done_status;
     HttpBuf body;
@@ -600,11 +601,12 @@ static int cb_body(void *ud, HttpRequest *req, const char *data, size_t len)
 static void cb_done(void *ud, HttpRequest *req, HttpStatus status,
                     const char *detail)
 {
-    (void)req;
     CallbackLog *l = ud;
     l->done++;
     l->done_status = status;
     snprintf(l->detail, sizeof(l->detail), "%s", detail ? detail : "");
+    if (l->free_in_done)
+        http_request_free(req);
 }
 
 static CallbackLog log_new(void)
@@ -1074,12 +1076,17 @@ static void test_cancel_and_reuse(void)
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/cancel", srv.port);
 
     HttpClient *client = http_client_new(NULL);
-    HttpCallbacks cb = { 0 };
+    CallbackLog quiet = log_new();
+    HttpCallbacks cb = { &quiet, cb_headers, cb_body, cb_done };
     HttpRequestOptions opts = { 0 };
     opts.url = url;
     HttpRequest *req = http_request_start(client, &opts, &cb);
     ASSERT_NOT_NULL(req);
     http_request_cancel(req);
+    /* The silent cancel fires no callback at all. */
+    ASSERT_EQ(quiet.headers, 0);
+    ASSERT_EQ(quiet.body_calls, 0);
+    ASSERT_EQ(quiet.done, 0);
     ASSERT_EQ(http_request_status(req), HTTP_ERR_CANCELLED);
     ASSERT_EQ(http_request_step(req), HTTP_ERR_CANCELLED);
     ASSERT_EQ(http_request_source(req, &(HttpSource){ 0 }), 0);
@@ -1096,6 +1103,82 @@ static void test_cancel_and_reuse(void)
     ASSERT_MEM_EQ(http_request_body(req)->p, "ok", 2);
     http_request_free(req);
     http_buf_free(&l.seen_body);
+    http_client_free(client);
+    server_stop(srv);
+}
+
+/* http_request_cancel_notify(): the notifying cancel fires on_done exactly
+ * once with HTTP_ERR_CANCELLED, from inside the call, and stays idempotent. */
+static void test_cancel_notify(void)
+{
+    /* A listener that never accepts: the client's connect and send complete
+     * in the kernel, and the request parks waiting for a response head. */
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/cancel", port);
+
+    HttpClient *client = http_client_new(NULL);
+    ASSERT_NOT_NULL(client);
+    CallbackLog l = log_new();
+    HttpCallbacks cb = { &l, cb_headers, cb_body, cb_done };
+    HttpRequestOptions opts = { 0 };
+    opts.url = url;
+    HttpRequest *req = http_request_start(client, &opts, &cb);
+    ASSERT_NOT_NULL(req);
+    ASSERT_EQ(http_request_step(req), HTTP_PENDING);
+    ASSERT_EQ(l.done, 0);
+
+    http_request_cancel_notify(req);
+    ASSERT_EQ(l.done, 1);
+    ASSERT_EQ(l.done_status, HTTP_ERR_CANCELLED);
+    ASSERT_STR_EQ(l.detail, "cancelled");
+    ASSERT_EQ(http_request_status(req), HTTP_ERR_CANCELLED);
+    ASSERT_EQ(http_request_step(req), HTTP_ERR_CANCELLED);
+
+    /* Idempotent: a second cancel and any later step fire nothing more. */
+    http_request_cancel_notify(req);
+    ASSERT_EQ(l.done, 1);
+    ASSERT_EQ(http_request_step(req), HTTP_ERR_CANCELLED);
+    ASSERT_EQ(l.done, 1);
+    HttpSource src;
+    ASSERT_EQ(http_request_source(req, &src), 0);
+    http_request_free(req);
+
+    /* Not active at all: a fresh request cancelled before any step, with
+     * an on_done that frees the request (the callback runs last). */
+    CallbackLog freed = log_new();
+    freed.free_in_done = 1;
+    HttpCallbacks cb2 = { &freed, cb_headers, cb_body, cb_done };
+    req = http_request_start(client, &opts, &cb2);
+    ASSERT_NOT_NULL(req);
+    http_request_cancel_notify(req);
+    ASSERT_EQ(freed.done, 1);
+    ASSERT_EQ(freed.done_status, HTTP_ERR_CANCELLED);
+
+    /* A completed request is not re-notified. */
+    close(lfd);
+    const char *resp =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 2\r\n"
+        "Connection: close\r\n"
+        "\r\nok";
+    ServerReply rep = { resp, strlen(resp) };
+    Server srv = server_start(&rep, 1, 0);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/done", srv.port);
+    CallbackLog done = log_new();
+    HttpCallbacks cb3 = { &done, cb_headers, cb_body, cb_done };
+    opts.url = url;
+    req = http_request_start(client, &opts, &cb3);
+    ASSERT_NOT_NULL(req);
+    ASSERT_EQ(http_request_run(req), HTTP_OK);
+    ASSERT_EQ(done.done, 1);
+    ASSERT_EQ(done.done_status, HTTP_OK);
+    http_request_cancel_notify(req);
+    ASSERT_EQ(done.done, 1);
+    ASSERT_EQ(done.done_status, HTTP_OK);
+    http_request_free(req);
+    http_buf_free(&done.seen_body);
     http_client_free(client);
     server_stop(srv);
 }
@@ -1177,6 +1260,7 @@ int main(void)
     RUN_TEST(test_body_abort_callback);
     RUN_TEST(test_keepalive_reuse);
     RUN_TEST(test_cancel_and_reuse);
+    RUN_TEST(test_cancel_notify);
 #if defined(DITTY_TLS_MBEDTLS)
     RUN_TEST(test_https_request);
 #endif

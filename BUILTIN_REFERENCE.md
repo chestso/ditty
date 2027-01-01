@@ -158,6 +158,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `http:response`
   - `http:read`
   - `http:close`
+  - `http:cancel`
 - [Lists](#lists)
   - `car`
   - `cdr`
@@ -4548,9 +4549,11 @@ Certificate verification is always on.
 A 404 or 500 is an ordinary result, not an error. Network failures signal
 `network-error`; `error-data` is the kind keyword: `:dns` (name resolution),
 `:socket` (connect or send), `:tls` (TLS unavailable or handshake failure),
-`:timeout`, `:closed` (peer closed early or the stream was closed), or
-`:protocol` (bad URL, invalid request options, redirect failure, body cap,
-and other protocol errors).
+`:timeout`, `:closed` (peer closed early or the stream was closed),
+`:cancelled` (the stream or connection was cancelled), `:aborted` (a body
+callback aborted the transfer), `:url` (invalid URL), `:body-limit` (the
+`:max-body` cap was exceeded), `:redirect` (redirect failure), or `:protocol`
+(invalid request options and other protocol errors).
 
 Text bodies and header values decode lossily: invalid UTF-8 and NUL bytes
 become U+FFFD. Use `:binary #t` when the response body must be exact bytes.
@@ -4600,7 +4603,7 @@ An association list with symbol keys:
 #### Errors
 
 Signals `network-error` on transport/protocol failure (see the module
-overview). Exceeding `:max-body` signals `network-error` `:protocol`. A
+overview). Exceeding `:max-body` signals `network-error` `:body-limit`. A
 closed `:output` stream signals `stream-error`.
 
 #### Examples
@@ -4680,7 +4683,8 @@ after a timeout and can be retried; it can be called again later.
 
 #### Errors
 
-Signals `network-error` (with kind `:closed` for a closed handle).
+Signals `network-error` (with kind `:closed` for a closed handle, or
+`:cancelled` when the stream was cancelled before the head was observed).
 
 #### Examples
 
@@ -4723,8 +4727,10 @@ reader applies TCP backpressure to the sender.
 
 #### Errors
 
-Signals `network-error` on a transport/protocol failure. Bytes received before
-a terminal error are returned first; the next `http:read` signals the error.
+Signals `network-error` on a transport/protocol failure, with kind
+`:cancelled` when the stream was cancelled. Bytes received before a terminal
+error (including a cancel) are returned first; the next `http:read` signals
+the error.
 
 #### Examples
 
@@ -4742,7 +4748,8 @@ a terminal error are returned first; the next `http:read` signals the error.
 ### `http:close`
 
 Close an http stream. Idempotent; an in-flight request is cancelled silently
-and its connection released.
+and its connection released. Use `http:cancel` instead when someone may be
+parked on the stream in `net:wait` and needs to observe the cancellation.
 
 #### Parameters
 
@@ -4755,6 +4762,45 @@ and its connection released.
 #### Examples
 
 ```lisp
+(http:close s)
+```
+
+### `http:cancel`
+
+Cancel an in-flight stream without closing it.
+
+#### Parameters
+
+- `stream` - Http stream handle from `http:open`.
+
+#### Behaviour
+
+The request's connection is released and the stream becomes terminal with
+kind `:cancelled`, but the handle stays open: `net:wait` reports it ready (so
+a parked waiter wakes), `http:response` signals `network-error` `:cancelled`,
+and `http:read` returns any bytes already received before signalling
+`:cancelled` on the next call. `http:close` afterwards frees the handle.
+
+Cancelling an already finished stream is a no-op and does not overwrite the
+completed or failed outcome.
+
+#### Returns
+
+`nil`.
+
+#### Errors
+
+Signals `type-error` for a non-stream and `network-error` `:closed` for a
+closed stream.
+
+#### Examples
+
+```lisp
+;; A cooperative loop cancelling one stalled transfer
+(http:cancel s)
+;; A waiter parked on s in net:wait wakes, then:
+(condition-case e (http:read s)
+  (network-error (error-data e)))   ; => :cancelled
 (http:close s)
 ```
 

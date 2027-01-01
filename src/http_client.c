@@ -135,6 +135,28 @@ void http_request_cancel(HttpRequest *req)
     memset(&req->cb, 0, sizeof(req->cb));
 }
 
+void http_request_cancel_notify(HttpRequest *req)
+{
+    if (!req || !req->active)
+        return;
+    if (req->conn) {
+        http_pool_release(&req->client->pool, req->conn);
+        req->conn = NULL;
+    }
+    req->active = 0;
+    req->deadline = 0;
+    req->status = HTTP_ERR_CANCELLED;
+    char msg[HTTP_ERR_DETAIL_MAX];
+    snprintf(msg, sizeof(msg), "cancelled");
+    snprintf(req->err_detail, sizeof(req->err_detail), "%s", msg);
+    /* Like request_fail: the on_done callback is the last thing touched on
+     * `req`; a callback may free the request. */
+    HttpCallbacks cb = req->cb;
+    memset(&req->cb, 0, sizeof(req->cb));
+    if (cb.on_done)
+        cb.on_done(cb.userdata, req, HTTP_ERR_CANCELLED, msg);
+}
+
 void http_request_free(HttpRequest *req)
 {
     if (!req || req->on_free_list)

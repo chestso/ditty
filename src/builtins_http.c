@@ -76,6 +76,17 @@ static const char *status_kind(HttpStatus st)
     case HTTP_ERR_SOCKET:
     case HTTP_ERR_SEND:
         return ":socket";
+    case HTTP_ERR_CANCELLED:
+        return ":cancelled";
+    case HTTP_ERR_ABORTED:
+        return ":aborted";
+    case HTTP_ERR_BAD_URL:
+        return ":url";
+    case HTTP_ERR_BODY_LIMIT:
+        return ":body-limit";
+    case HTTP_ERR_TOO_MANY_REDIRECTS:
+    case HTTP_ERR_BAD_REDIRECT:
+        return ":redirect";
     default:
         return ":protocol";
     }
@@ -915,6 +926,10 @@ static LispObject *builtin_http_response(Lisp *L, LispObject *args,
             ? ditty_monotonic_seconds() + (double)timeout_ms / 1000.0
             : -1.0;
 
+    /* A cancel wins over a head that arrived before it. */
+    if (s->done && s->final_status == HTTP_ERR_CANCELLED)
+        stream_raise(L, s);
+
     for (;;) {
         if (http_request_head(s->req) != NULL)
             break;
@@ -1062,6 +1077,23 @@ static LispObject *builtin_http_close(Lisp *L, LispObject *args,
     return NIL;
 }
 
+static LispObject *builtin_http_cancel(Lisp *L, LispObject *args,
+                                       Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("http:cancel");
+    LispObject *handle = lisp_car(args);
+    HttpStream *s = require_stream(L, handle, "http:cancel");
+    if (s->done)
+        return NIL; /* already terminal: never overwrite the outcome */
+    if (s->req)
+        http_request_cancel(s->req); /* silent: releases the connection */
+    s->done = 1;
+    s->final_status = HTTP_ERR_CANCELLED;
+    snprintf(s->final_detail, sizeof(s->final_detail), "cancelled");
+    return NIL;
+}
+
 /* ---------------------------------------------------------------- */
 /* Module registration                                              */
 /* ---------------------------------------------------------------- */
@@ -1076,6 +1108,8 @@ static const LispExport http_exports[] = {
     { "read", builtin_http_read,
       "Return the next body chunk from an http stream, or nil at end." },
     { "close", builtin_http_close, "Close an http stream." },
+    { "cancel", builtin_http_cancel,
+      "Cancel an in-flight stream; later reads signal network-error :cancelled." },
     { NULL, NULL, NULL },
 };
 

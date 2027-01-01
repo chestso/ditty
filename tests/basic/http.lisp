@@ -9,11 +9,14 @@
 (assert-true (bound? 'http:response) "http:response is bound")
 (assert-true (bound? 'http:read) "http:read is bound")
 (assert-true (bound? 'http:close) "http:close is bound")
+(assert-true (bound? 'http:cancel) "http:cancel is bound")
 
 (assert-false (bound? 'request) "module names are not imported unqualified")
 
 (assert-true (string? (documentation 'http:request))
  "http:request has a docstring")
+(assert-true (string? (documentation 'http:cancel))
+ "http:cancel has a docstring")
 
 ;; Argument validation.
 (assert-error (http:request) "http:request requires a URL")
@@ -35,15 +38,17 @@
 (assert-error (http:open) "http:open requires a URL")
 (assert-error (http:open 42) "http:open URL must be a string")
 (assert-error (http:close 42) "http:close requires an http stream")
+(assert-error (http:cancel 42) "http:cancel requires an http stream")
+(assert-error (http:cancel) "http:cancel requires an argument")
 (assert-error (http:read 42) "http:read requires an http stream")
 (assert-error (http:response 42) "http:response requires an http stream")
 
-;; Invalid URLs signal network-error with :protocol.
-(assert-equal ':protocol
+;; Invalid URLs signal network-error with :url.
+(assert-equal ':url
  (condition-case e (http:request "not-a-url")
    (network-error (error-data e)))
- "invalid URL signals network-error :protocol")
-(assert-equal ':protocol
+ "invalid URL signals network-error :url")
+(assert-equal ':url
  (condition-case e (http:open "not-a-url")
    (network-error (error-data e)))
  "http:open rejects an invalid URL immediately")
@@ -56,6 +61,7 @@
 
 ;; :timeout validation on the streaming calls.
 (define v (http:open "http://127.0.0.1:1/"))
+
 (assert-error (http:response v :timeout "x")
  ":timeout must be an integer on http:response")
 (assert-error (http:response v :timeout -1)
@@ -66,6 +72,7 @@
  "missing :timeout value rejected on http:read")
 (assert-error (http:read v :bogus 1)
  "unknown keyword rejected on http:read")
+
 (http:close v)
 
 ;; A closed stream stays closed; close is idempotent.
@@ -82,6 +89,28 @@
  (condition-case e (http:response s)
    (network-error (error-data e)))
  "response on a closed stream signals :closed")
+(assert-equal ':closed
+ (condition-case e (http:cancel s)
+   (network-error (error-data e)))
+ "cancel on a closed stream signals :closed")
+
+;; A failed stream keeps its outcome: cancel is a no-op and the original
+;; error is still what operations report.
+(define f (http:open "http://127.0.0.1:1/"))
+
+(assert-equal ':socket
+ (condition-case e (http:response f :timeout 1000)
+   (network-error (error-data e)))
+ "connect refused signals :socket")
+
+(assert-nil (http:cancel f) "cancel of a finished stream returns nil")
+
+(assert-equal ':socket
+ (condition-case e (http:read f)
+   (network-error (error-data e)))
+ "a finished stream's error is not overwritten by cancel")
+
+(http:close f)
 
 ;; read-json accepts an input string port and consumes its source.
 (define p (open-input-string "{\"name\": \"Alice\", \"age\": 30}"))

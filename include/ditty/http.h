@@ -200,8 +200,9 @@ typedef struct HttpHead
  *             continue; non-zero aborts the transfer with
  *             HTTP_ERR_ABORTED and delivers on_done.
  * on_done:    terminal callback, exactly once per completed/failed
- *             request (not for http_request_cancel()). Accessors still
- *             work inside it.
+ *             request. Not fired by http_request_cancel(); fired with
+ *             HTTP_ERR_CANCELLED by http_request_cancel_notify().
+ *             Accessors still work inside it.
  *
  * on_headers and on_body must not free or cancel the request. */
 typedef struct HttpCallbacks
@@ -269,6 +270,14 @@ HttpStatus http_request_run(HttpRequest *req);
 /* Cancel an in-flight request: releases its connection and marks it
  * HTTP_ERR_CANCELLED. No callbacks fire. Idempotent. */
 void http_request_cancel(HttpRequest *req);
+
+/* Cancel an in-flight request and deliver on_done(HTTP_ERR_CANCELLED)
+ * from inside this call, so a caller that cleans up from on_done learns
+ * the request was cancelled. Idempotent; a no-op for a request that is
+ * already terminal or not active. The callback runs like request_fail's:
+ * it may free the request, and `req` must not be touched after it
+ * returns. */
+void http_request_cancel_notify(HttpRequest *req);
 
 /* Release the request back to the client's free list (its growable
  * buffers keep their capacity for the next request). Cancels silently
