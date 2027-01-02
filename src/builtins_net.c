@@ -61,7 +61,33 @@ typedef struct NetConn
     unsigned read_interest; /* socket interest for the read path (TLS may want write) */
     char *line;             /* partial line kept across read-line timeouts */
     size_t line_len, line_cap;
+    /* Cooperative write state: present while a net:write-step sequence is
+     * pending. The bytes are copied so the Lisp string/bytevector can be
+     * collected while the fiber is suspended. Plain malloc-owned (NetConn
+     * is invisible to Boehm GC). */
+    unsigned char *wbuf;   /* owned copy of the remaining payload */
+    size_t wlen;           /* total bytes of the current write */
+    size_t woff;           /* bytes accepted so far */
+    unsigned winterest;    /* DITTY_IO_* conn_write_once last asked for */
+    double wdeadline;      /* monotonic write deadline */
+    long long wtimeout_ms; /* for the timeout message */
+    int wactive;           /* 1 while a step sequence is pending */
 } NetConn;
+
+/* Free any cooperative write state; safe on a clean connection. */
+static void conn_write_clear(NetConn *c)
+{
+    if (!c)
+        return;
+    free(c->wbuf);
+    c->wbuf = NULL;
+    c->wlen = 0;
+    c->woff = 0;
+    c->winterest = 0;
+    c->wdeadline = 0.0;
+    c->wtimeout_ms = 0;
+    c->wactive = 0;
+}
 
 /* ---- Errors and argument helpers ---- */
 
@@ -166,6 +192,7 @@ static void net_conn_close(void *ptr)
     NetConn *c = ptr;
     if (!c)
         return;
+    conn_write_clear(c);
     ditty_dial_close(&c->dial); /* closes dial.sock while DIALING */
     if (c->tls) {
         ditty_tls_free(c->tls);
@@ -204,6 +231,7 @@ static int conn_fail(NetConn *c, const char *kind, const char *fmt, ...)
     vsnprintf(c->err, sizeof(c->err), fmt, ap);
     va_end(ap);
     c->err_kind = kind;
+    conn_write_clear(c);
     ditty_dial_close(&c->dial);
     if (c->tls) {
         ditty_tls_free(c->tls);
@@ -311,10 +339,20 @@ static intptr_t conn_wait_source(const NetConn *c, unsigned *interest)
     return -1;
 }
 
+/* Milliseconds until the pending write deadline, -1 when no write is
+ * pending. 0 means the deadline is due. */
+static int conn_write_deadline_ms(const NetConn *c)
+{
+    if (!c->wactive || c->wdeadline <= 0)
+        return -1;
+    return ditty_until_ms(c->wdeadline);
+}
+
 /* Wait interface: a terminal handle is ready (a waiter wakes to collect
  * the error), a connecting handle reports the dial socket / handshake
  * interest, and a connected one buffered data, TLS plaintext, EOF or its
- * socket. */
+ * socket. While a cooperative write is pending the handle means writable
+ * (or the write deadline due), never readable. */
 static int net_conn_poll_ready(void *ptr)
 {
     NetConn *c = ptr;
@@ -323,6 +361,8 @@ static int net_conn_poll_ready(void *ptr)
     if (c->state == NET_CONN_TERMINAL)
         return 1;
     if (c->state != NET_CONN_CONNECTED)
+        return 0;
+    if (c->wactive)
         return 0;
     if (c->buf_off < c->buf_len)
         return 1;
@@ -348,8 +388,12 @@ static intptr_t net_conn_poll_source(void *ptr, unsigned *interest)
             *interest = 0;
         return -1;
     }
-    if (interest)
-        *interest = c->read_interest ? c->read_interest : DITTY_IO_READ;
+    if (interest) {
+        if (c->wactive)
+            *interest = c->winterest ? c->winterest : DITTY_IO_WRITE;
+        else
+            *interest = c->read_interest ? c->read_interest : DITTY_IO_READ;
+    }
     return c->sock;
 }
 
@@ -358,9 +402,16 @@ static int net_conn_poll_wait_ms(void *ptr)
     NetConn *c = ptr;
     if (!c)
         return -1;
-    if (c->state == NET_CONN_DIALING || c->state == NET_CONN_HANDSHAKE)
-        return conn_wait_ms(c);
-    return -1; /* connected operations carry their own timeout budgets */
+    if (c->state == NET_CONN_DIALING || c->state == NET_CONN_HANDSHAKE) {
+        int ms = conn_wait_ms(c);
+        int wleft = conn_write_deadline_ms(c);
+        if (wleft >= 0 && (ms < 0 || wleft < ms))
+            ms = wleft;
+        return ms;
+    }
+    if (c->state == NET_CONN_CONNECTED)
+        return conn_write_deadline_ms(c);
+    return -1; /* terminal handles are ready(); no deadline */
 }
 
 static const LispHandlePoll net_conn_poll = {
@@ -532,6 +583,111 @@ static int conn_write_once(NetConn *c, const void *buf, size_t len,
     }
     *done = (size_t)n;
     return 1;
+}
+
+/* ---- Cooperative write engine ---- */
+
+/* Raise the connection's latched terminal error, clearing any pending write
+ * state. The handle stays open as a tombstone (blocking parity). */
+static _Noreturn LispObject *conn_write_raise_latched(Lisp *L, NetConn *c)
+{
+    const char *kind = (c->err_kind && c->err_kind[0]) ? c->err_kind : ":socket";
+    const char *msg = c->err[0] ? c->err : "connect failed";
+    conn_write_clear(c);
+    lisp_raise_typed_data(L, sym_network_error, msg,
+                          lisp_make_keyword(L, kind));
+}
+
+/* Close the connection and signal the blocking net:write timeout message. */
+static _Noreturn LispObject *conn_write_timeout(Lisp *L, LispObject *handle,
+                                                NetConn *c)
+{
+    long long ms = c->wtimeout_ms;
+    conn_write_clear(c);
+    lisp_handle_close(handle);
+    net_raisef(L, ":timeout",
+               "net:write timed out after %lld ms; connection closed", ms);
+}
+
+/* Copy BYTES into the connection's owned pending buffer and arm the write
+ * deadline. LEN must be positive and no write may already be pending. */
+static void conn_write_begin(Lisp *L, NetConn *c, const unsigned char *bytes,
+                             size_t len, long long timeout_ms,
+                             double deadline)
+{
+    unsigned char *copy = malloc(len);
+    if (!copy)
+        lisp_raise_error(L, "out of memory");
+    memcpy(copy, bytes, len);
+    conn_write_clear(c);
+    c->wbuf = copy;
+    c->wlen = len;
+    c->woff = 0;
+    c->winterest = DITTY_IO_WRITE;
+    c->wtimeout_ms = timeout_ms;
+    c->wdeadline = deadline;
+    c->wactive = 1;
+}
+
+/* Advance the pending write without waiting (I16). Returns the total byte
+ * count when complete, :pending when the socket would block or the connect
+ * is still in flight, and raises on terminal/error/timeout/interrupt exactly
+ * like blocking net:write (I15). */
+static LispObject *conn_write_advance(Lisp *L, LispObject *handle, NetConn *c)
+{
+    if (c->state == NET_CONN_TERMINAL)
+        conn_write_raise_latched(L, c);
+    if (L->interrupted) {
+        conn_write_clear(c);
+        lisp_handle_close(handle);
+        lisp_check_interrupt(L);
+    }
+    if (c->state != NET_CONN_CONNECTED) {
+        int st = conn_connect_step(c);
+        if (st < 0)
+            conn_write_raise_latched(L, c);
+        if (st == 0) {
+            if (c->wdeadline > 0 &&
+                ditty_monotonic_seconds() >= c->wdeadline)
+                conn_write_timeout(L, handle, c);
+            return lisp_make_keyword(L, ":pending");
+        }
+    }
+    while (c->woff < c->wlen) {
+        if (L->interrupted) {
+            conn_write_clear(c);
+            lisp_handle_close(handle);
+            lisp_check_interrupt(L);
+        }
+        size_t done = 0;
+        unsigned interest = DITTY_IO_WRITE;
+        char err[NET_ERR_MAX] = "";
+        const char *kind = ":socket";
+        int r = conn_write_once(c, c->wbuf + c->woff, c->wlen - c->woff,
+                                &done, &interest, err, sizeof(err), &kind);
+        if (r == 1) {
+            c->woff += done;
+            if (c->woff == c->wlen) {
+                size_t total = c->wlen;
+                conn_write_clear(c);
+                return lisp_make_integer((long long)total);
+            }
+            continue;
+        }
+        if (r == -1) {
+            conn_write_clear(c);
+            lisp_handle_close(handle);
+            return net_raise(L, kind ? kind : ":socket",
+                             err[0] ? err : "write failed");
+        }
+        c->winterest = interest;
+        if (c->wdeadline > 0 && ditty_monotonic_seconds() >= c->wdeadline)
+            conn_write_timeout(L, handle, c);
+        return lisp_make_keyword(L, ":pending");
+    }
+    size_t total = c->wlen;
+    conn_write_clear(c);
+    return lisp_make_integer((long long)total);
 }
 
 /* Fill the shared read buffer. 1 = data ready, 0 = EOF, -1 = error,
@@ -753,19 +909,30 @@ static LispObject *builtin_net_connect(Lisp *L, LispObject *args, Environment *e
                      cerr[0] ? cerr : "connect failed");
 }
 
-/* ---- net:write ---- */
+/* ---- net:write / net:write-step ---- */
 
-static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env)
+typedef struct NetWriteArgs
 {
-    (void)env;
+    LispObject *handle;
+    NetConn *conn;
+    const unsigned char *bytes;
+    size_t len;
+    long long timeout_ms;
+} NetWriteArgs;
+
+/* The shared net:write argument validator (who = "net:write"): argument
+ * shape, connection, closed handle, data type, options and :timeout.
+ * Produces net:write's exact error objects/messages for both write paths. */
+static void net_write_parse(Lisp *L, LispObject *args, NetWriteArgs *out)
+{
     if (args == NIL)
-        return lisp_raise_typed(L, sym_program_error,
-                                "net:write requires a connection and data");
+        lisp_raise_typed(L, sym_program_error,
+                         "net:write requires a connection and data");
     LispObject *handle = lisp_car(args);
     NetConn *c = require_connection(L, handle, "net:write");
     LispObject *rest = lisp_cdr(args);
     if (rest == NIL || LISP_TYPE(rest) != LISP_CONS)
-        return lisp_raise_typed(L, sym_program_error, "net:write requires data");
+        lisp_raise_typed(L, sym_program_error, "net:write requires data");
     LispObject *data = lisp_car(rest);
     const unsigned char *bytes;
     size_t len;
@@ -777,8 +944,8 @@ static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env
         bytes = LISP_BYTEVECTOR_DATA(data);
         len = LISP_BYTEVECTOR_LEN(data);
     } else {
-        return lisp_raise_typed(L, sym_type_error,
-                                "net:write: data must be a string or bytevector");
+        lisp_raise_typed(L, sym_type_error,
+                         "net:write: data must be a string or bytevector");
     }
 
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
@@ -787,74 +954,132 @@ static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env
         LispObject *kw = lisp_car(rest);
         LispObject *value_cell = lisp_cdr(rest);
         if (value_cell == NIL || LISP_TYPE(value_cell) != LISP_CONS)
-            return lisp_raise_typed(L, sym_program_error,
-                                    "net:write: missing value for keyword argument");
+            lisp_raise_typed(L, sym_program_error,
+                             "net:write: missing value for keyword argument");
         if (kw_is(kw, ":timeout"))
             timeout_ms = parse_timeout(L, lisp_car(value_cell));
         else
-            return lisp_raise_typed(L, sym_program_error,
-                                    "net:write: unknown keyword argument");
+            lisp_raise_typed(L, sym_program_error,
+                             "net:write: unknown keyword argument");
         rest = lisp_cdr(value_cell);
     }
     if (rest != NIL)
-        return lisp_raise_typed(L, sym_program_error,
-                                "net:write: malformed keyword arguments");
+        lisp_raise_typed(L, sym_program_error,
+                         "net:write: malformed keyword arguments");
 
-    if (len == 0)
+    out->handle = handle;
+    out->conn = c;
+    out->bytes = bytes;
+    out->len = len;
+    out->timeout_ms = timeout_ms;
+}
+
+/* Blocking write: validate, start the cooperative write and wait until it
+ * completes, sharing conn_write_advance with net:write-step. */
+static LispObject *builtin_net_write(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    NetWriteArgs w;
+    net_write_parse(L, args, &w);
+    LispObject *handle = w.handle;
+    NetConn *c = w.conn;
+    if (c->wactive)
+        return lisp_raise_typed(
+            L, sym_program_error,
+            "net:write: a write is already pending on this connection");
+    if (w.len == 0)
         return lisp_make_integer(0);
+    if (c->state == NET_CONN_TERMINAL)
+        conn_write_raise_latched(L, c);
 
-    double deadline = deadline_after_ms(timeout_ms);
-    int cr = require_connected(L, c, deadline);
-    if (cr == -2) {
-        lisp_handle_close(handle);
-        lisp_check_interrupt(L);
-    }
-    if (cr == 0) {
-        lisp_handle_close(handle);
-        return net_raisef(L, ":timeout",
-                          "net:write timed out after %lld ms; connection closed",
-                          timeout_ms);
-    }
-    size_t off = 0;
-    char err[NET_ERR_MAX];
-    while (off < len) {
-        if (L->interrupted) {
-            lisp_handle_close(handle);
-            lisp_check_interrupt(L);
-        }
-        size_t done = 0;
-        unsigned interest = DITTY_IO_WRITE;
-        const char *kind = ":socket";
-        int r = conn_write_once(c, bytes + off, len - off, &done, &interest,
-                                err, sizeof(err), &kind);
-        if (r == 1) {
-            off += done;
+    double deadline = deadline_after_ms(w.timeout_ms);
+    conn_write_begin(L, c, w.bytes, w.len, w.timeout_ms, deadline);
+    LispObject *pending = lisp_make_keyword(L, ":pending");
+    for (;;) {
+        LispObject *r = conn_write_advance(L, handle, c);
+        if (r != pending)
+            return r;
+        if (c->state != NET_CONN_CONNECTED) {
+            /* Still dialing/handshaking: wait on the connect source or the
+             * write deadline, exactly like the old require_connected loop. */
+            int left = ditty_until_ms(c->wdeadline);
+            if (left <= 0)
+                conn_write_timeout(L, handle, c);
+            int wait_ms = conn_wait_ms(c);
+            if (wait_ms == 0)
+                continue;
+            if (wait_ms > 0 && wait_ms < left)
+                left = wait_ms;
+            unsigned interest = 0;
+            intptr_t sock = conn_wait_source(c, &interest);
+            if (sock < 0 || !interest)
+                continue;
+            double until = ditty_monotonic_seconds() + (double)left / 1000.0;
+            int wr = wait_socket_until(L, sock, interest, until);
+            if (wr == -2) {
+                conn_write_clear(c);
+                lisp_handle_close(handle);
+                lisp_check_interrupt(L);
+            }
+            if (wr == -1) {
+                conn_write_clear(c);
+                lisp_handle_close(handle);
+                net_raise(L, ":socket", "net:write: socket wait failed");
+            }
             continue;
         }
-        if (r == -1) {
-            lisp_handle_close(handle);
-            return net_raise(L, kind ? kind : ":socket",
-                             err[0] ? err : "write failed");
-        }
-        int w = wait_socket_until(L, c->sock, interest, deadline);
-        if (w == -2) {
+        int wr = wait_socket_until(
+            L, c->sock,
+            c->winterest ? c->winterest : DITTY_IO_WRITE, c->wdeadline);
+        if (wr == -2) {
+            conn_write_clear(c);
             lisp_handle_close(handle);
             lisp_check_interrupt(L);
         }
-        if (w == -1) {
+        if (wr == -1) {
+            conn_write_clear(c);
             lisp_handle_close(handle);
             net_raise(L, ":socket", "net:write: socket wait failed");
         }
-        if (w == 0) {
+        if (wr == 0) {
             /* A partial write cannot be abandoned safely (especially TLS):
              * the connection is closed and the timeout is signaled. */
-            lisp_handle_close(handle);
-            return net_raisef(L, ":timeout",
-                              "net:write timed out after %lld ms; connection closed",
-                              timeout_ms);
+            conn_write_timeout(L, handle, c);
         }
     }
-    return lisp_make_integer((long long)off);
+}
+
+/* Non-blocking cooperative write: start (CONN DATA [:timeout MS]) or
+ * advance (CONN) a pending write; returns bytes written or :pending. */
+static LispObject *builtin_net_write_step(Lisp *L, LispObject *args,
+                                          Environment *env)
+{
+    (void)env;
+    if (args != NIL && lisp_cdr(args) == NIL) {
+        LispObject *handle = lisp_car(args);
+        NetConn *c = require_connection(L, handle, "net:write");
+        if (c->wactive)
+            return conn_write_advance(L, handle, c);
+        if (c->state == NET_CONN_TERMINAL)
+            conn_write_raise_latched(L, c);
+        return lisp_raise_typed(L, sym_program_error,
+                                "net:write-step: no write is pending");
+    }
+    NetWriteArgs w;
+    net_write_parse(L, args, &w);
+    LispObject *handle = w.handle;
+    NetConn *c = w.conn;
+    if (c->wactive)
+        return lisp_raise_typed(
+            L, sym_program_error,
+            "net:write: a write is already pending on this connection");
+    if (w.len == 0)
+        return lisp_make_integer(0);
+    if (c->state == NET_CONN_TERMINAL)
+        conn_write_raise_latched(L, c);
+    double deadline = deadline_after_ms(w.timeout_ms);
+    conn_write_begin(L, c, w.bytes, w.len, w.timeout_ms, deadline);
+    return conn_write_advance(L, handle, c);
 }
 
 /* ---- net:read ---- */
@@ -867,6 +1092,10 @@ static LispObject *builtin_net_read(Lisp *L, LispObject *args, Environment *env)
                                 "net:read requires a connection");
     LispObject *handle = lisp_car(args);
     NetConn *c = require_connection(L, handle, "net:read");
+    if (c->wactive)
+        return lisp_raise_typed(
+            L, sym_program_error,
+            "net:read: a write is pending on this connection");
     long long max = NET_DEFAULT_MAX_READ;
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
     LispObject *rest = lisp_cdr(args);
@@ -972,6 +1201,10 @@ static LispObject *builtin_net_read_line(Lisp *L, LispObject *args, Environment 
                                 "net:read-line requires a connection");
     LispObject *handle = lisp_car(args);
     NetConn *c = require_connection(L, handle, "net:read-line");
+    if (c->wactive)
+        return lisp_raise_typed(
+            L, sym_program_error,
+            "net:read-line: a write is pending on this connection");
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
     LispObject *rest = lisp_cdr(args);
     while (rest != NIL && LISP_TYPE(rest) == LISP_CONS) {
@@ -1052,6 +1285,10 @@ static LispObject *builtin_net_start_tls(Lisp *L, LispObject *args, Environment 
                                 "net:start-tls requires a connection");
     LispObject *handle = lisp_car(args);
     NetConn *c = require_connection(L, handle, "net:start-tls");
+    if (c->wactive)
+        return lisp_raise_typed(
+            L, sym_program_error,
+            "net:start-tls: a write is pending on this connection");
     long long timeout_ms = NET_DEFAULT_TIMEOUT_MS;
     const char *server_name_in = NULL;
     const char *ca_pem = NULL;
@@ -1368,6 +1605,8 @@ static const LispExport net_exports[] = {
       "Connect to a host and port; returns a net connection handle." },
     { "write", builtin_net_write,
       "Write a string or bytevector to a connection; returns bytes written." },
+    { "write-step", builtin_net_write_step,
+      "Start or advance a cooperative write; returns bytes written or :pending." },
     { "read", builtin_net_read,
       "Read up to :max bytes; returns a bytevector, 'timeout, or nil at EOF." },
     { "read-line", builtin_net_read_line,

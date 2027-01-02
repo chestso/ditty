@@ -55,7 +55,9 @@ Every operation that needs a connection (`net:read`, `net:read-line`,
 `:timeout` budget, exactly as if it had called `net:connect` itself. With
 `:timeout 0` such an operation takes one step: `net:read` and `net:read-line`
 return `timeout`, while `net:write` and `net:start-tls` signal `:timeout` and
-close the handle.
+close the handle. `net:write-step` takes one non-blocking connect step and
+returns `:pending` while the dial or handshake is still in flight (or signals
+`:timeout` and closes when its deadline is already due).
 
 ### Returns
 
@@ -110,15 +112,73 @@ connect within its own `:timeout` first; `:timeout 0` therefore signals
 
 `net:write` remains a blocking call even inside an async fiber: it can wait
 for the send window until its `:timeout` expires. `:timeout 0` is destructive
-(it closes the handle) and cannot be used as a non-blocking step; use
-`net:step` for connection progress. The `async-io` wrappers cover reads and
-connect/TLS, not writes.
+(it closes the handle when the bytes do not all fit in one attempt) and cannot
+be used as a non-blocking step; use `net:write-step` (or the
+`async-io:net-write` wrapper) for cooperative writes. While a cooperative
+write is pending on the connection, `net:write` signals `program-error`
+`"net:write: a write is already pending on this connection"`. Internally it
+shares the `net:write-step` advance; its observable contract (values, errors,
+close points, interrupts) is unchanged.
 
 ### Examples
 
 ```lisp
 (net:write c "NICK x\r\n")
 (net:write c #u8(1 2 0 255))
+```
+
+## `net:write-step`
+
+Start or advance a cooperative, non-blocking write.
+
+### Parameters
+
+- `connection` - Net connection handle.
+- `data` - String or bytevector (start form only).
+- `:timeout` (optional, start form only) - Milliseconds for the whole write
+  (default 30000).
+
+`(net:write-step CONNECTION DATA [:timeout MS])` starts a write and
+`(net:write-step CONNECTION)` continues the pending write. Starting a write
+copies the bytes into the connection, so the original string or bytevector
+may be collected while the write is pending. Empty data returns `0`
+immediately without creating pending state.
+
+### Returns
+
+The number of bytes written (integer) once the whole buffer has been accepted,
+or `:pending` when the socket would block or the connection is still
+connecting. The step never waits and never spins; the connection's deadline
+and socket writability wake `net:wait`/`await` between steps.
+
+### Errors
+
+Validation uses `net:write`'s arguments and error messages (closed handle
+`:closed`, bad data type, bad options/`:timeout`). Starting a write while one
+is already pending signals `program-error` `"net:write: a write is already
+pending on this connection"`; continuing without a pending write on an open
+connection signals `program-error` `"net:write-step: no write is pending"`.
+A terminal connection signals its latched error and stays open as a tombstone.
+
+A write error closes the connection and signals `network-error` with the
+transport's kind/message; a timeout closes the connection and signals
+`network-error` `:timeout` `"net:write timed out after N ms; connection
+closed"`; a pending interrupt closes the connection and signals
+`interrupt-error`. While a cooperative write is pending, `net:read`,
+`net:read-line`, `net:start-tls`, blocking `net:write` and another
+`net:write-step` start are refused with `program-error`; `net:close`,
+`net:cancel`, `net:step` and predicates remain allowed.
+
+### Examples
+
+```lisp
+(define r (net:write-step c "GET / HTTP/1.0\r\n\r\n"))
+(let loop ()
+  (when (eq? r :pending)
+    (net:wait (list c) 100)
+    (set! r (net:write-step c))
+    (loop)))
+r                                     ; => bytes written
 ```
 
 ## `net:read`
@@ -137,7 +197,9 @@ Read up to `:max` bytes from a connection.
 A bytevector of 1–`:max` bytes, the symbol `timeout` when no data arrived
 before the timeout, or `nil` at end of file. On a still-connecting handle the
 read drives the connect within its `:timeout` first, so `:timeout 0` returns
-`timeout` until the connection is established.
+`timeout` until the connection is established. While a cooperative write is
+pending (`net:write-step`), `net:read` signals `program-error`
+`"net:read: a write is pending on this connection"`.
 
 ### Examples
 
@@ -162,8 +224,11 @@ A list of the ready handles, in the order they appeared in `handles`, or
 buffered data, already-decrypted TLS plaintext (`ditty_tls_pending()`), end of
 file, a readable socket, a failed or cancelled terminal state, or when a
 pending connect needs stepping (its dial socket wants the connection or its
-budget is due). An HTTP stream is ready when it has a body chunk, has
-finished, needs its next step, or its request deadline is due.
+budget is due). While a cooperative write is pending (`net:write-step`) the
+connection is ready when its socket is writable or its write deadline is due;
+buffered read data and EOF do not make it ready. An HTTP stream is ready when
+it has a body chunk, has finished, needs its next step, or its request
+deadline is due.
 
 Readiness means "call an operation to step this handle", not "connected":
 `net:wait` itself never steps a connect, so a waking handle may still be
@@ -245,7 +310,9 @@ and signals `network-error` `:protocol`.
 
 Do not mix `net:read-line` with `net:read` on the same connection: after a
 timeout the partial line is held for the next `read-line` call, and a
-`net:read` in between takes only the socket bytes that follow it.
+`net:read` in between takes only the socket bytes that follow it. While a
+cooperative write is pending (`net:write-step`), `net:read-line` signals
+`program-error` `"net:read-line: a write is pending on this connection"`.
 
 ### Examples
 
@@ -279,7 +346,9 @@ Signals `network-error` `:protocol` if plaintext data is still buffered in the
 connection or pending on the socket (STARTTLS injection guard), `:protocol` if
 the connection is already TLS, `:tls` on backend/configuration/handshake
 failure, `:closed` or `:timeout` on transport failure. A failed handshake
-closes the handle: a started handshake may have put bytes on the wire.
+closes the handle: a started handshake may have put bytes on the wire. While a
+cooperative write is pending (`net:write-step`), `net:start-tls` signals
+`program-error` `"net:start-tls: a write is pending on this connection"`.
 
 ### Examples
 
@@ -295,10 +364,11 @@ closes the handle: a started handshake may have put bytes on the wire.
 
 ## `net:close`
 
-Close a net connection. Idempotent. An in-flight connect or handshake is
-aborted; the handle is freed immediately and later operations signal
-`network-error` `:closed`. Use `net:cancel` instead when someone may be
-parked on the handle in `net:wait` and needs to observe the cancellation.
+Close a net connection. Idempotent. An in-flight connect, handshake or
+pending cooperative write is aborted and its pending write buffer freed; the
+handle is freed immediately and later operations signal `network-error`
+`:closed`. Use `net:cancel` instead when someone may be parked on the handle
+in `net:wait` and needs to observe the cancellation.
 
 ### Parameters
 
@@ -349,11 +419,11 @@ Abort a connection without closing it.
 ### Behaviour
 
 Whatever the handle is doing is aborted and `:cancelled` is latched: an
-in-flight dial or TLS handshake is abandoned, or a connected socket is closed.
-The handle stays open, terminal and ready, so a waiter parked on it in
-`net:wait` wakes; every operation on it (`net:read`, `net:read-line`,
-`net:write`, `net:start-tls`) signals `network-error` `:cancelled`; `net:close`
-frees it.
+in-flight dial, TLS handshake or pending cooperative write is abandoned, or a
+connected socket is closed. The handle stays open, terminal and ready, so a
+waiter parked on it in `net:wait` wakes; every operation on it (`net:read`,
+`net:read-line`, `net:write`, `net:write-step`, `net:start-tls`) signals
+`network-error` `:cancelled`; `net:close` frees it.
 
 Cancelling an already terminal handle (failed or cancelled) is a no-op: the
 first latched outcome is kept.

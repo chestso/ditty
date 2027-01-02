@@ -669,6 +669,50 @@ static int handler_silent(int fd)
     return 0;
 }
 
+#define STEP_BIG_LEN (16 * 1024 * 1024)
+
+/* Plain write-step server: consumes "hi", sends readable bytes while the
+ * client's big write is pending, pauses, then drains the big payload and
+ * replies "ok\n". */
+static int handler_step_drain(int fd)
+{
+    char hi[2];
+    if (read_exact(fd, hi, sizeof(hi)) != 0 || memcmp(hi, "hi", 2) != 0)
+        return 1;
+    if (write_all(fd, "hello\n", 6) != 0)
+        return 1;
+    usleep(400000);
+    size_t left = STEP_BIG_LEN;
+    char buf[4096];
+    while (left > 0) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
+        if (read_exact(fd, buf, n) != 0)
+            return 1;
+        left -= n;
+    }
+    if (write_all(fd, "ok\n", 3) != 0)
+        return 1;
+    return drain_until_eof(fd);
+}
+
+static int handler_sleep_drain_eof(int fd)
+{
+    usleep(200000);
+    char buf[4096];
+    while (recv(fd, buf, sizeof(buf), 0) > 0) {
+    }
+    return 0;
+}
+
+static int handler_close_rst(int fd)
+{
+    struct linger lg;
+    lg.l_onoff = 1;
+    lg.l_linger = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, (const void *)&lg, sizeof(lg));
+    return 0;
+}
+
 static void test_read_timeouts(void)
 {
     Server srv = server_start(handler_silent);
@@ -748,6 +792,425 @@ static void test_interrupt_raises_from_read(void)
     ASSERT_EQ(out, lisp_intern(L, "caught"));
     eval_ok(L, "(net:close c)");
     server_kill(srv);
+    lisp_free(L);
+}
+
+/* ---------------------------------------------------------------- */
+/* net:write-step: validation, pending engine, timeout, cancel      */
+/* ---------------------------------------------------------------- */
+
+static void test_write_step_validation(void)
+{
+    Server srv = server_start(handler_wait_eof);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (define closed (net:connect \"127.0.0.1\" 1 :async #t :timeout 0)) "
+        "  (net:close closed) "
+        "  (define (err thunk) "
+        "    (condition-case e (progn (thunk) 'no-error) "
+        "      (error (list (error-type e) (error-message e))))) "
+        "  (define bad nil) "
+        "  (for-each (lambda (row) "
+        "      (let ((a (err (car row))) (b (err (cadr row)))) "
+        "        (unless (equal? a b) "
+        "          (set! bad (cons (list (car row) a b) bad))))) "
+        "    (list "
+        "      (list (lambda () (net:write)) (lambda () (net:write-step))) "
+        "      (list (lambda () (net:write 42 \"x\")) "
+        "            (lambda () (net:write-step 42 \"x\"))) "
+        "      (list (lambda () (net:write c 42)) "
+        "            (lambda () (net:write-step c 42))) "
+        "      (list (lambda () (net:write c nil)) "
+        "            (lambda () (net:write-step c nil))) "
+        "      (list (lambda () (net:write c \"x\" :bogus 1)) "
+        "            (lambda () (net:write-step c \"x\" :bogus 1))) "
+        "      (list (lambda () (net:write c \"x\" :timeout)) "
+        "            (lambda () (net:write-step c \"x\" :timeout))) "
+        "      (list (lambda () (net:write c \"x\" :timeout -1)) "
+        "            (lambda () (net:write-step c \"x\" :timeout -1))) "
+        "      (list (lambda () (net:write c \"x\" :timeout \"5\")) "
+        "            (lambda () (net:write-step c \"x\" :timeout \"5\"))) "
+        "      (list (lambda () (net:write closed \"x\")) "
+        "            (lambda () (net:write-step closed \"x\"))) "
+        "      (list (lambda () (net:write closed \"\")) "
+        "            (lambda () (net:write-step closed \"\"))))) "
+        "  (define empty-w (net:write c \"\")) "
+        "  (define empty-s (net:write-step c \"\")) "
+        "  (define missing (err (lambda () (net:write c)))) "
+        "  (define no-pending "
+        "    (condition-case e (net:write-step c) "
+        "      (program-error (error-message e)))) "
+        "  (define closed-step "
+        "    (condition-case e (net:write-step closed \"x\") "
+        "      (network-error (list (error-data e) (error-message e))))) "
+        "  (net:close c) "
+        "  (list (null? bad) bad empty-w empty-s missing no-pending "
+        "        closed-step))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 2), lisp_make_integer(0));
+    ASSERT_EQ(nth(out, 3), lisp_make_integer(0));
+    LispObject *missing = nth(out, 4);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(missing, 1)), "net:write requires data");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 5)),
+                  "net:write-step: no write is pending");
+    LispObject *closed_step = nth(out, 6);
+    ASSERT_EQ(nth(closed_step, 0), lisp_make_keyword(L, ":closed"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(closed_step, 1)),
+                  "net:write: connection is closed");
+
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
+static void test_write_step_small_and_pending(void)
+{
+    Server srv = server_start(handler_step_drain);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (define small (net:write-step c \"hi\" :timeout 2000)) "
+        "  (define no-pending "
+        "    (condition-case e (net:write-step c) "
+        "      (program-error (error-message e)))) "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define first (net:write-step c big :timeout 5000)) "
+        "  (define elapsed (- (current-time-ms) t0)) "
+        "  (define step-res (net:step c)) "
+        "  (define wait0 (null? (net:wait (list c) 0))) "
+        "  (define rejections "
+        "    (list "
+        "      (condition-case e (net:read c) "
+        "        (program-error (error-message e))) "
+        "      (condition-case e (net:read-line c) "
+        "        (program-error (error-message e))) "
+        "      (condition-case e (net:start-tls c) "
+        "        (program-error (error-message e))) "
+        "      (condition-case e (net:write c \"x\") "
+        "        (program-error (error-message e))) "
+        "      (condition-case e (net:write-step c \"x\") "
+        "        (program-error (error-message e))))) "
+        "  (define final "
+        "    (let loop ((r (net:write-step c)) (tries 0)) "
+        "      (cond ((not (eq? r :pending)) r) "
+        "            ((>= tries 200) 'stuck) "
+        "            (#t (net:wait (list c) 100) "
+        "                (loop (net:write-step c) (+ tries 1)))))) "
+        "  (define hello (net:read-line c :timeout 2000)) "
+        "  (define ack (net:read-line c :timeout 2000)) "
+        "  (net:close c) "
+        "  (list small no-pending first elapsed step-res wait0 rejections "
+        "        final hello ack))");
+
+    ASSERT_EQ(nth(out, 0), lisp_make_integer(2));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)),
+                  "net:write-step: no write is pending");
+    ASSERT_EQ(nth(out, 2), lisp_make_keyword(L, ":pending"));
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 3)) < 2000);
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":connected"));
+    ASSERT_EQ(nth(out, 5), LISP_TRUE);
+    LispObject *rej = nth(out, 6);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 0)),
+                  "net:read: a write is pending on this connection");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 1)),
+                  "net:read-line: a write is pending on this connection");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 2)),
+                  "net:start-tls: a write is pending on this connection");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 3)),
+                  "net:write: a write is already pending on this connection");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 4)),
+                  "net:write: a write is already pending on this connection");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 7)), STEP_BIG_LEN);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 8)), "hello");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 9)), "ok");
+
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
+static void test_write_step_timeout_and_close(void)
+{
+    Server s1 = server_start(handler_silent);
+    Server s2 = server_start(handler_silent);
+    Server s3 = server_start(handler_silent);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port1", s1.port);
+    define_int(L, "port2", s2.port);
+    define_int(L, "port3", s3.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define c1 (net:connect \"127.0.0.1\" port1 :timeout 2000)) "
+        "  (define e1 (condition-case e (net:write-step c1 big :timeout 0) "
+        "               (network-error (list (error-data e) "
+        "                                    (error-message e))))) "
+        "  (define closed1 (condition-case e (net:write-step c1 \"x\") "
+        "                    (network-error (error-data e)))) "
+        "  (define zero1 (condition-case e (net:write-step c1 \"\") "
+        "                  (network-error (error-data e)))) "
+        "  (define c2 (net:connect \"127.0.0.1\" port2 :timeout 2000)) "
+        "  (define small (net:write-step c2 \"hi\" :timeout 0)) "
+        "  (net:close c2) "
+        "  (define c3 (net:connect \"127.0.0.1\" port3 :timeout 2000)) "
+        "  (define first3 (net:write-step c3 big :timeout 100)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define ready3 (net:wait (list c3) 500)) "
+        "  (define elapsed (- (current-time-ms) t0)) "
+        "  (define e3 (condition-case e (net:write-step c3) "
+        "               (network-error (list (error-data e) "
+        "                                    (error-message e))))) "
+        "  (define closed3 (condition-case e (net:write-step c3 \"x\") "
+        "                    (network-error (error-data e)))) "
+        "  (define zero3 (condition-case e (net:write-step c3 \"\") "
+        "                  (network-error (error-data e)))) "
+        "  (list e1 closed1 zero1 small first3 "
+        "        (and (= (length ready3) 1) (eq? (car ready3) c3)) "
+        "        elapsed e3 closed3 zero3))");
+
+    LispObject *e1 = nth(out, 0);
+    ASSERT_EQ(nth(e1, 0), lisp_make_keyword(L, ":timeout"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(e1, 1)),
+                  "net:write timed out after 0 ms; connection closed");
+    ASSERT_EQ(nth(out, 1), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 2), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 3), lisp_make_integer(2));
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(nth(out, 5), LISP_TRUE);
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 6)) >= 50);
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 6)) < 1000);
+    LispObject *e3 = nth(out, 7);
+    ASSERT_EQ(nth(e3, 0), lisp_make_keyword(L, ":timeout"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(e3, 1)),
+                  "net:write timed out after 100 ms; connection closed");
+    ASSERT_EQ(nth(out, 8), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 9), lisp_make_keyword(L, ":closed"));
+
+    server_kill(s1);
+    server_kill(s2);
+    server_kill(s3);
+    lisp_free(L);
+}
+
+static void test_write_step_socket_error(void)
+{
+    Server srv = server_start(handler_close_rst);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (define big (make-bytevector 16777216)) "
+        "  (net:wait (list c) 50) "
+        "  (define outcome "
+        "    (let loop ((n 0)) "
+        "      (if (>= n 50) "
+        "        (list 'stuck :pending) "
+        "        (let ((r (condition-case e "
+        "                   (if (= n 0) "
+        "                     (net:write-step c big :timeout 1000) "
+        "                     (net:write-step c)) "
+        "                   (network-error (list 'error (error-data e) "
+        "                                        (error-message e)))))) "
+        "          (cond ((pair? r) r) "
+        "                ((eq? r :pending) "
+        "                 (net:wait (list c) 50) "
+        "                 (loop (+ n 1))) "
+        "                (#t (list 'done r))))))) "
+        "  (define after "
+        "    (condition-case e (net:write-step c \"x\") "
+        "      (network-error (error-data e)))) "
+        "  (list outcome after))");
+
+    LispObject *outcome = nth(out, 0);
+    ASSERT_EQ(nth(outcome, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(outcome, 1), lisp_make_keyword(L, ":socket"));
+    ASSERT_EQ(LISP_TYPE(nth(outcome, 2)), LISP_STRING);
+    ASSERT_EQ(nth(out, 1), lisp_make_keyword(L, ":closed"));
+    server_wait_ok(srv);
+    lisp_free(L);
+}
+
+static void test_write_step_connect_parity(void)
+{
+    Server srv = server_start(handler_plain);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "port", srv.port);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :async #t :timeout 5000)) "
+        "  (define first (net:write-step c \"PING\\n\" :timeout 5000)) "
+        "  (define final "
+        "    (let loop ((r first) (n 0)) "
+        "      (cond ((not (eq? r :pending)) r) "
+        "            ((>= n 500) 'stuck) "
+        "            (#t (net:wait (list c) 50) "
+        "                (net:step c) "
+        "                (loop (net:write-step c) (+ n 1)))))) "
+        "  (define line1 (net:read-line c :timeout 5000)) "
+        "  (define b1 (net:read c :max 3 :timeout 5000)) "
+        "  (define b2 (net:read c :max 100 :timeout 5000)) "
+        "  (define w2 (net:write-step c #u8(1 2 0 255 10) :timeout 5000)) "
+        "  (define line2 (net:read-line c :timeout 5000)) "
+        "  (define first-ok (or (eq? first :pending) (= first 5))) "
+        "  (net:close c) "
+        "  (list first-ok final line1 b1 b2 w2 line2))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), 5);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 2)), "pong");
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(nth(out, 3)), 3);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(nth(out, 4)), 3);
+    ASSERT_EQ(nth(out, 5), lisp_make_integer(5));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 6)), "ok");
+    server_wait_ok(srv);
+
+    /* A refused async dial latches :socket; a pending write's continuation
+       raises the latched error and keeps the handle open as a tombstone. */
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define bad (net:connect \"127.0.0.1\" 1 :async #t :timeout 5000)) "
+        "  (define b1 "
+        "    (let loop ((n 0)) "
+        "      (if (>= n 100) "
+        "        (list 'stuck :pending) "
+        "        (let ((r (condition-case e "
+        "                   (if (= n 0) "
+        "                     (net:write-step bad \"x\" :timeout 5000) "
+        "                     (net:write-step bad)) "
+        "                   (network-error (list 'error (error-data e)))))) "
+        "          (cond ((pair? r) r) "
+        "                ((eq? r :pending) "
+        "                 (net:wait (list bad) 50) "
+        "                 (loop (+ n 1))) "
+        "                (#t (list 'done r))))))) "
+        "  (define open-after (%handle-open? bad)) "
+        "  (define b-after "
+        "    (condition-case e (net:write-step bad) "
+        "      (network-error (list (error-data e) (%handle-open? bad))))) "
+        "  (net:close bad) "
+        "  (list b1 open-after b-after))");
+    LispObject *b1 = nth(out, 0);
+    ASSERT_EQ(nth(b1, 0), lisp_intern(L, "error"));
+    LispObject *kind = nth(b1, 1);
+    ASSERT_TRUE(kind == lisp_make_keyword(L, ":socket") ||
+                kind == lisp_make_keyword(L, ":timeout"));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    LispObject *b_after = nth(out, 2);
+    ASSERT_TRUE(nth(b_after, 0) == lisp_make_keyword(L, ":socket") ||
+                nth(b_after, 0) == lisp_make_keyword(L, ":timeout"));
+    ASSERT_EQ(nth(b_after, 1), LISP_TRUE);
+
+    lisp_free(L);
+}
+
+static void test_write_step_cancel_and_interrupt(void)
+{
+    Server s1 = server_start(handler_silent);
+    Server s2 = server_start(handler_silent);
+    Server s3 = server_start(handler_silent);
+    Server s4 = server_start(handler_silent);
+    Server s5 = server_start(handler_sleep_drain_eof);
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_int(L, "p1", s1.port);
+    define_int(L, "p2", s2.port);
+    define_int(L, "p3", s3.port);
+    define_int(L, "p4", s4.port);
+    define_int(L, "p5", s5.port);
+    env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, "arm")),
+               lisp_make_builtin(arm_interrupt_builtin, "arm"), pkg_user);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define c1 (net:connect \"127.0.0.1\" p1 :timeout 2000)) "
+        "  (define p1r (net:write-step c1 big :timeout 5000)) "
+        "  (net:cancel c1) "
+        "  (define open1 (%handle-open? c1)) "
+        "  (define cont1 "
+        "    (condition-case e (net:write-step c1) "
+        "      (network-error (list (error-data e) (string? (error-message e)))))) "
+        "  (define start1 "
+        "    (condition-case e (net:write-step c1 \"x\") "
+        "      (network-error (error-data e)))) "
+        "  (net:close c1) "
+        "  (define c2 (net:connect \"127.0.0.1\" p2 :timeout 2000)) "
+        "  (define p2r (net:write-step c2 big :timeout 5000)) "
+        "  (net:close c2) "
+        "  (define cont2 "
+        "    (condition-case e (net:write-step c2) "
+        "      (network-error (error-data e)))) "
+        "  (define c3 (net:connect \"127.0.0.1\" p3 :timeout 2000)) "
+        "  (define p3r (net:write-step c3 big :timeout 5000)) "
+        "  (define intr3 "
+        "    (condition-case e (net:write-step (arm c3)) "
+        "      (interrupt-error 'caught))) "
+        "  (define open3 (%handle-open? c3)) "
+        "  (define c4 (net:connect \"127.0.0.1\" p4 :timeout 2000)) "
+        "  (define intr4 "
+        "    (condition-case e (net:write-step c4 \"x\" :timeout (arm 0)) "
+        "      (interrupt-error 'caught))) "
+        "  (define open4 (%handle-open? c4)) "
+        "  (define c5 (net:connect \"127.0.0.1\" p5 :timeout 2000)) "
+        "  (define p5r (net:write-step c5 big :timeout 5000)) "
+        "  (set! c5 nil) "
+        "  (list p1r open1 cont1 start1 p2r cont2 p3r intr3 open3 "
+        "        intr4 open4 p5r))");
+
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    LispObject *cont1 = nth(out, 2);
+    ASSERT_EQ(nth(cont1, 0), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(cont1, 1), LISP_TRUE);
+    ASSERT_EQ(nth(out, 3), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(nth(out, 5), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 6), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(nth(out, 7), lisp_intern(L, "caught"));
+    ASSERT_EQ(nth(out, 8), NIL);
+    ASSERT_EQ(nth(out, 9), lisp_intern(L, "caught"));
+    ASSERT_EQ(nth(out, 10), NIL);
+    ASSERT_EQ(nth(out, 11), lisp_make_keyword(L, ":pending"));
+
+    /* Dropping the last reference to a handle with a pending write must run
+       the close hook and free wbuf (ASan/LSan clean). */
+    scrub_stack();
+    for (int i = 0; i < 5; i++) {
+        GC_gcollect();
+        GC_invoke_finalizers();
+    }
+    server_wait_ok(s5);
+    server_kill(s1);
+    server_kill(s2);
+    server_kill(s3);
+    server_kill(s4);
     lisp_free(L);
 }
 
@@ -1387,6 +1850,71 @@ static void test_net_tls_connect_and_starttls(void)
     free(pem);
     lisp_free(L);
 }
+
+static void test_write_step_tls(void)
+{
+    char cert[512], key[512];
+    snprintf(cert, sizeof(cert), "%s/tests/fixtures/http_test_cert.pem",
+             DITTY_TEST_SRCDIR);
+    snprintf(key, sizeof(key), "%s/tests/fixtures/http_test_key.pem",
+             DITTY_TEST_SRCDIR);
+    char *pem = load_file(cert);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_net(L, 0);
+    define_string(L, "ca-pem", pem);
+
+    /* A small cooperative write over an established TLS connection. */
+    TlsServer srv = tls_server_start(cert, key, "secure\r\n");
+    define_int(L, "port", srv.port);
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"localhost\" port :tls #t :ca ca-pem "
+        "                        :timeout 5000)) "
+        "  (define w (net:write-step c \"hello\" :timeout 5000)) "
+        "  (define line (net:read-line c :timeout 5000)) "
+        "  (net:close c) "
+        "  (list w line))");
+    ASSERT_EQ(nth(out, 0), lisp_make_integer(5));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "secure");
+    tls_server_wait_ok(srv);
+
+    /* A TLS handshake that stalls leaves a pending write; the write deadline
+       closes the connection with the blocking net:write timeout message. */
+    Server silent = server_start(handler_silent);
+    define_int(L, "hport", silent.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" hport :tls #t :async #t "
+        "                        :timeout 0)) "
+        "  (define first (net:write-step c \"hi\" :timeout 100)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define ready (net:wait (list c) 500)) "
+        "  (define elapsed (- (current-time-ms) t0)) "
+        "  (define err (condition-case e (net:write-step c) "
+        "               (network-error (list (error-data e) "
+        "                                    (error-message e))))) "
+        "  (define closed (condition-case e (net:write-step c \"x\") "
+        "                  (network-error (error-data e)))) "
+        "  (list first (and (= (length ready) 1) (eq? (car ready) c)) "
+        "        elapsed err closed))");
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 2)) >= 50);
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 2)) < 1000);
+    LispObject *err = nth(out, 3);
+    ASSERT_EQ(nth(err, 0), lisp_make_keyword(L, ":timeout"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(err, 1)),
+                  "net:write timed out after 100 ms; connection closed");
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":closed"));
+    server_kill(silent);
+
+    free(pem);
+    lisp_free(L);
+}
 #endif /* DITTY_TLS_MBEDTLS */
 
 #endif /* !_WIN32 */
@@ -1405,6 +1933,12 @@ int main(void)
     RUN_TEST(test_connection_gc_finalizer);
     RUN_TEST(test_read_timeouts);
     RUN_TEST(test_interrupt_raises_from_read);
+    RUN_TEST(test_write_step_validation);
+    RUN_TEST(test_write_step_small_and_pending);
+    RUN_TEST(test_write_step_timeout_and_close);
+    RUN_TEST(test_write_step_socket_error);
+    RUN_TEST(test_write_step_connect_parity);
+    RUN_TEST(test_write_step_cancel_and_interrupt);
     RUN_TEST(test_async_connect_plain);
     RUN_TEST(test_net_step_loopback);
     RUN_TEST(test_net_cancel_connected);
@@ -1418,6 +1952,7 @@ int main(void)
 #endif
 #if defined(DITTY_TLS_MBEDTLS)
     RUN_TEST(test_net_tls_connect_and_starttls);
+    RUN_TEST(test_write_step_tls);
 #endif
 #endif
     TEST_SUMMARY();
