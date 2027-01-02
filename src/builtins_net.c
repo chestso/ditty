@@ -647,8 +647,8 @@ static LispObject *conn_write_advance(Lisp *L, LispObject *handle, NetConn *c)
         if (st < 0)
             conn_write_raise_latched(L, c);
         if (st == 0) {
-            if (c->wdeadline > 0 &&
-                ditty_monotonic_seconds() >= c->wdeadline)
+            /* Match the poll table's wait_ms == 0 "due" check exactly. */
+            if (conn_write_deadline_ms(c) == 0)
                 conn_write_timeout(L, handle, c);
             return lisp_make_keyword(L, ":pending");
         }
@@ -681,7 +681,8 @@ static LispObject *conn_write_advance(Lisp *L, LispObject *handle, NetConn *c)
                              err[0] ? err : "write failed");
         }
         c->winterest = interest;
-        if (c->wdeadline > 0 && ditty_monotonic_seconds() >= c->wdeadline)
+        /* Match the poll table's wait_ms == 0 "due" check exactly. */
+        if (conn_write_deadline_ms(c) == 0)
             conn_write_timeout(L, handle, c);
         return lisp_make_keyword(L, ":pending");
     }

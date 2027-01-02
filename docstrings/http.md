@@ -52,10 +52,16 @@ Perform an HTTP(S) request and collect the response.
 - `:secret-headers` (optional) - Extra header names (list of strings) that
   must be dropped on a cross-origin redirect, in addition to `Authorization`,
   `Cookie`, `Proxy-Authorization` and `Host`.
+- `:async` (optional) - When truthy, return immediately with a waitable
+  request handle (a generic handle of type `"http-request"`) instead of
+  waiting for the response; advance it with `http:step`. Last value wins.
+  `http:open` does not accept `:async` (it is always a handle). Immediate
+  validation failures (option parsing, an invalid URL/method/redirect
+  configuration, a closed `:output` stream) are still raised at the call.
 
 ### Returns
 
-An association list with symbol keys:
+Without `:async`, an association list with symbol keys:
 
 - `status` - HTTP status code (integer).
 - `headers` - List of `(name . value)` string pairs in wire order (head
@@ -64,11 +70,18 @@ An association list with symbol keys:
 - `body` - Response body (string; bytevector with `:binary`), or `nil` when
   `:output` was given.
 
+With `:async #t`, an `http-request` handle instead. It is a waitable handle:
+`net:wait` and `tty:wait` accept it and report it ready when the request has
+finished or its next step is due (`http:step` advances it). The handle's
+`wait_ms()` deadline is the request's own `:timeout` inactivity budget.
+
 ### Errors
 
 Signals `network-error` on transport/protocol failure (see the module
 overview). Exceeding `:max-body` signals `network-error` `:body-limit`. A
-closed `:output` stream signals `stream-error`.
+closed `:output` stream signals `stream-error`. With `:async #t`, start-time
+failures raise here with the same error objects as the blocking call; engine
+failures surface from `http:step`.
 
 ### Examples
 
@@ -89,6 +102,48 @@ closed `:output` stream signals `stream-error`.
 ;; Stream the body to an output port
 (define p (open-output-string))
 (http:request "https://example.com/file" :output p)
+```
+
+## `http:step`
+
+Advance an async HTTP request one non-blocking step.
+
+### Parameters
+
+- `handle` - Request handle returned by `(http:request URL ... :async #t)`.
+
+### Returns
+
+The keyword `:pending` while the request is still in flight (or a step is
+due), or the result association list on success (same shape as
+`http:request`). A terminal outcome is latched on the handle: later steps
+return the same result or re-raise the same terminal error.
+
+### Errors
+
+Signals `type-error` for a non-handle or non-request handle, and
+`network-error` `:closed` for a closed request handle.
+
+Signals `network-error` on transport/protocol failure with the same kind,
+message and `error-data` as the blocking `http:request` (`:timeout`,
+`:socket`, `:dns`, `:tls`, `:closed`, `:body-limit`, `:redirect`,
+`:protocol`, `:url`, ...). Exceeding `:max-body` signals `network-error`
+`:body-limit`; an `:output` write or flush failure signals `stream-error`
+with the blocking call's messages; a cancelled request signals
+`network-error` `:cancelled` with detail `"cancelled"`.
+
+### Examples
+
+```lisp
+(define h (http:request "https://example.com/api" :async #t))
+
+;; Cooperative loop without fibers
+(let loop ()
+  (let ((r (http:step h)))
+    (if (eq? r :pending)
+        (progn (net:wait (list h) 1000) (loop))
+        (alist-get 'status r))))
+(http:close h)
 ```
 
 ## `http:open`
@@ -211,13 +266,15 @@ the error.
 
 ## `http:close`
 
-Close an http stream. Idempotent; an in-flight request is cancelled silently
-and its connection released. Use `http:cancel` instead when someone may be
-parked on the stream in `net:wait` and needs to observe the cancellation.
+Close an http stream or request handle. Idempotent; an in-flight request is
+cancelled silently and its connection released. Use `http:cancel` instead
+when someone may be parked on the handle in `net:wait` and needs to observe
+the cancellation.
 
 ### Parameters
 
-- `stream` - Http stream handle from `http:open`.
+- `handle` - Http stream handle from `http:open` or request handle from
+  `(http:request URL ... :async #t)`.
 
 ### Returns
 
@@ -231,21 +288,23 @@ parked on the stream in `net:wait` and needs to observe the cancellation.
 
 ## `http:cancel`
 
-Cancel an in-flight stream without closing it.
+Cancel an in-flight stream or request handle without closing it.
 
 ### Parameters
 
-- `stream` - Http stream handle from `http:open`.
+- `handle` - Http stream handle from `http:open` or request handle from
+  `(http:request URL ... :async #t)`.
 
 ### Behaviour
 
-The request's connection is released and the stream becomes terminal with
+The request's connection is released and the handle becomes terminal with
 kind `:cancelled`, but the handle stays open: `net:wait` reports it ready (so
-a parked waiter wakes), `http:response` signals `network-error` `:cancelled`,
-and `http:read` returns any bytes already received before signalling
-`:cancelled` on the next call. `http:close` afterwards frees the handle.
+a parked waiter wakes), `http:response` signals `network-error` `:cancelled`
+(a request handle signals it from `http:step`), and `http:read` returns any
+bytes already received before signalling `:cancelled` on the next call.
+`http:close` afterwards frees the handle.
 
-Cancelling an already finished stream is a no-op and does not overwrite the
+Cancelling an already finished handle is a no-op and does not overwrite the
 completed or failed outcome.
 
 ### Returns
@@ -254,8 +313,9 @@ completed or failed outcome.
 
 ### Errors
 
-Signals `type-error` for a non-stream and `network-error` `:closed` for a
-closed stream.
+Signals `type-error` for a non-handle and `network-error` `:closed` for a
+closed handle (the message names the handle kind: `"http:cancel: stream is
+closed"` or `"http:cancel: request is closed"`).
 
 ### Examples
 

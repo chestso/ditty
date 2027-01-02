@@ -213,7 +213,8 @@ Wait until at least one waitable handle is ready, or a timeout expires.
 
 ### Parameters
 
-- `handles` - List of handles: net connections and HTTP streams.
+- `handles` - List of handles: net connections, HTTP streams and HTTP request
+  handles (`http:request :async #t`).
 - `timeout-ms` (optional) - Maximum wait in milliseconds (integer ≥ 0), or
   `nil` / omitted to wait forever. `0` polls without waiting.
 
@@ -228,7 +229,8 @@ budget is due). While a cooperative write is pending (`net:write-step`) the
 connection is ready when its socket is writable or its write deadline is due;
 buffered read data and EOF do not make it ready. An HTTP stream is ready when
 it has a body chunk, has finished, needs its next step, or its request
-deadline is due.
+deadline is due. An HTTP request handle is ready when it has finished or needs
+its next step (`http:step` advances it), or its request deadline is due.
 
 Readiness means "call an operation to step this handle", not "connected":
 `net:wait` itself never steps a connect, so a waking handle may still be

@@ -890,7 +890,35 @@ static void test_write_step_small_and_pending(void)
         "  (define first (net:write-step c big :timeout 5000)) "
         "  (define elapsed (- (current-time-ms) t0)) "
         "  (define step-res (net:step c)) "
-        "  (define wait0 (null? (net:wait (list c) 0))) "
+        "  (list small no-pending first elapsed step-res c))");
+
+    ASSERT_EQ(nth(out, 0), lisp_make_integer(2));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)),
+                  "net:write-step: no write is pending");
+    ASSERT_EQ(nth(out, 2), lisp_make_keyword(L, ":pending"));
+    ASSERT_TRUE(LISP_INT_VAL(nth(out, 3)) < 2000);
+    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":connected"));
+
+    /* While a write is pending the handle's poll table never reports ready
+       through buffered read data: its source is the socket with write
+       interest and its wait_ms is the write deadline (socket writability is
+       a wait result, not ready()). */
+    LispObject *conn = nth(out, 5);
+    ASSERT_EQ(LISP_TYPE(conn), LISP_HANDLE);
+    const LispHandlePoll *poll = LISP_HANDLE_POLL(conn);
+    ASSERT_NOT_NULL(poll);
+    void *ptr = LISP_HANDLE_PTR(conn);
+    ASSERT_NOT_NULL(ptr);
+    ASSERT_TRUE(!poll->ready || !poll->ready(ptr));
+    unsigned interest = 0;
+    intptr_t src = poll->source ? poll->source(ptr, &interest) : -1;
+    ASSERT_TRUE(src >= 0);
+    ASSERT_EQ(interest, DITTY_IO_WRITE);
+    ASSERT_TRUE(poll->wait_ms && poll->wait_ms(ptr) > 0);
+
+    out = eval_ok(
+        L,
+        "(progn "
         "  (define rejections "
         "    (list "
         "      (condition-case e (net:read c) "
@@ -912,17 +940,9 @@ static void test_write_step_small_and_pending(void)
         "  (define hello (net:read-line c :timeout 2000)) "
         "  (define ack (net:read-line c :timeout 2000)) "
         "  (net:close c) "
-        "  (list small no-pending first elapsed step-res wait0 rejections "
-        "        final hello ack))");
+        "  (list rejections final hello ack))");
 
-    ASSERT_EQ(nth(out, 0), lisp_make_integer(2));
-    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)),
-                  "net:write-step: no write is pending");
-    ASSERT_EQ(nth(out, 2), lisp_make_keyword(L, ":pending"));
-    ASSERT_TRUE(LISP_INT_VAL(nth(out, 3)) < 2000);
-    ASSERT_EQ(nth(out, 4), lisp_make_keyword(L, ":connected"));
-    ASSERT_EQ(nth(out, 5), LISP_TRUE);
-    LispObject *rej = nth(out, 6);
+    LispObject *rej = nth(out, 0);
     ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 0)),
                   "net:read: a write is pending on this connection");
     ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 1)),
@@ -933,9 +953,9 @@ static void test_write_step_small_and_pending(void)
                   "net:write: a write is already pending on this connection");
     ASSERT_STR_EQ(LISP_STR_VAL(nth(rej, 4)),
                   "net:write: a write is already pending on this connection");
-    ASSERT_EQ(LISP_INT_VAL(nth(out, 7)), STEP_BIG_LEN);
-    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 8)), "hello");
-    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 9)), "ok");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), STEP_BIG_LEN);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 2)), "hello");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "ok");
 
     server_wait_ok(srv);
     lisp_free(L);
@@ -974,10 +994,16 @@ static void test_write_step_timeout_and_close(void)
         "  (define first3 (net:write-step c3 big :timeout 100)) "
         "  (define t0 (current-time-ms)) "
         "  (define ready3 (net:wait (list c3) 500)) "
+        "  (define e3 "
+        "    (let loop () "
+        "      (let ((r (condition-case e (net:write-step c3) "
+        "                 (network-error (list (error-data e) "
+        "                                      (error-message e)))))) "
+        "        (if (and (eq? r :pending) "
+        "                 (< (- (current-time-ms) t0) 2000)) "
+        "          (progn (net:wait (list c3) 20) (loop)) "
+        "          r)))) "
         "  (define elapsed (- (current-time-ms) t0)) "
-        "  (define e3 (condition-case e (net:write-step c3) "
-        "               (network-error (list (error-data e) "
-        "                                    (error-message e))))) "
         "  (define closed3 (condition-case e (net:write-step c3 \"x\") "
         "                    (network-error (error-data e)))) "
         "  (define zero3 (condition-case e (net:write-step c3 \"\") "
@@ -2049,10 +2075,16 @@ static void test_write_step_tls(void)
         "  (define first (net:write-step c \"hi\" :timeout 100)) "
         "  (define t0 (current-time-ms)) "
         "  (define ready (net:wait (list c) 500)) "
+        "  (define err "
+        "    (let loop () "
+        "      (let ((r (condition-case e (net:write-step c) "
+        "                 (network-error (list (error-data e) "
+        "                                      (error-message e)))))) "
+        "        (if (and (eq? r :pending) "
+        "                 (< (- (current-time-ms) t0) 2000)) "
+        "          (progn (net:wait (list c) 20) (loop)) "
+        "          r)))) "
         "  (define elapsed (- (current-time-ms) t0)) "
-        "  (define err (condition-case e (net:write-step c) "
-        "               (network-error (list (error-data e) "
-        "                                    (error-message e))))) "
         "  (define closed (condition-case e (net:write-step c \"x\") "
         "                  (network-error (error-data e)))) "
         "  (list first (and (= (length ready) 1) (eq? (car ready) c)) "

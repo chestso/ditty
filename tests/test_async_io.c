@@ -339,11 +339,16 @@ static void test_grants_and_load_independence(void)
     ASSERT_EQ(eval_ok(L, "(bound? 'net:step)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'net:write-step)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'http:read)"), NIL);
+    ASSERT_EQ(eval_ok(L, "(bound? 'http:request)"), NIL);
+    ASSERT_EQ(eval_ok(L, "(bound? 'http:step)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'tty:wait)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'async-io:http-read)"), LISP_TRUE);
+    ASSERT_EQ(eval_ok(L, "(bound? 'async-io:http-request)"), LISP_TRUE);
     assert_clean(L);
 
     static const char *const cases[] = {
+        "(async-io:http-request)",
+        "(async-io:http-request \"not-a-url\")",
         "(async-io:http-response 42)",
         "(async-io:http-read 42)",
         "(async-io:net-connect \"127.0.0.1\" 1)",
@@ -355,6 +360,8 @@ static void test_grants_and_load_independence(void)
         "(async-io:tty-wait-resize)",
     };
     static const char *const messages[] = {
+        "async-io:http-request: the http module is not granted",
+        "async-io:http-request: the http module is not granted",
         "async-io:http-response: the http module is not granted",
         "async-io:http-read: the http module is not granted",
         "async-io:net-connect: the net module is not granted",
@@ -989,25 +996,46 @@ static int listen_loopback_fd(int *port_out)
     return lfd;
 }
 
-static TestServer server_start(int (*handler)(int))
+/* Fork a server that serves N connections sequentially on LFD (closing LFD
+ * in the parent). */
+static TestServer spawn_server_fd(int lfd, int port, int (*handler)(int),
+                                  int n)
 {
-    int port = 0;
-    int lfd = listen_loopback_fd(&port);
     pid_t pid = fork();
     ASSERT_TRUE(pid >= 0);
     if (pid == 0) {
         signal(SIGPIPE, SIG_IGN);
         alarm(8);
-        int cfd = accept(lfd, NULL, NULL);
-        int rc = cfd >= 0 ? handler(cfd) : 1;
-        if (cfd >= 0)
+        int rc = 0;
+        for (int i = 0; i < n; i++) {
+            int cfd = accept(lfd, NULL, NULL);
+            if (cfd < 0) {
+                rc = 1;
+                break;
+            }
+            rc = handler(cfd);
             close(cfd);
+            if (rc != 0)
+                break;
+        }
         close(lfd);
         _exit(rc == 0 ? 0 : 1);
     }
     close(lfd);
     TestServer s = { pid, port };
     return s;
+}
+
+static TestServer server_start_n(int (*handler)(int), int n)
+{
+    int port = 0;
+    int lfd = listen_loopback_fd(&port);
+    return spawn_server_fd(lfd, port, handler, n);
+}
+
+static TestServer server_start(int (*handler)(int))
+{
+    return server_start_n(handler, 1);
 }
 
 static void server_wait_ok(TestServer s)
@@ -1183,6 +1211,193 @@ static void define_bool(Lisp *L, const char *name, int value)
 {
     env_define(lisp_env(L), LISP_SYM_VAL(lisp_intern(L, name)),
                value ? LISP_TRUE : NIL, pkg_user);
+}
+
+/* ---- Additional HTTP handlers for the collected-request parity tests ---- */
+
+/* Read bytes one at a time up to the CRLFCRLF head terminator so no body
+ * bytes are consumed by the head read. */
+static int read_http_head_exact(int fd, char *out, size_t cap, size_t *len_out)
+{
+    size_t len = 0;
+    while (len + 1 < cap) {
+        char c;
+        ssize_t r = recv(fd, &c, 1, 0);
+        if (r <= 0)
+            return 1;
+        out[len++] = c;
+        if (len >= 4 && out[len - 4] == '\r' && out[len - 3] == '\n' &&
+            out[len - 2] == '\r' && out[len - 1] == '\n') {
+            out[len] = '\0';
+            if (len_out)
+                *len_out = len;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static long head_content_length(const char *head)
+{
+    const char *p = strchr(head, '\n');
+    while (p) {
+        p++;
+        if (strncasecmp(p, "Content-Length:", 15) == 0) {
+            p += 15;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            return strtol(p, NULL, 10);
+        }
+        p = strchr(p, '\n');
+    }
+    return -1;
+}
+
+/* Echo the request body as the 200 response body (POST body parity). */
+static int handler_http_echo_body(int fd)
+{
+    char head[8192];
+    if (read_http_head_exact(fd, head, sizeof(head), NULL) != 0)
+        return 1;
+    long cl = head_content_length(head);
+    if (cl < 0)
+        cl = 0;
+    unsigned char body[65536];
+    if ((size_t)cl > sizeof(body))
+        return 1;
+    if (cl > 0 && read_exact_fd(fd, body, (size_t)cl) != 0)
+        return 1;
+    char rhead[256];
+    int n = snprintf(rhead, sizeof(rhead),
+                     "HTTP/1.1 200 OK\r\ncontent-length: %ld\r\n"
+                     "connection: close\r\n\r\n",
+                     cl);
+    if (n <= 0)
+        return 1;
+    if (write_all_fd(fd, rhead, (size_t)n) != 0)
+        return 1;
+    if (cl > 0 && write_all_fd(fd, body, (size_t)cl) != 0)
+        return 1;
+    return 0;
+}
+
+/* 302 handler with optional head checks (redirect/secret-header parity). */
+typedef struct RedirectCfg
+{
+    const char *location;
+    const char *expect;
+    const char *expect2;
+    const char *forbid;
+    const char *forbid2;
+} RedirectCfg;
+
+static RedirectCfg g_redirect;
+
+static int handler_http_redirect(int fd)
+{
+    char head[8192];
+    if (read_http_head_exact(fd, head, sizeof(head), NULL) != 0)
+        return 1;
+    if (g_redirect.expect && !strstr(head, g_redirect.expect))
+        return 2;
+    if (g_redirect.expect2 && !strstr(head, g_redirect.expect2))
+        return 3;
+    if (g_redirect.forbid && strstr(head, g_redirect.forbid))
+        return 4;
+    if (g_redirect.forbid2 && strstr(head, g_redirect.forbid2))
+        return 5;
+    char reply[1024];
+    int n = snprintf(reply, sizeof(reply),
+                     "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+                     "content-length: 0\r\nconnection: close\r\n\r\n",
+                     g_redirect.location ? g_redirect.location : "/");
+    if (n <= 0)
+        return 1;
+    return write_all_fd(fd, reply, (size_t)n);
+}
+
+/* 200 final response with optional head checks (cross-origin redirect). */
+static int handler_http_final_check(int fd)
+{
+    char head[8192];
+    if (read_http_head_exact(fd, head, sizeof(head), NULL) != 0)
+        return 1;
+    if (g_redirect.expect && !strstr(head, g_redirect.expect))
+        return 2;
+    if (g_redirect.expect2 && !strstr(head, g_redirect.expect2))
+        return 3;
+    if (g_redirect.forbid && strstr(head, g_redirect.forbid))
+        return 4;
+    if (g_redirect.forbid2 && strstr(head, g_redirect.forbid2))
+        return 5;
+    static const char body[] = "final";
+    char reply[256];
+    int n = snprintf(reply, sizeof(reply),
+                     "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n"
+                     "connection: close\r\n\r\n%s",
+                     sizeof(body) - 1, body);
+    if (n <= 0)
+        return 1;
+    return write_all_fd(fd, reply, (size_t)n);
+}
+
+/* Large collected body (the server inherits the parent's buffer at fork). */
+static const unsigned char *g_big_body;
+static size_t g_big_len;
+
+static int handler_http_big(int fd)
+{
+    if (read_http_head_fd(fd) != 0)
+        return 1;
+    char head[256];
+    int n = snprintf(head, sizeof(head),
+                     "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n"
+                     "connection: close\r\n\r\n",
+                     g_big_len);
+    if (n <= 0)
+        return 1;
+    if (write_all_fd(fd, head, (size_t)n) != 0)
+        return 1;
+    return write_all_fd(fd, g_big_body, g_big_len);
+}
+
+/* Outcome/parity helpers for http:request vs async-io:http-request. */
+static void define_http_request_helpers(Lisp *L)
+{
+    eval_ok(
+        L,
+        "(progn "
+        "  (define (request-outcome thunk) "
+        "    (condition-case e "
+        "      (let ((r (thunk))) "
+        "        (list 'ok (alist-get 'status r) (alist-get 'headers r) "
+        "              (alist-get 'url r) (alist-get 'body r))) "
+        "      (error (list 'error (error-type e) (error-message e) "
+        "                   (error-data e))))) "
+        "  (define (http-request-parity args) "
+        "    (let ((blocking (request-outcome "
+        "                     (lambda () (apply http:request args)))) "
+        "          (wrapped (request-outcome "
+        "                    (lambda () "
+        "                      (run (lambda () "
+        "                        (apply async-io:http-request args))))))) "
+        "      (list blocking wrapped (equal? blocking wrapped)))))");
+}
+
+static LispObject *assert_http_request_parity(Lisp *L, const char *args_expr,
+                                              const char *what)
+{
+    char code[4096];
+    snprintf(code, sizeof(code), "(http-request-parity %s)", args_expr);
+    LispObject *out = eval_ok(L, code);
+    if (nth(out, 2) != LISP_TRUE) {
+        fprintf(stderr,
+                "  FAIL: http-request parity mismatch for %s:\n"
+                "    blocking: %s\n    wrapped:  %s\n",
+                what, lisp_print(nth(out, 0)), lisp_print(nth(out, 1)));
+        abort();
+    }
+    return nth(out, 0);
 }
 
 /* ---------------------------------------------------------------- */
@@ -2009,6 +2224,580 @@ static void test_http_two_fibers_slow_and_fast(void)
     lisp_free(L);
 }
 
+/* async-io:http-request parity with blocking http:request over loopback
+ * HTTP: results and exact error objects for the full option/output matrix. */
+static void test_http_request_async_parity_matrix(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    lisp_register_fs(L);
+    setup_lisp(L);
+    define_http_request_helpers(L);
+
+    LispObject *o;
+    char url[128];
+    static const unsigned char hello[] = "hello";
+
+    /* 200 text. */
+    http_cfg_reset();
+    g_http_cfg.headers = "Content-Type: text/plain\r\nX-Test: yes\r\n";
+    g_http_cfg.body = hello;
+    g_http_cfg.body_len = sizeof(hello) - 1;
+    TestServer srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/text");
+    o = assert_http_request_parity(L, "(list url)", "200 text");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "hello");
+    server_wait_ok(srv);
+
+    /* 200 binary. */
+    static const unsigned char bin[] = { 255, 0, 13, 10, 65 };
+    http_cfg_reset();
+    g_http_cfg.body = bin;
+    g_http_cfg.body_len = sizeof(bin);
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/bin");
+    o = assert_http_request_parity(L, "(list url :binary #t)", "200 binary");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_TYPE(nth(o, 4)), LISP_BYTEVECTOR);
+    ASSERT_MEM_EQ(LISP_BYTEVECTOR_DATA(nth(o, 4)), bin, sizeof(bin));
+    server_wait_ok(srv);
+
+    /* 404 and 500 are ordinary results. */
+    static const unsigned char missing[] = "missing";
+    http_cfg_reset();
+    g_http_cfg.status = "404 Not Found";
+    g_http_cfg.body = missing;
+    g_http_cfg.body_len = sizeof(missing) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/missing");
+    o = assert_http_request_parity(L, "(list url)", "404");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 404);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "missing");
+    server_wait_ok(srv);
+
+    static const unsigned char oops[] = "oops";
+    http_cfg_reset();
+    g_http_cfg.status = "500 Internal Server Error";
+    g_http_cfg.body = oops;
+    g_http_cfg.body_len = sizeof(oops) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/boom");
+    o = assert_http_request_parity(L, "(list url)", "500");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 500);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "oops");
+    server_wait_ok(srv);
+
+    /* POST with string and bytevector bodies (echoed back as the body). */
+    srv = server_start_n(handler_http_echo_body, 2);
+    define_url(L, "url", srv.port, "/echo");
+    o = assert_http_request_parity(L, "(list url :method \"POST\" :body \"abc\")",
+                                   "POST string body");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "abc");
+    server_wait_ok(srv);
+
+    srv = server_start_n(handler_http_echo_body, 2);
+    define_url(L, "url", srv.port, "/echo-bin");
+    o = assert_http_request_parity(
+        L,
+        "(list url :method \"POST\" :body #u8(0 1 2 255 10 13) :binary #t)",
+        "POST bytevector body");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_TYPE(nth(o, 4)), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(nth(o, 4)), 6);
+    ASSERT_MEM_EQ(LISP_BYTEVECTOR_DATA(nth(o, 4)), "\0\1\2\xff\n\r", 6);
+    server_wait_ok(srv);
+
+    /* Split UTF-8 across response chunks (inside the é). */
+    static const unsigned char utf8_body[] = "h\xC3\xA9llo";
+    http_cfg_reset();
+    g_http_cfg.body = utf8_body;
+    g_http_cfg.body_len = sizeof(utf8_body) - 1;
+    g_http_cfg.split_body = 1;
+    g_http_cfg.split_body_at = 2;
+    g_http_cfg.split_pause_ms = 30;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/utf8");
+    o = assert_http_request_parity(L, "(list url)", "split UTF-8");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "h\xC3\xA9llo");
+    server_wait_ok(srv);
+
+    /* :max-body cap error. */
+    static const unsigned char long_body[] = "0123456789";
+    http_cfg_reset();
+    g_http_cfg.body = long_body;
+    g_http_cfg.body_len = sizeof(long_body) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/big");
+    o = assert_http_request_parity(L, "(list url :max-body 4)",
+                                   "max-body limit");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "response body exceeds the cap");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":body-limit"));
+    server_wait_ok(srv);
+
+    /* :max-body nil removes the 4 MiB default cap. */
+    const size_t big_len = 4u * 1024u * 1024u + 16u;
+    unsigned char *big_body = malloc(big_len);
+    ASSERT_NOT_NULL(big_body);
+    memset(big_body, 'x', big_len);
+    g_big_body = big_body;
+    g_big_len = big_len;
+    srv = server_start_n(handler_http_big, 2);
+    define_url(L, "url", srv.port, "/uncapped");
+    o = assert_http_request_parity(L, "(list url :max-body nil :binary #t)",
+                                   "max-body nil uncapped");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_TYPE(nth(o, 4)), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(nth(o, 4)), big_len);
+    server_wait_ok(srv);
+    free(big_body);
+    g_big_body = NULL;
+    g_big_len = 0;
+
+    /* :max-body 0 is refused by the parser (validation, no I/O). */
+    o = assert_http_request_parity(
+        L, "(list \"http://127.0.0.1:1/\" :max-body 0)", "max-body 0");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "program-error"));
+
+    /* :output to an output string port. */
+    static const unsigned char out_body[] = "outbody";
+    http_cfg_reset();
+    g_http_cfg.body = out_body;
+    g_http_cfg.body_len = sizeof(out_body) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/out");
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define p1 (open-output-string)) "
+        "  (define p2 (open-output-string)) "
+        "  (define b (http:request url :output p1)) "
+        "  (define a (run (lambda () (async-io:http-request url :output p2)))) "
+        "  (list (equal? (alist-get 'status b) (alist-get 'status a)) "
+        "        (null? (alist-get 'body b)) "
+        "        (null? (alist-get 'body a)) "
+        "        (equal? (get-output-string p1) \"outbody\") "
+        "        (equal? (get-output-string p2) \"outbody\")))");
+    for (int i = 0; i < 5; i++)
+        ASSERT_EQ(nth(o, i), LISP_TRUE);
+    server_wait_ok(srv);
+
+    /* :output to a file stream. */
+    const char *out1_path = "async_io_req_out1.tmp";
+    const char *out2_path = "async_io_req_out2.tmp";
+    remove(out1_path);
+    remove(out2_path);
+    static const unsigned char file_body[] = "filebody";
+    http_cfg_reset();
+    g_http_cfg.body = file_body;
+    g_http_cfg.body_len = sizeof(file_body) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/fileout");
+    define_string(L, "out1", out1_path);
+    define_string(L, "out2", out2_path);
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define b (let ((f (fs:open out1 \"w\"))) "
+        "             (unwind-protect (http:request url :output f) "
+        "               (close f)))) "
+        "  (define a (let ((f (fs:open out2 \"w\"))) "
+        "             (unwind-protect "
+        "               (run (lambda () (async-io:http-request url :output f))) "
+        "               (close f)))) "
+        "  (list (equal? (alist-get 'status b) (alist-get 'status a)) "
+        "        (null? (alist-get 'body b)) "
+        "        (null? (alist-get 'body a)) "
+        "        (equal? (utf8->string-lossy (fs:read-file out1)) \"filebody\") "
+        "        (equal? (fs:read-file out1) (fs:read-file out2))))");
+    for (int i = 0; i < 5; i++)
+        ASSERT_EQ(nth(o, i), LISP_TRUE);
+    server_wait_ok(srv);
+    remove(out1_path);
+    remove(out2_path);
+
+    /* :output write failure (read-only file stream) matches the blocking
+       stream-error. */
+    const char *ro_path = "async_io_req_ro.tmp";
+    FILE *rof = fopen(ro_path, "wb");
+    ASSERT_NOT_NULL(rof);
+    fputs("seed", rof);
+    fclose(rof);
+    define_string(L, "ro-path", ro_path);
+    static const unsigned char ro_body[] = "body";
+    http_cfg_reset();
+    g_http_cfg.body = ro_body;
+    g_http_cfg.body_len = sizeof(ro_body) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/roout");
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define f1 (fs:open ro-path \"r\")) "
+        "  (define f2 (fs:open ro-path \"r\")) "
+        "  (define rb (request-outcome "
+        "               (lambda () (http:request url :output f1)))) "
+        "  (define ra (request-outcome "
+        "               (lambda () "
+        "                 (run (lambda () "
+        "                   (async-io:http-request url :output f2)))))) "
+        "  (close f1) "
+        "  (close f2) "
+        "  (list (equal? rb ra) rb ra))");
+    ASSERT_EQ(nth(o, 0), LISP_TRUE);
+    LispObject *rb = nth(o, 1);
+    ASSERT_EQ(nth(rb, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(rb, 1), lisp_intern(L, "stream-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rb, 2)),
+                  "http:request: output stream write failed");
+    server_wait_ok(srv);
+    remove(ro_path);
+
+    /* Closed :output stream (validation, no I/O). */
+    const char *closed_path = "async_io_req_closed.tmp";
+    FILE *cf = fopen(closed_path, "wb");
+    ASSERT_NOT_NULL(cf);
+    fputs("x", cf);
+    fclose(cf);
+    define_string(L, "closed-path", closed_path);
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define f (fs:open closed-path \"w\")) "
+        "  (close f) "
+        "  (define b (request-outcome "
+        "              (lambda () (http:request \"http://127.0.0.1:1/\" "
+        "                            :output f)))) "
+        "  (define a (request-outcome "
+        "              (lambda () "
+        "                (run (lambda () (async-io:http-request "
+        "                            \"http://127.0.0.1:1/\" :output f)))))) "
+        "  (list (equal? b a) b))");
+    ASSERT_EQ(nth(o, 0), LISP_TRUE);
+    ASSERT_EQ(nth(nth(o, 1), 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(nth(o, 1), 1), lisp_intern(L, "stream-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(o, 1), 2)),
+                  "http: :output stream is closed");
+    remove(closed_path);
+
+    /* Invalid URL (validation, no I/O). */
+    o = assert_http_request_parity(L, "(list \"not-a-url\")", "invalid URL");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":url"));
+
+    /* Redirect chain across three origins; final URL reported. */
+    int p1 = 0, p2 = 0, p3 = 0;
+    int l1 = listen_loopback_fd(&p1);
+    int l2 = listen_loopback_fd(&p2);
+    int l3 = listen_loopback_fd(&p3);
+    char u1[128], u2[128], u3[128];
+    snprintf(u1, sizeof(u1), "http://127.0.0.1:%d/r1", p1);
+    snprintf(u2, sizeof(u2), "http://127.0.0.1:%d/r2", p2);
+    snprintf(u3, sizeof(u3), "http://127.0.0.1:%d/r3", p3);
+    memset(&g_redirect, 0, sizeof(g_redirect));
+    g_redirect.location = u2;
+    TestServer s1 = spawn_server_fd(l1, p1, handler_http_redirect, 2);
+    memset(&g_redirect, 0, sizeof(g_redirect));
+    g_redirect.location = u3;
+    TestServer s2 = spawn_server_fd(l2, p2, handler_http_redirect, 2);
+    static const unsigned char final_body[] = "final";
+    http_cfg_reset();
+    g_http_cfg.body = final_body;
+    g_http_cfg.body_len = sizeof(final_body) - 1;
+    TestServer s3 = spawn_server_fd(l3, p3, handler_http_cfg, 2);
+    define_string(L, "url", u1);
+    o = assert_http_request_parity(L, "(list url)", "redirect chain");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 3)), u3);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "final");
+    server_wait_ok(s1);
+    server_wait_ok(s2);
+    server_wait_ok(s3);
+
+    /* Cross-origin redirect drops :secret-headers (and Authorization). */
+    int q1 = 0, q2 = 0;
+    int m1 = listen_loopback_fd(&q1);
+    int m2 = listen_loopback_fd(&q2);
+    char v1[128], v2[128];
+    snprintf(v1, sizeof(v1), "http://127.0.0.1:%d/start", q1);
+    snprintf(v2, sizeof(v2), "http://127.0.0.1:%d/final", q2);
+    memset(&g_redirect, 0, sizeof(g_redirect));
+    g_redirect.location = v2;
+    g_redirect.expect = "Authorization: Bearer tok";
+    g_redirect.expect2 = "X-Secret: hide";
+    TestServer so = spawn_server_fd(m1, q1, handler_http_redirect, 2);
+    memset(&g_redirect, 0, sizeof(g_redirect));
+    g_redirect.expect = "X-Public: yes";
+    g_redirect.forbid = "Authorization:";
+    g_redirect.forbid2 = "X-Secret:";
+    TestServer sf = spawn_server_fd(m2, q2, handler_http_final_check, 2);
+    define_string(L, "url", v1);
+    o = assert_http_request_parity(
+        L,
+        "(list url :headers '((\"Authorization\" . \"Bearer tok\") "
+        "(\"X-Secret\" . \"hide\") (\"X-Public\" . \"yes\")) "
+        ":secret-headers '(\"X-Secret\"))",
+        "cross-origin secret headers");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 3)), v2);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "final");
+    server_wait_ok(so);
+    server_wait_ok(sf);
+
+    /* :max-redirects limit error (server redirects to itself). */
+    int rp = 0;
+    int rl = listen_loopback_fd(&rp);
+    char ru[128];
+    snprintf(ru, sizeof(ru), "http://127.0.0.1:%d/loop", rp);
+    memset(&g_redirect, 0, sizeof(g_redirect));
+    g_redirect.location = ru;
+    TestServer sr = spawn_server_fd(rl, rp, handler_http_redirect, 4);
+    define_string(L, "url", ru);
+    o = assert_http_request_parity(L, "(list url :max-redirects 1)",
+                                   "max-redirects limit");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "too many redirects (limit 1)");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":redirect"));
+    server_wait_ok(sr);
+
+    /* :async nil on the wrapper is overridden (last value wins). */
+    http_cfg_reset();
+    g_http_cfg.body = hello;
+    g_http_cfg.body_len = sizeof(hello) - 1;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/async-override");
+    o = assert_http_request_parity(L, "(list url :async nil)",
+                                   "async override");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "hello");
+    server_wait_ok(srv);
+
+    /* Inactivity :timeout error. */
+    http_cfg_reset();
+    g_http_cfg.body = hello;
+    g_http_cfg.body_len = sizeof(hello) - 1;
+    g_http_cfg.stall_ms = 200;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/timeout");
+    o = assert_http_request_parity(L, "(list url :timeout 50)",
+                                   "inactivity timeout");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "request timed out after 50 ms");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":timeout"));
+    server_wait_ok(srv);
+
+    /* :timeout 0 disables the inactivity budget; a stalled reply completes. */
+    static const unsigned char ok_body[] = "ok";
+    http_cfg_reset();
+    g_http_cfg.body = ok_body;
+    g_http_cfg.body_len = sizeof(ok_body) - 1;
+    g_http_cfg.stall_ms = 120;
+    srv = server_start_n(handler_http_cfg, 2);
+    define_url(L, "url", srv.port, "/timeout0");
+    o = assert_http_request_parity(L, "(list url :timeout 0)",
+                                   "timeout 0 disabled budget");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "ok");
+    server_wait_ok(srv);
+
+    assert_ops_empty(L);
+    ASSERT_NULL(L->open_handles);
+    assert_clean(L);
+    lisp_free(L);
+}
+
+/* async-io:http-request inside fibers: concurrency, with-timeout cancel,
+ * interrupt/resume, per-interpreter waits, lisp_free and the C API. */
+static void test_http_request_async_wrapper_fibers(void)
+{
+    static const unsigned char fast_body[] = "fast";
+    static const unsigned char slow_body[] = "slow";
+    http_cfg_reset();
+    g_http_cfg.body = slow_body;
+    g_http_cfg.body_len = sizeof(slow_body) - 1;
+    g_http_cfg.stall_ms = 150;
+    TestServer slow = server_start(handler_http_cfg);
+    http_cfg_reset();
+    g_http_cfg.body = fast_body;
+    g_http_cfg.body_len = sizeof(fast_body) - 1;
+    TestServer fast = server_start(handler_http_cfg);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    setup_http_lisp(L);
+    define_url(L, "slow-url", slow.port, "/slow");
+    define_url(L, "fast-url", fast.port, "/fast");
+
+    /* Two concurrent wrapper requests progress independently. */
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define slow-done #f) "
+        "  (define fast-saw-slow-busy #f) "
+        "  (define result (run (lambda () "
+        "    (let ((f1 (spawn (lambda () "
+        "                (let ((v (async-io:http-request slow-url))) "
+        "                  (set! slow-done #t) v)))) "
+        "          (f2 (spawn (lambda () (async-io:http-request fast-url))))) "
+        "      (let ((fast (join f2))) "
+        "        (set! fast-saw-slow-busy (not slow-done)) "
+        "        (list fast (join f1))))))) "
+        "  (list (alist-get 'status (car result)) "
+        "        (alist-get 'body (car result)) "
+        "        (alist-get 'status (car (cdr result))) "
+        "        (alist-get 'body (car (cdr result))) "
+        "        fast-saw-slow-busy "
+        "        (length async::*ops*)))");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "fast");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 2)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "slow");
+    ASSERT_EQ(nth(out, 4), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 5)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(fast);
+    server_wait_ok(slow);
+    assert_clean(L);
+
+    /* with-timeout cancels the wrapper's fiber at await; its unwind-protect
+       closes the request handle, frees the request and drops waits. */
+    http_cfg_reset();
+    g_http_cfg.wait_eof = 1;
+    TestServer stalled = server_start(handler_http_cfg);
+    define_url(L, "stall-url", stalled.port, "/stall");
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define r (run (lambda () "
+        "    (condition-case e "
+        "      (with-timeout 30 (async-io:http-request stall-url)) "
+        "      (timeout-error (error-type e)))))) "
+        "  (list r (length async::*ops*)))");
+    ASSERT_EQ(nth(out, 0), lisp_intern(L, "timeout-error"));
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(stalled);
+    assert_clean(L);
+
+    /* Interrupt escaping run leaves the wrapper's fiber suspended; the next
+       run resumes it and completes. */
+    static const unsigned char late_body[] = "late";
+    http_cfg_reset();
+    g_http_cfg.body = late_body;
+    g_http_cfg.body_len = sizeof(late_body) - 1;
+    g_http_cfg.stall_ms = 250;
+    TestServer late_srv = server_start(handler_http_cfg);
+    define_url(L, "late-url", late_srv.port, "/late");
+    eval_ok(
+        L,
+        "(define int-f (spawn (lambda () (async-io:http-request late-url))))");
+    LispObject *int_out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(run (lambda () (join int-f)) "
+                  "  (list (cons :poll-fn "
+                  "    (lambda (handles ms) (test-trigger-interrupt) nil))))",
+                  &int_out),
+              LISP_SIGNALED);
+    ASSERT_EQ(LISP_ERROR_TYPE(int_out), sym_interrupt_error);
+    ASSERT_EQ(L->interrupted, 0);
+    ASSERT_EQ(eval_ok(L, "(fiber-state int-f)"),
+              lisp_make_keyword(L, ":suspended"));
+    ASSERT_EQ(LISP_INT_VAL(eval_ok(L, "(length async::*ops*)")), 1);
+    out = eval_ok(
+        L,
+        "(let ((r (run (lambda () (join int-f))))) "
+        "  (list (alist-get 'status r) (alist-get 'body r)))");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "late");
+    ASSERT_EQ(eval_ok(L, "(fiber-state int-f)"),
+              lisp_make_keyword(L, ":fulfilled"));
+    assert_ops_empty(L);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(late_srv);
+    assert_clean(L);
+
+    /* C API lisp_try_eval_string driving run with the wrapper. */
+    static const unsigned char capi_body[] = "capi";
+    http_cfg_reset();
+    g_http_cfg.body = capi_body;
+    g_http_cfg.body_len = sizeof(capi_body) - 1;
+    TestServer capi_srv = server_start(handler_http_cfg);
+    define_url(L, "capi-url", capi_srv.port, "/capi");
+    LispObject *capi_out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(run (lambda () "
+                  "  (let ((r (async-io:http-request capi-url))) "
+                  "    (list (alist-get 'status r) (alist-get 'body r)))))",
+                  &capi_out),
+              LISP_OK);
+    ASSERT_EQ(LISP_INT_VAL(nth(capi_out, 0)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(capi_out, 1)), "capi");
+    assert_ops_empty(L);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(capi_srv);
+    assert_clean(L);
+
+    /* Per-interpreter waits: a suspended wrapper fiber's wait record lives
+       only in its interpreter; cancelling it closes the request (the server
+       sees EOF). */
+    http_cfg_reset();
+    g_http_cfg.wait_eof = 1;
+    TestServer iso_srv = server_start(handler_http_cfg);
+    Lisp *L1 = lisp_new();
+    Lisp *L2 = lisp_new();
+    ASSERT_NOT_NULL(L1);
+    ASSERT_NOT_NULL(L2);
+    setup_http_lisp(L1);
+    setup_http_lisp(L2);
+    define_url(L1, "url", iso_srv.port, "/iso");
+    eval_ok(L1,
+            "(define iso-f (spawn (lambda () (async-io:http-request url))))");
+    eval_ok(L1, "(drain)");
+    ASSERT_EQ(LISP_INT_VAL(eval_ok(L1, "(length async::*ops*)")), 1);
+    ASSERT_EQ(LISP_INT_VAL(eval_ok(L2, "(length async::*ops*)")), 0);
+    eval_ok(L1, "(cancel iso-f)");
+    assert_ops_empty(L1);
+    ASSERT_NULL(L1->open_handles);
+    server_wait_ok(iso_srv);
+    assert_clean(L1);
+    assert_clean(L2);
+    lisp_free(L1);
+    lisp_free(L2);
+
+    /* lisp_free() with a suspended wrapper fiber closes its request handle
+       (the server sees EOF). */
+    http_cfg_reset();
+    g_http_cfg.wait_eof = 1;
+    TestServer free_srv = server_start(handler_http_cfg);
+    Lisp *Lf = lisp_new();
+    ASSERT_NOT_NULL(Lf);
+    setup_http_lisp(Lf);
+    define_url(Lf, "url", free_srv.port, "/free");
+    eval_ok(Lf,
+            "(define f (spawn (lambda () (async-io:http-request url))))");
+    eval_ok(Lf, "(drain)");
+    ASSERT_NOT_NULL(Lf->open_handles);
+    lisp_free(Lf);
+    server_wait_ok(free_srv);
+
+    lisp_free(L);
+}
+
 /* ---------------------------------------------------------------- */
 /* The §5 HTTP fiber app over real loopback HTTP                    */
 /* ---------------------------------------------------------------- */
@@ -2113,6 +2902,8 @@ int main(void)
     RUN_TEST(test_http_wrappers_stream_and_parity);
     RUN_TEST(test_http_wrappers_timeouts);
     RUN_TEST(test_http_two_fibers_slow_and_fast);
+    RUN_TEST(test_http_request_async_parity_matrix);
+    RUN_TEST(test_http_request_async_wrapper_fibers);
     RUN_TEST(test_section5_fiber_app);
 #endif
     RUN_TEST(test_grants_and_load_independence);

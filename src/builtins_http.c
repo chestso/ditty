@@ -8,6 +8,7 @@
  */
 
 #include "builtins_internal.h"
+#include "condition_internal.h"
 #include "handle_wait.h"
 #include "ditty/http.h"
 #include "ditty/dns.h"
@@ -22,6 +23,7 @@
 
 #define HTTP_LISP_DEFAULT_TIMEOUT_MS 30000
 #define HTTP_LISP_STREAM_TYPE        "http-stream"
+#define HTTP_LISP_REQUEST_TYPE       "http-request"
 
 /* The public policy bit in lisp.h and the transport's must be the same bit:
  * the host floor is OR-ed straight into HttpRequestOptions.connect_policy. */
@@ -193,6 +195,7 @@ typedef struct HttpOptions
     int public_only;
     LispObject *output;
     int has_output;
+    int async;
 } HttpOptions;
 
 static void validate_output(Lisp *L, LispObject *value, const char *who)
@@ -288,6 +291,8 @@ static void parse_http_options(Lisp *L, LispObject *rest, int streaming,
                 o->output = value;
                 o->has_output = 1;
             }
+        } else if (!streaming && kw_is(kw, ":async")) {
+            o->async = lisp_is_truthy(value);
         } else {
             raise_program(L, who, "unknown keyword argument");
         }
@@ -394,14 +399,12 @@ static void fill_request_options(Lisp *L, HttpRequestOptions *ro,
 /* Blocking drive with interrupt checks                             */
 /* ---------------------------------------------------------------- */
 
-/* Wait for the request's next step. Returns -1 (with the flag cleared) when
- * the interpreter was interrupted. */
+/* Wait for the request's next step. Returns -1 when the interpreter was
+ * interrupted (flag left set for lisp_check_interrupt). */
 static int request_wait_once(Lisp *L, HttpRequest *req)
 {
-    if (L->interrupted) {
-        L->interrupted = 0;
+    if (L->interrupted)
         return -1;
-    }
     int ms = http_request_wait_ms(req);
     if (ms == 0)
         return 0;
@@ -414,10 +417,8 @@ static int request_wait_once(Lisp *L, HttpRequest *req)
         ditty_net_wait(src.handle, src.flags, ms);
     else
         ditty_net_wait(-1, 0, ms < 10 ? ms : 10);
-    if (L->interrupted) {
-        L->interrupted = 0;
+    if (L->interrupted)
         return -1;
-    }
     return 0;
 }
 
@@ -544,15 +545,25 @@ static LispObject *build_result(Lisp *L, const HttpRequest *req, int with_body,
 /* http:request                                                     */
 /* ---------------------------------------------------------------- */
 
-/* Output sink for :output (kept in a GC-scanned struct because it holds a
- * LispObject * for output string ports). */
-typedef struct OutputSink
+/* Async request state owned by an "http-request" handle. GC-allocated
+ * because it holds the :output LispObject; the handle's close hook frees
+ * only the HttpRequest (http_request_free cancels silently) and lets GC
+ * collect the job. */
+typedef struct HttpRequestJob
 {
-    int kind; /* 0 = FILE stream, 1 = output string port */
-    FILE *fp;
-    LispObject *port;
-    int failed;
-} OutputSink;
+    HttpRequest *req;   /* owned; freed by the close hook / blocking cleanup */
+    LispObject *output; /* :output value or NIL (GC-traced) */
+    int output_active;
+    int output_kind; /* 0 = FILE stream, 1 = output string port */
+    FILE *output_fp;
+    int sink_failed; /* 1 = write failed, 2 = flush failed (latched) */
+    int binary;
+    int done;
+    HttpStatus final_status;
+    char final_detail[HTTP_ERR_DETAIL_MAX];
+    LispObject *result; /* terminal success, built once */
+    int have_result;    /* terminal success already built? */
+} HttpRequestJob;
 
 static size_t count_utf8_chars(const char *data, size_t len)
 {
@@ -587,38 +598,43 @@ static void output_set_binary(FILE *file)
 #endif
 }
 
-static int output_write(OutputSink *sink, const char *data, size_t len)
+static int job_output_write(HttpRequestJob *job, const char *data,
+                            size_t len)
 {
     if (len == 0)
         return 0;
-    if (sink->kind == 0) {
-        if (fwrite(data, 1, len, sink->fp) != len) {
-            sink->failed = 1;
+    if (job->output_kind == 0) {
+        if (fwrite(data, 1, len, job->output_fp) != len) {
+            job->sink_failed = 1;
             return -1;
         }
         return 0;
     }
-    if (lisp_string_port_write(sink->port, data, len,
+    if (lisp_string_port_write(job->output, data, len,
                                count_utf8_chars(data, len)) != 0) {
-        sink->failed = 1;
+        job->sink_failed = 1;
         return -1;
     }
     return 0;
 }
 
-static int output_on_body(void *ud, HttpRequest *req, const char *data,
-                          size_t len)
+static int job_output_on_body(void *ud, HttpRequest *req, const char *data,
+                              size_t len)
 {
     (void)req;
-    return output_write((OutputSink *)ud, data, len) == 0 ? 0 : 1;
+    return job_output_write((HttpRequestJob *)ud, data, len) == 0 ? 0 : 1;
 }
 
-static LispObject *builtin_http_request(Lisp *L, LispObject *args,
-                                        Environment *env)
+/* Parse http:request's arguments, install the optional :output sink, start
+ * the engine request and raise immediate validation failures (including an
+ * early start status, exactly like http:open). Returns the :async flag.
+ * Shared by the blocking call and the async request handle so parsing,
+ * headers, the sink and start-time errors are structurally identical. */
+static int http_request_start_common(Lisp *L, LispObject *args,
+                                     HttpRequestJob *job)
 {
-    (void)env;
     if (args == NIL)
-        return raise_program(L, "http:request", "requires a URL");
+        raise_program(L, "http:request", "requires a URL");
     LispObject *url_obj = lisp_car(args);
     const char *url = need_string(L, url_obj, "http:request",
                                   "URL must be a string");
@@ -628,18 +644,16 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
     o.url = url;
     parse_http_options(L, lisp_cdr(args), 0, &o, "http:request");
 
-    int output_active = o.has_output && o.output != NIL;
-    OutputSink *sink = NULL;
-    if (output_active) {
-        sink = GC_malloc(sizeof(*sink));
-        memset(sink, 0, sizeof(*sink));
+    job->output_active = o.has_output && o.output != NIL;
+    job->binary = o.binary;
+    job->output = job->output_active ? o.output : NIL;
+    if (job->output_active) {
         if (LISP_TYPE(o.output) == LISP_FILE_STREAM) {
-            sink->kind = 0;
-            sink->fp = LISP_FILE_FP(o.output);
-            output_set_binary(sink->fp);
+            job->output_kind = 0;
+            job->output_fp = LISP_FILE_FP(o.output);
+            output_set_binary(job->output_fp);
         } else {
-            sink->kind = 1;
-            sink->port = o.output;
+            job->output_kind = 1;
         }
     }
 
@@ -649,63 +663,66 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
 
     HttpClient *client = lisp_http_client(L);
     if (!client)
-        return lisp_raise_error(L, "out of memory");
+        lisp_raise_error(L, "out of memory");
 
     HttpRequestOptions ro;
-    fill_request_options(L, &ro, &o, headers, n_headers, output_active);
+    fill_request_options(L, &ro, &o, headers, n_headers, job->output_active);
     HttpCallbacks cb;
     memset(&cb, 0, sizeof(cb));
-    if (output_active) {
-        cb.userdata = sink;
-        cb.on_body = output_on_body;
+    if (job->output_active) {
+        cb.userdata = job;
+        cb.on_body = job_output_on_body;
     }
 
     HttpRequest *req = http_request_start(client, &ro, &cb);
     if (!req)
-        return lisp_raise_error(L, "out of memory");
+        lisp_raise_error(L, "out of memory");
+    job->req = req;
 
-    HttpStatus st = HTTP_PENDING;
-    for (;;) {
-        if (L->interrupted) {
-            L->interrupted = 0;
-            http_request_free(req);
-            lisp_check_interrupt(L);
-        }
-        st = http_request_step(req);
-        if (st != HTTP_PENDING)
-            break;
-        if (request_wait_once(L, req) < 0) {
-            http_request_free(req);
-            lisp_check_interrupt(L);
-        }
+    HttpStatus early = http_request_status(req);
+    if (early != HTTP_PENDING) {
+        char detail[HTTP_ERR_DETAIL_MAX];
+        snprintf(detail, sizeof(detail), "%s", http_request_error(req));
+        job->req = NULL;
+        http_request_free(req);
+        raise_status(L, early, detail);
     }
+    return o.async;
+}
 
-    if (output_active) {
-        if (sink->failed) {
-            http_request_free(req);
+/* Shared terminal flush/error/body/result path (sink checks first, then the
+ * status check, exactly like the blocking call always has). The outcome is
+ * latched on JOB: repeated steps return the built result or re-raise the
+ * same terminal error; the request is freed by the caller/close hook. */
+static LispObject *http_request_finish(Lisp *L, HttpRequestJob *job)
+{
+    if (job->have_result)
+        return job->result;
+
+    if (job->output_active) {
+        if (job->sink_failed == 1)
             return lisp_raise_typed(L, sym_stream_error,
                                     "http:request: output stream write failed");
-        }
-        if (sink->kind == 0 && fflush(sink->fp) != 0) {
-            http_request_free(req);
+        if (job->sink_failed == 2)
             return lisp_raise_typed(L, sym_stream_error,
+                                    "http:request: output stream flush failed");
+        if (job->output_kind == 0 && fflush(job->output_fp) != 0) {
+            job->sink_failed = 2;
+            return lisp_raise_typed(L,
+                                    sym_stream_error,
                                     "http:request: output stream flush failed");
         }
     }
 
-    if (st != HTTP_OK) {
-        char detail[HTTP_ERR_DETAIL_MAX];
-        snprintf(detail, sizeof(detail), "%s", http_request_error(req));
-        http_request_free(req);
-        raise_status(L, st, detail);
-    }
+    if (job->final_status != HTTP_OK)
+        raise_status(L, job->final_status, job->final_detail);
 
     LispObject *body = NIL;
-    if (!output_active) {
-        const HttpBuf *buf = http_request_body(req);
+    if (!job->output_active) {
+        const HttpBuf *buf = http_request_body(job->req);
         size_t len = buf ? buf->len : 0;
         const char *data = (buf && buf->p) ? buf->p : "";
-        if (o.binary) {
+        if (job->binary) {
             LispObject *bv = lisp_make_bytevector(len);
             if (len > 0)
                 memcpy(LISP_BYTEVECTOR_DATA(bv), data, len);
@@ -715,9 +732,164 @@ static LispObject *builtin_http_request(Lisp *L, LispObject *args,
         }
     }
 
-    LispObject *result = build_result(L, req, 1, body);
-    http_request_free(req);
+    job->result = build_result(L, job->req, 1, body);
+    job->have_result = 1;
+    return job->result;
+}
+
+/* Blocking drive with interrupt checks (shared start/finish path). */
+static LispObject *http_request_blocking_drive(Lisp *L, HttpRequestJob *job)
+{
+    HttpStatus st = HTTP_PENDING;
+    for (;;) {
+        if (L->interrupted)
+            lisp_check_interrupt(L);
+        st = http_request_step(job->req);
+        if (st != HTTP_PENDING)
+            break;
+        if (request_wait_once(L, job->req) < 0)
+            lisp_check_interrupt(L);
+    }
+    job->done = 1;
+    job->final_status = st;
+    snprintf(job->final_detail, sizeof(job->final_detail), "%s",
+             http_request_error(job->req));
+    return http_request_finish(L, job);
+}
+
+static int is_http_request(LispObject *obj)
+{
+    return obj && LISP_TYPE(obj) == LISP_HANDLE &&
+           LISP_HANDLE_TYPE(obj) != NULL &&
+           strcmp(LISP_HANDLE_TYPE(obj), HTTP_LISP_REQUEST_TYPE) == 0;
+}
+
+static HttpRequestJob *require_request_handle(Lisp *L, LispObject *obj,
+                                              const char *who)
+{
+    if (!is_http_request(obj))
+        raise_type(L, who, "requires an http request handle");
+    if (LISP_HANDLE_PTR(obj) == NULL) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "%s: request is closed", who);
+        lisp_raise_typed_data(L, sym_network_error, msg,
+                              lisp_make_keyword(L, ":closed"));
+    }
+    return (HttpRequestJob *)LISP_HANDLE_PTR(obj);
+}
+
+/* Close hook (plain C: no Lisp, no GC allocation; runs from http:close,
+ * lisp_free and the GC finalizer). The job itself is GC-allocated. */
+static void http_request_job_close(void *ptr)
+{
+    HttpRequestJob *job = ptr;
+    if (!job)
+        return;
+    if (job->req) {
+        http_request_free(job->req); /* cancels silently if still in flight */
+        job->req = NULL;
+    }
+}
+
+/* Wait interface: finished or a step due now; the request's socket and its
+ * inactivity/step deadline. */
+static int http_request_poll_ready(void *ptr)
+{
+    HttpRequestJob *job = ptr;
+    if (!job)
+        return 0;
+    if (job->done)
+        return 1;
+    return job->req && http_request_wait_ms(job->req) == 0;
+}
+
+static intptr_t http_request_poll_source(void *ptr, unsigned *interest)
+{
+    HttpRequestJob *job = ptr;
+    if (!job || !job->req) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    HttpSource src;
+    if (!http_request_source(job->req, &src) || src.handle < 0 ||
+        !src.flags) {
+        if (interest)
+            *interest = 0;
+        return -1;
+    }
+    if (interest)
+        *interest = src.flags;
+    return src.handle;
+}
+
+static int http_request_poll_wait_ms(void *ptr)
+{
+    HttpRequestJob *job = ptr;
+    if (!job || !job->req || job->done)
+        return -1;
+    return http_request_wait_ms(job->req);
+}
+
+static const LispHandlePoll http_request_poll = {
+    http_request_poll_ready,
+    http_request_poll_source,
+    http_request_poll_wait_ms,
+};
+
+static LispObject *builtin_http_request(Lisp *L, LispObject *args,
+                                        Environment *env)
+{
+    (void)env;
+    volatile HttpRequestJob *job = GC_malloc(sizeof(*job));
+    if (!job)
+        return lisp_raise_error(L, "out of memory");
+    memset((void *)job, 0, sizeof(*job));
+    job->output = NIL;
+    job->final_status = HTTP_OK;
+
+    if (http_request_start_common(L, args, (HttpRequestJob *)job))
+        return lisp_make_handle_poll(L, HTTP_LISP_REQUEST_TYPE,
+                                     (HttpRequestJob *)job,
+                                     http_request_job_close,
+                                     &http_request_poll);
+
+    /* Blocking call: drive to terminal and share the finish path; the
+       request is freed on every exit (including a finish/raise error). */
+    LispObject *result = NULL;
+    LISP_UNWIND_PROTECT(L, result,
+                        http_request_blocking_drive(L,
+                                                    (HttpRequestJob *)job),
+                        {
+                            if (job->req) {
+                                http_request_free(job->req);
+                                job->req = NULL;
+                            }
+                        });
     return result;
+}
+
+static LispObject *builtin_http_step(Lisp *L, LispObject *args,
+                                     Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("http:step");
+    LispObject *handle = lisp_car(args);
+    HttpRequestJob *job = require_request_handle(L, handle, "http:step");
+    if (job->done)
+        return http_request_finish(L, job);
+    if (L->interrupted)
+        lisp_check_interrupt(L);
+    HttpStatus st = http_request_step(job->req);
+    if (st == HTTP_PENDING)
+        return lisp_make_keyword(L, ":pending");
+    /* Latch the terminal outcome before finish so a later step repeats the
+       same result or error. */
+    job->done = 1;
+    job->final_status = st;
+    snprintf(job->final_detail, sizeof(job->final_detail), "%s",
+             http_request_error(job->req));
+    return http_request_finish(L, job);
 }
 
 /* ---------------------------------------------------------------- */
@@ -1071,8 +1243,9 @@ static LispObject *builtin_http_close(Lisp *L, LispObject *args,
     (void)env;
     CHECK_ARGS_1("http:close");
     LispObject *handle = lisp_car(args);
-    if (!is_http_stream(handle))
-        raise_type(L, "http:close", "requires an http stream");
+    if (!is_http_stream(handle) && !is_http_request(handle))
+        raise_type(L, "http:close",
+                   "requires an http stream or request handle");
     lisp_handle_close(handle);
     return NIL;
 }
@@ -1083,7 +1256,31 @@ static LispObject *builtin_http_cancel(Lisp *L, LispObject *args,
     (void)env;
     CHECK_ARGS_1("http:cancel");
     LispObject *handle = lisp_car(args);
-    HttpStream *s = require_stream(L, handle, "http:cancel");
+    if (is_http_request(handle)) {
+        if (LISP_HANDLE_PTR(handle) == NULL) {
+            lisp_raise_typed_data(L, sym_network_error,
+                                  "http:cancel: request is closed",
+                                  lisp_make_keyword(L, ":closed"));
+        }
+        HttpRequestJob *job = (HttpRequestJob *)LISP_HANDLE_PTR(handle);
+        if (job->done)
+            return NIL; /* already terminal: never overwrite the outcome */
+        if (job->req)
+            http_request_cancel(job->req); /* silent: releases connection */
+        job->done = 1;
+        job->final_status = HTTP_ERR_CANCELLED;
+        snprintf(job->final_detail, sizeof(job->final_detail), "cancelled");
+        return NIL;
+    }
+    if (!is_http_stream(handle))
+        raise_type(L, "http:cancel",
+                   "requires an http stream or request handle");
+    HttpStream *s = (HttpStream *)LISP_HANDLE_PTR(handle);
+    if (s == NULL) {
+        lisp_raise_typed_data(L, sym_network_error,
+                              "http:cancel: stream is closed",
+                              lisp_make_keyword(L, ":closed"));
+    }
     if (s->done)
         return NIL; /* already terminal: never overwrite the outcome */
     if (s->req)
@@ -1100,16 +1297,19 @@ static LispObject *builtin_http_cancel(Lisp *L, LispObject *args,
 
 static const LispExport http_exports[] = {
     { "request", builtin_http_request,
-      "Perform an HTTP(S) request and return an alist with status, headers, url and body." },
+      "Perform an HTTP(S) request and return an alist with status, headers, url and body; with :async #t returns a request handle for http:step." },
+    { "step", builtin_http_step,
+      "Advance an async HTTP request one step; returns :pending or the result alist." },
     { "open", builtin_http_open,
       "Start a streaming HTTP(S) request; returns an http stream handle." },
     { "response", builtin_http_response,
       "Block until a stream's status and headers are ready; returns an alist." },
     { "read", builtin_http_read,
       "Return the next body chunk from an http stream, or nil at end." },
-    { "close", builtin_http_close, "Close an http stream." },
+    { "close", builtin_http_close,
+      "Close an http stream or request handle." },
     { "cancel", builtin_http_cancel,
-      "Cancel an in-flight stream; later reads signal network-error :cancelled." },
+      "Cancel an in-flight stream or request; later operations signal network-error :cancelled." },
     { NULL, NULL, NULL },
 };
 

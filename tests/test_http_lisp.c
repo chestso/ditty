@@ -11,6 +11,7 @@
 
 #include "../include/lisp.h"
 
+#include <gc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,7 +70,9 @@ static void test_http_grant_and_validation(void)
     lisp_register_http(granted, 0);
 
     ASSERT_EQ(eval_ok(plain, "(bound? 'http:request)"), NIL);
+    ASSERT_EQ(eval_ok(plain, "(bound? 'http:step)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:request)"), LISP_TRUE);
+    ASSERT_EQ(eval_ok(granted, "(bound? 'http:step)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:open)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:response)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:read)"), LISP_TRUE);
@@ -77,6 +80,8 @@ static void test_http_grant_and_validation(void)
     ASSERT_EQ(eval_ok(granted, "(bound? 'http:cancel)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(granted, "(bound? 'request)"), NIL);
     ASSERT_EQ(eval_ok(granted, "(string? (documentation 'http:request))"),
+              LISP_TRUE);
+    ASSERT_EQ(eval_ok(granted, "(string? (documentation 'http:step))"),
               LISP_TRUE);
 
     static const char *const cases[] = {
@@ -98,6 +103,10 @@ static void test_http_grant_and_validation(void)
         "(http:open 42)",
         "(http:open \"http://x\" :max-body 1)",
         "(http:open \"http://x\" :output (open-output-string))",
+        "(http:open \"http://x\" :async #t)",
+        "(http:step)",
+        "(http:step 42)",
+        "(http:step (http:open \"http://127.0.0.1:1/\"))",
         "(http:close 42)",
         "(http:cancel 42)",
         "(http:cancel)",
@@ -176,6 +185,177 @@ static void test_http_grant_and_validation(void)
     lisp_free(granted);
 }
 
+/* Async request handles: validation, close/cancel dual handle types, early
+ * errors matching the blocking call, and lisp_free. */
+static void test_http_request_async_validation(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    lisp_register_fs(L);
+
+    /* :async returns a waitable request handle; close is idempotent and
+       use-after-close signals :closed with the request wording. */
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define h (http:request \"http://127.0.0.1:1/\" :async #t)) "
+        "  (define is-handle (%handle? h)) "
+        "  (define c1 (http:close h)) "
+        "  (define c2 (http:close h)) "
+        "  (define step-closed "
+        "    (condition-case e (http:step h) "
+        "      (network-error (list (error-data e) (error-message e))))) "
+        "  (define cancel-closed "
+        "    (condition-case e (http:cancel h) "
+        "      (network-error (list (error-data e) (error-message e))))) "
+        "  (list is-handle c1 c2 step-closed cancel-closed))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), NIL);
+    ASSERT_EQ(nth(out, 2), NIL);
+    ASSERT_EQ(nth(nth(out, 3), 0), lisp_make_keyword(L, ":closed"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(out, 3), 1)),
+                  "http:step: request is closed");
+    ASSERT_EQ(nth(nth(out, 4), 0), lisp_make_keyword(L, ":closed"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(out, 4), 1)),
+                  "http:cancel: request is closed");
+
+    /* Cancel leaves an open terminal tombstone: net:wait reports ready, step
+       signals :cancelled with the blocking detail, repeated steps/cancels
+       keep the latched outcome. */
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define h (http:request \"http://127.0.0.1:1/\" :async #t)) "
+        "  (define c1 (http:cancel h)) "
+        "  (define c2 (http:cancel h)) "
+        "  (define open (%handle-open? h)) "
+        "  (define ready (length (net:wait (list h) 0))) "
+        "  (define s1 (condition-case e (http:step h) "
+        "               (network-error (list (error-data e) (error-message e))))) "
+        "  (define s2 (condition-case e (http:step h) "
+        "               (network-error (list (error-data e) (error-message e))))) "
+        "  (http:close h) "
+        "  (list c1 c2 open ready s1 s2))");
+    ASSERT_EQ(nth(out, 0), NIL);
+    ASSERT_EQ(nth(out, 1), NIL);
+    ASSERT_EQ(nth(out, 2), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 1);
+    for (int i = 4; i <= 5; i++) {
+        LispObject *s = nth(out, i);
+        ASSERT_EQ(nth(s, 0), lisp_make_keyword(L, ":cancelled"));
+        ASSERT_STR_EQ(LISP_STR_VAL(nth(s, 1)), "cancelled");
+    }
+
+    /* Handle-kind type errors and http:open rejecting :async. */
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define st (http:open \"http://127.0.0.1:1/\")) "
+        "  (define m1 (condition-case e (http:step 42) (type-error (error-message e)))) "
+        "  (define m2 (condition-case e (http:step st) (type-error (error-message e)))) "
+        "  (define m3 (condition-case e (http:step) (program-error (error-message e)))) "
+        "  (define m4 (condition-case e (http:close 42) (type-error (error-message e)))) "
+        "  (define m5 (condition-case e (http:cancel 42) (type-error (error-message e)))) "
+        "  (define m6 (condition-case e (http:read 42) (type-error (error-message e)))) "
+        "  (define m7 (condition-case e (http:response 42) (type-error (error-message e)))) "
+        "  (define m8 (condition-case e (http:open \"http://127.0.0.1:1/\" :async #t) "
+        "               (program-error (error-message e)))) "
+        "  (http:close st) "
+        "  (list m1 m2 m3 m4 m5 m6 m7 m8))");
+    static const char *const msgs[] = {
+        "http:step: requires an http request handle",
+        "http:step: requires an http request handle",
+        "http:step requires 1 argument",
+        "http:close: requires an http stream or request handle",
+        "http:cancel: requires an http stream or request handle",
+        "http:read: requires an http stream",
+        "http:response: requires an http stream",
+        "http:open: unknown keyword argument",
+    };
+    for (int i = 0; i < 8; i++)
+        ASSERT_STR_EQ(LISP_STR_VAL(nth(out, i)), msgs[i]);
+
+    /* Early validation/start errors are the blocking call's exact error
+       objects (type, message, error-data), raised at the async call. */
+    const char *tmp = "http_lisp_closed_out.tmp";
+    FILE *tmpf = fopen(tmp, "wb");
+    ASSERT_NOT_NULL(tmpf);
+    fputs("x", tmpf);
+    fclose(tmpf);
+    define_string(L, "closed-path", tmp);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define f (fs:open closed-path \"w\")) "
+        "  (close f) "
+        "  (define (pair b a) "
+        "    (let ((eb (condition-case e (b) "
+        "                (error (list (error-type e) (error-message e) "
+        "                             (error-data e))))) "
+        "          (ea (condition-case e (a) "
+        "                (error (list (error-type e) (error-message e) "
+        "                             (error-data e)))))) "
+        "      (list (equal? eb ea) eb ea))) "
+        "  (define p1 (pair "
+        "    (lambda () (http:request \"not-a-url\")) "
+        "    (lambda () (http:request \"not-a-url\" :async #t)))) "
+        "  (define p2 (pair "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :method \"BAD METHOD\")) "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :method \"BAD METHOD\" "
+        "                            :async #t)))) "
+        "  (define p3 (pair "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :method \"POST\" "
+        "                            :max-redirects 1)) "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :method \"POST\" "
+        "                            :max-redirects 1 :async #t)))) "
+        "  (define p4 (pair "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :output 42)) "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :output 42 "
+        "                            :async #t)))) "
+        "  (define p5 (pair "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :output f)) "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :output f "
+        "                            :async #t)))) "
+        "  (define p6 (pair "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :max-body 0)) "
+        "    (lambda () (http:request \"http://127.0.0.1:1/\" :max-body 0 "
+        "                            :async #t)))) "
+        "  (list p1 p2 p3 p4 p5 p6))");
+    for (int i = 0; i < 6; i++) {
+        LispObject *p = nth(out, i);
+        ASSERT_EQ(nth(p, 0), LISP_TRUE);
+        ASSERT_EQ(LISP_TYPE(nth(p, 1)), LISP_CONS);
+    }
+    ASSERT_EQ(nth(nth(nth(out, 0), 1), 0), lisp_intern(L, "network-error"));
+    ASSERT_EQ(nth(nth(nth(out, 0), 1), 2), lisp_make_keyword(L, ":url"));
+    ASSERT_EQ(nth(nth(nth(out, 1), 1), 0), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(nth(out, 1), 1), 1)), "invalid method");
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(nth(out, 2), 1), 1)),
+                  "redirects require GET or HEAD without a body");
+    ASSERT_EQ(nth(nth(nth(out, 3), 1), 0), lisp_intern(L, "type-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(nth(out, 3), 1), 1)),
+                  "http:request: :output must be an open output stream");
+    ASSERT_EQ(nth(nth(nth(out, 4), 1), 0), lisp_intern(L, "stream-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(nth(nth(out, 4), 1), 1)),
+                  "http: :output stream is closed");
+    ASSERT_EQ(nth(nth(nth(out, 5), 1), 0), lisp_intern(L, "program-error"));
+    remove(tmp);
+
+    /* lisp_free() closes an open request handle before destroying the
+       client (an unreferenced async handle; no server needed). */
+    Lisp *leak = lisp_new();
+    ASSERT_NOT_NULL(leak);
+    lisp_register_http(leak, 0);
+    LispObject *req_obj =
+        eval_ok(leak, "(http:request \"http://127.0.0.1:1/\" :async #t)");
+    ASSERT_EQ(LISP_TYPE(req_obj), LISP_HANDLE);
+    lisp_free(leak);
+
+    lisp_free(L);
+}
+
 #ifndef _WIN32
 
 /* ---------------------------------------------------------------- */
@@ -197,8 +377,10 @@ typedef struct Handler
     size_t reply_len;
     size_t split_at; /* 0 = send in one piece */
     int split_pause_ms;
-    int stall_before_reply_ms; /* hold the connection open before replying */
-    int hold_open_ms;          /* keep the connection open after replying */
+    int stall_before_reply_ms;    /* hold the connection open before replying */
+    int hold_open_ms;             /* keep the connection open after replying */
+    int wait_eof;                 /* read until the client closes (no reply) */
+    int expect_content_length_ge; /* 0 = don't check; else minimum body */
 } Handler;
 
 typedef struct LoopServer
@@ -316,6 +498,9 @@ static int serve_conn(int cfd, const Handler *h)
             break;
         body_len += (size_t)r;
     }
+    if (h->expect_content_length_ge > 0 &&
+        cl < h->expect_content_length_ge)
+        return 15;
     if (h->check_body) {
         if ((size_t)cl != h->expect_body_len)
             return 11;
@@ -324,6 +509,12 @@ static int serve_conn(int cfd, const Handler *h)
         if (h->expect_body_len > 0 &&
             memcmp(body, h->expect_body, h->expect_body_len) != 0)
             return 13;
+    }
+    if (h->wait_eof) {
+        char tmp[256];
+        while (recv(cfd, tmp, sizeof(tmp), 0) > 0) {
+        }
+        return 0;
     }
 
     if (h->stall_before_reply_ms > 0)
@@ -343,19 +534,27 @@ static int serve_conn(int cfd, const Handler *h)
     return 0;
 }
 
-static LoopServer server_start(const Handler *h)
+/* Fork a server that serves N connections sequentially on LFD, then exits
+ * (closing LFD in the parent). */
+static LoopServer spawn_server_fd(int lfd, int port, const Handler *h, int n)
 {
-    int port = 0;
-    int lfd = listen_loopback(&port);
     pid_t pid = fork();
     ASSERT_TRUE(pid >= 0);
     if (pid == 0) {
         signal(SIGPIPE, SIG_IGN);
         alarm(15);
-        int cfd = accept(lfd, NULL, NULL);
-        int rc = cfd >= 0 ? serve_conn(cfd, h) : 14;
-        if (cfd >= 0)
+        int rc = 0;
+        for (int i = 0; i < n; i++) {
+            int cfd = accept(lfd, NULL, NULL);
+            if (cfd < 0) {
+                rc = 14;
+                break;
+            }
+            rc = serve_conn(cfd, h);
             close(cfd);
+            if (rc != 0)
+                break;
+        }
         close(lfd);
         _exit(rc);
     }
@@ -364,11 +563,31 @@ static LoopServer server_start(const Handler *h)
     return s;
 }
 
+static LoopServer server_start_n(const Handler *h, int n)
+{
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    return spawn_server_fd(lfd, port, h, n);
+}
+
+static LoopServer server_start(const Handler *h)
+{
+    return server_start_n(h, 1);
+}
+
 static void server_expect_ok(LoopServer s)
 {
     int st = 0;
     waitpid(s.pid, &st, 0);
-    ASSERT_TRUE(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) {
+        fprintf(stderr,
+                "  FAIL: server pid %d exited=%d status=%d signaled=%d "
+                "sig=%d\n",
+                (int)s.pid, WIFEXITED(st),
+                WIFEXITED(st) ? WEXITSTATUS(st) : -1, WIFSIGNALED(st),
+                WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+        abort();
+    }
 }
 
 static void server_stop(LoopServer s)
@@ -390,6 +609,78 @@ static size_t make_reply(unsigned char *out, size_t cap, const char *status,
     if (body_len > 0)
         memcpy(out + n, body, body_len);
     return (size_t)n + body_len;
+}
+
+static void assert_clean(Lisp *L)
+{
+    ASSERT_NULL(L->machine);
+    ASSERT_NULL(L->call_stack);
+    ASSERT_EQ(L->call_stack_depth, 0);
+    ASSERT_NULL(L->eval_frame);
+    ASSERT_NULL(L->macro_expansion);
+}
+
+static __attribute__((noinline)) void scrub_stack(void)
+{
+    volatile char z[65536];
+    memset((char *)z, 0, sizeof(z));
+}
+
+static void load_async_lib(Lisp *L)
+{
+    const char *dirs[] = { DITTY_TEST_SRCDIR "/lisp" };
+    lisp_set_load_path(L, dirs, 1);
+    eval_ok(L, "(progn (require 'async) (use-package 'async))");
+}
+
+/* Lisp helpers shared by the direct-handle parity tests: request-async-ok?
+ * drives an :async request handle with net:wait + http:step (no fibers),
+ * outcome normalizes a result or error into comparable data, and parity
+ * compares the blocking call with the direct-handle path on the same
+ * server/URL. */
+static void define_async_helpers(Lisp *L)
+{
+    eval_ok(
+        L,
+        "(progn "
+        "  (define (request-async-ok? args) "
+        "    (let ((h (apply http:request (append args (list :async #t))))) "
+        "      (unwind-protect "
+        "        (let loop () "
+        "          (let ((r (http:step h))) "
+        "            (if (eq? r :pending) "
+        "              (progn (net:wait (list h) 1000) (loop)) "
+        "              r))) "
+        "        (http:close h)))) "
+        "  (define (outcome thunk) "
+        "    (condition-case e "
+        "      (let ((r (thunk))) "
+        "        (list 'ok "
+        "              (alist-get 'status r) "
+        "              (alist-get 'headers r) "
+        "              (alist-get 'url r) "
+        "              (alist-get 'body r))) "
+        "      (error (list 'error (error-type e) (error-message e) "
+        "                   (error-data e))))) "
+        "  (define (parity args) "
+        "    (let ((blocking (outcome (lambda () (apply http:request args)))) "
+        "          (asynced (outcome (lambda () (request-async-ok? args))))) "
+        "      (list blocking asynced (equal? blocking asynced)))))");
+}
+
+static LispObject *parity_call(Lisp *L, const char *args_expr, const char *what)
+{
+    char code[4096];
+    snprintf(code, sizeof(code), "(parity %s)", args_expr);
+    LispObject *out = eval_ok(L, code);
+    if (nth(out, 2) != LISP_TRUE) {
+        fprintf(stderr,
+                "  FAIL: parity mismatch for %s:\n    blocking: %s\n"
+                "    async:    %s\n",
+                what, lisp_print(nth(out, 0)), lisp_print(nth(out, 1)));
+        abort();
+    }
+    return nth(out, 0);
 }
 
 /* ---------------------------------------------------------------- */
@@ -1055,12 +1346,832 @@ static void test_http_max_body_semantics(void)
     lisp_free(L);
 }
 
+/* The direct :async handle path (http:request :async #t + http:step) shares
+ * the blocking call's options, engine, sink, result and error mapping:
+ * compare blocking http:request with the handle path on the same server URL
+ * for the result/error matrix. */
+static void test_http_request_async_parity_matrix(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    lisp_register_fs(L);
+    define_async_helpers(L);
+
+    unsigned char reply[1024];
+    Handler h;
+    char url[128];
+    LispObject *o;
+
+    /* 200 text. */
+    const unsigned char hello[] = "hello";
+    size_t rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK",
+                             "content-type: text/plain\r\nx-reply: ok\r\n",
+                             hello, sizeof(hello) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_method = "GET";
+    h.expect_path = "/text";
+    h.reply = reply;
+    h.reply_len = rlen;
+    LoopServer srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/text", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url)", "200 text");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "hello");
+    server_expect_ok(srv);
+
+    /* 200 binary. */
+    const unsigned char bin[] = { 255, 0, 13, 10, 65 };
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK",
+                      "content-type: application/octet-stream\r\n", bin,
+                      sizeof(bin));
+    memset(&h, 0, sizeof(h));
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/bin", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url :binary #t)", "200 binary");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 200);
+    ASSERT_EQ(LISP_TYPE(nth(o, 4)), LISP_BYTEVECTOR);
+    ASSERT_EQ(LISP_BYTEVECTOR_LEN(nth(o, 4)), sizeof(bin));
+    ASSERT_MEM_EQ(LISP_BYTEVECTOR_DATA(nth(o, 4)), bin, sizeof(bin));
+    server_expect_ok(srv);
+
+    /* 404 and 500 are ordinary results. */
+    const unsigned char missing[] = "missing";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 404 Not Found", "",
+                      missing, sizeof(missing) - 1);
+    memset(&h, 0, sizeof(h));
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/missing", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url)", "404");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 404);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "missing");
+    server_expect_ok(srv);
+
+    const unsigned char oops[] = "oops";
+    rlen = make_reply(reply, sizeof(reply),
+                      "HTTP/1.1 500 Internal Server Error", "", oops,
+                      sizeof(oops) - 1);
+    memset(&h, 0, sizeof(h));
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/boom", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url)", "500");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 500);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "oops");
+    server_expect_ok(srv);
+
+    /* POST with a string body and a bytevector body. */
+    const unsigned char post_body[] = "abc";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "", hello,
+                      sizeof(hello) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_method = "POST";
+    h.expect_path = "/post";
+    h.expect_body = post_body;
+    h.expect_body_len = sizeof(post_body) - 1;
+    h.check_body = 1;
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/post", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url :method \"POST\" :body \"abc\")",
+                    "POST string body");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "hello");
+    server_expect_ok(srv);
+
+    const unsigned char post_bin[] = { 0, 1, 2, 255, 10, 13 };
+    memset(&h, 0, sizeof(h));
+    h.expect_method = "POST";
+    h.expect_body = post_bin;
+    h.expect_body_len = sizeof(post_bin);
+    h.check_body = 1;
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/postbin", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(
+        L, "(list url :method \"POST\" :body #u8(0 1 2 255 10 13))",
+        "POST bytevector body");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "hello");
+    server_expect_ok(srv);
+
+    /* Split UTF-8 across response chunks (inside the é). */
+    const unsigned char utf8_body[] = "h\xC3\xA9llo";
+    char shead[256];
+    int shlen = snprintf(shead, sizeof(shead),
+                         "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n"
+                         "connection: close\r\n\r\n",
+                         sizeof(utf8_body) - 1);
+    ASSERT_TRUE(shlen > 0);
+    unsigned char sreply[512];
+    memcpy(sreply, shead, (size_t)shlen);
+    memcpy(sreply + shlen, utf8_body, sizeof(utf8_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/utf8";
+    h.reply = sreply;
+    h.reply_len = (size_t)shlen + sizeof(utf8_body) - 1;
+    h.split_at = (size_t)shlen + 2;
+    h.split_pause_ms = 30;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/utf8", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url)", "split UTF-8");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "h\xC3\xA9llo");
+    server_expect_ok(srv);
+
+    /* Redirect chain across three origins, final URL reported. */
+    int p1 = 0, p2 = 0, p3 = 0;
+    int l1 = listen_loopback(&p1);
+    int l2 = listen_loopback(&p2);
+    int l3 = listen_loopback(&p3);
+    char u1[128], u2[128], u3[128];
+    snprintf(u1, sizeof(u1), "http://127.0.0.1:%d/r1", p1);
+    snprintf(u2, sizeof(u2), "http://127.0.0.1:%d/r2", p2);
+    snprintf(u3, sizeof(u3), "http://127.0.0.1:%d/r3", p3);
+    char rr1[512], rr2[512];
+    snprintf(rr1, sizeof(rr1),
+             "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+             "content-length: 0\r\nconnection: close\r\n\r\n",
+             u2);
+    snprintf(rr2, sizeof(rr2),
+             "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+             "content-length: 0\r\nconnection: close\r\n\r\n",
+             u3);
+    const unsigned char final_body[] = "final";
+    unsigned char rr3[512];
+    size_t rr3len = make_reply(rr3, sizeof(rr3), "HTTP/1.1 200 OK", "",
+                               final_body, sizeof(final_body) - 1);
+    Handler h1, h2, h3;
+    memset(&h1, 0, sizeof(h1));
+    h1.expect_path = "/r1";
+    h1.reply = (unsigned char *)rr1;
+    h1.reply_len = strlen(rr1);
+    memset(&h2, 0, sizeof(h2));
+    h2.expect_path = "/r2";
+    h2.reply = (unsigned char *)rr2;
+    h2.reply_len = strlen(rr2);
+    memset(&h3, 0, sizeof(h3));
+    h3.expect_path = "/r3";
+    h3.reply = rr3;
+    h3.reply_len = rr3len;
+    LoopServer s1 = spawn_server_fd(l1, p1, &h1, 2);
+    LoopServer s2 = spawn_server_fd(l2, p2, &h2, 2);
+    LoopServer s3 = spawn_server_fd(l3, p3, &h3, 2);
+    define_string(L, "url", u1);
+    o = parity_call(L, "(list url)", "redirect chain");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 3)), u3);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "final");
+    server_expect_ok(s1);
+    server_expect_ok(s2);
+    server_expect_ok(s3);
+
+    /* Cross-origin redirect drops :secret-headers (and Authorization). */
+    int q1 = 0, q2 = 0;
+    int m1 = listen_loopback(&q1);
+    int m2 = listen_loopback(&q2);
+    char v1[128], v2[128];
+    snprintf(v1, sizeof(v1), "http://127.0.0.1:%d/start", q1);
+    snprintf(v2, sizeof(v2), "http://127.0.0.1:%d/final", q2);
+    char ro_reply[512];
+    snprintf(ro_reply, sizeof(ro_reply),
+             "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+             "content-length: 0\r\nconnection: close\r\n\r\n",
+             v2);
+    unsigned char fin_reply[512];
+    size_t fin_len = make_reply(fin_reply, sizeof(fin_reply),
+                                "HTTP/1.1 200 OK", "", final_body,
+                                sizeof(final_body) - 1);
+    Handler ho, hf;
+    memset(&ho, 0, sizeof(ho));
+    ho.expect_method = "GET";
+    ho.expect_path = "/start";
+    ho.expect_header = "Authorization: Bearer tok";
+    ho.expect_header2 = "X-Secret: hide";
+    ho.reply = (unsigned char *)ro_reply;
+    ho.reply_len = strlen(ro_reply);
+    memset(&hf, 0, sizeof(hf));
+    hf.expect_method = "GET";
+    hf.expect_path = "/final";
+    hf.expect_header = "X-Public: yes";
+    hf.forbid_header = "Authorization:";
+    hf.forbid_header2 = "X-Secret:";
+    hf.reply = fin_reply;
+    hf.reply_len = fin_len;
+    LoopServer so = spawn_server_fd(m1, q1, &ho, 2);
+    LoopServer sf = spawn_server_fd(m2, q2, &hf, 2);
+    define_string(L, "url", v1);
+    o = parity_call(
+        L,
+        "(list url :headers '((\"Authorization\" . \"Bearer tok\") "
+        "(\"X-Secret\" . \"hide\") (\"X-Public\" . \"yes\")) "
+        ":secret-headers '(\"X-Secret\"))",
+        "cross-origin secret headers");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_EQ(LISP_INT_VAL(nth(o, 1)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 3)), v2);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "final");
+    server_expect_ok(so);
+    server_expect_ok(sf);
+
+    /* :max-redirects limit error (two servers redirect to each other). */
+    int ra_p = 0, rb_p = 0;
+    int ra_l = listen_loopback(&ra_p);
+    int rb_l = listen_loopback(&rb_p);
+    char ra_u[128], rb_u[128];
+    snprintf(ra_u, sizeof(ra_u), "http://127.0.0.1:%d/a", ra_p);
+    snprintf(rb_u, sizeof(rb_u), "http://127.0.0.1:%d/b", rb_p);
+    char ra_r[512], rb_r[512];
+    snprintf(ra_r, sizeof(ra_r),
+             "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+             "content-length: 0\r\nconnection: close\r\n\r\n",
+             rb_u);
+    snprintf(rb_r, sizeof(rb_r),
+             "HTTP/1.1 302 Found\r\nlocation: %s\r\n"
+             "content-length: 0\r\nconnection: close\r\n\r\n",
+             ra_u);
+    Handler hra, hrb;
+    memset(&hra, 0, sizeof(hra));
+    hra.reply = (unsigned char *)ra_r;
+    hra.reply_len = strlen(ra_r);
+    memset(&hrb, 0, sizeof(hrb));
+    hrb.reply = (unsigned char *)rb_r;
+    hrb.reply_len = strlen(rb_r);
+    LoopServer sra = spawn_server_fd(ra_l, ra_p, &hra, 2);
+    LoopServer srb = spawn_server_fd(rb_l, rb_p, &hrb, 2);
+    define_string(L, "url", ra_u);
+    o = parity_call(L, "(list url :max-redirects 1)",
+                    "max-redirects limit");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "too many redirects (limit 1)");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":redirect"));
+    server_expect_ok(sra);
+    server_expect_ok(srb);
+
+    /* :max-body cap error. */
+    const unsigned char long_body[] = "0123456789";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
+                      long_body, sizeof(long_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/big", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url :max-body 4)", "max-body limit");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "response body exceeds the cap");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":body-limit"));
+    server_expect_ok(srv);
+
+    /* :output to an output string port. */
+    const unsigned char out_body[] = "outbody";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
+                      out_body, sizeof(out_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/out";
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/out", srv.port);
+    define_string(L, "url", url);
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define p1 (open-output-string)) "
+        "  (define p2 (open-output-string)) "
+        "  (define b (http:request url :output p1)) "
+        "  (define a (request-async-ok? (list url :output p2))) "
+        "  (list (equal? (alist-get 'status b) (alist-get 'status a)) "
+        "        (null? (alist-get 'body b)) "
+        "        (null? (alist-get 'body a)) "
+        "        (equal? (get-output-string p1) \"outbody\") "
+        "        (equal? (get-output-string p2) \"outbody\")))");
+    for (int i = 0; i < 5; i++)
+        ASSERT_EQ(nth(o, i), LISP_TRUE);
+    server_expect_ok(srv);
+
+    /* :output to a file stream. */
+    const char *out1_path = "http_lisp_async_out1.tmp";
+    const char *out2_path = "http_lisp_async_out2.tmp";
+    remove(out1_path);
+    remove(out2_path);
+    const unsigned char file_body[] = "filebody";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
+                      file_body, sizeof(file_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/fileout";
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/fileout", srv.port);
+    define_string(L, "url", url);
+    define_string(L, "out1", out1_path);
+    define_string(L, "out2", out2_path);
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define b (let ((f (fs:open out1 \"w\"))) "
+        "             (unwind-protect (http:request url :output f) "
+        "               (close f)))) "
+        "  (define a (let ((f (fs:open out2 \"w\"))) "
+        "             (unwind-protect "
+        "               (request-async-ok? (list url :output f)) "
+        "               (close f)))) "
+        "  (list (equal? (alist-get 'status b) (alist-get 'status a)) "
+        "        (null? (alist-get 'body b)) "
+        "        (null? (alist-get 'body a)) "
+        "        (equal? (utf8->string-lossy (fs:read-file out1)) \"filebody\") "
+        "        (equal? (fs:read-file out1) (fs:read-file out2))))");
+    for (int i = 0; i < 5; i++)
+        ASSERT_EQ(nth(o, i), LISP_TRUE);
+    server_expect_ok(srv);
+    remove(out1_path);
+    remove(out2_path);
+
+    /* :output write failure (read-only file stream) matches the blocking
+       stream-error. */
+    const char *ro_path = "http_lisp_ro_out.tmp";
+    FILE *rof = fopen(ro_path, "wb");
+    ASSERT_NOT_NULL(rof);
+    fputs("seed", rof);
+    fclose(rof);
+    define_string(L, "ro-path", ro_path);
+    const unsigned char ro_body[] = "body";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "",
+                      ro_body, sizeof(ro_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/roout";
+    h.reply = reply;
+    h.reply_len = rlen;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/roout", srv.port);
+    define_string(L, "url", url);
+    o = eval_ok(
+        L,
+        "(progn "
+        "  (define f1 (fs:open ro-path \"r\")) "
+        "  (define f2 (fs:open ro-path \"r\")) "
+        "  (define rb (outcome (lambda () (http:request url :output f1)))) "
+        "  (define ra (outcome (lambda () (request-async-ok? "
+        "     (list url :output f2))))) "
+        "  (close f1) "
+        "  (close f2) "
+        "  (list (equal? rb ra) rb ra))");
+    ASSERT_EQ(nth(o, 0), LISP_TRUE);
+    LispObject *rb = nth(o, 1);
+    ASSERT_EQ(nth(rb, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(rb, 1), lisp_intern(L, "stream-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(rb, 2)),
+                  "http:request: output stream write failed");
+    server_expect_ok(srv);
+    remove(ro_path);
+
+    /* Invalid URL and :max-body 0 refused (validation, no I/O). */
+    o = parity_call(L, "(list \"not-a-url\")", "invalid URL");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":url"));
+    o = parity_call(L, "(list \"http://127.0.0.1:1/\" :max-body 0)",
+                    "max-body 0 refused");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "program-error"));
+
+    /* Inactivity :timeout error. */
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/timeout";
+    h.reply = reply;
+    h.reply_len = rlen;
+    h.stall_before_reply_ms = 200;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/timeout", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url :timeout 50)", "inactivity timeout");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "error"));
+    ASSERT_EQ(nth(o, 1), lisp_intern(L, "network-error"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 2)), "request timed out after 50 ms");
+    ASSERT_EQ(nth(o, 3), lisp_make_keyword(L, ":timeout"));
+    server_expect_ok(srv);
+
+    /* :timeout 0 disables the inactivity budget; the stalled reply still
+       completes. */
+    const unsigned char ok_body[] = "ok";
+    rlen = make_reply(reply, sizeof(reply), "HTTP/1.1 200 OK", "", ok_body,
+                      sizeof(ok_body) - 1);
+    memset(&h, 0, sizeof(h));
+    h.expect_path = "/timeout0";
+    h.reply = reply;
+    h.reply_len = rlen;
+    h.stall_before_reply_ms = 120;
+    srv = server_start_n(&h, 2);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/timeout0", srv.port);
+    define_string(L, "url", url);
+    o = parity_call(L, "(list url :timeout 0)", "timeout 0 disabled budget");
+    ASSERT_EQ(nth(o, 0), lisp_intern(L, "ok"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(o, 4)), "ok");
+    server_expect_ok(srv);
+
+    ASSERT_NULL(L->open_handles);
+    assert_clean(L);
+    lisp_free(L);
+}
+
+/* Direct request-handle loop without fibers: cooperative stepping with
+ * net:wait, poll-table contract, and pending progress while another request
+ * stalls. */
+static void test_http_request_async_direct_loop(void)
+{
+    static const unsigned char fast_body[] = "fast";
+    static const unsigned char slow_body[] = "slow";
+    unsigned char fast_reply[512];
+    unsigned char slow_reply[512];
+    size_t fast_len = make_reply(fast_reply, sizeof(fast_reply),
+                                 "HTTP/1.1 200 OK", "", fast_body,
+                                 sizeof(fast_body) - 1);
+    size_t slow_len = make_reply(slow_reply, sizeof(slow_reply),
+                                 "HTTP/1.1 200 OK", "", slow_body,
+                                 sizeof(slow_body) - 1);
+    Handler hf, hs;
+    memset(&hf, 0, sizeof(hf));
+    hf.expect_path = "/fast";
+    hf.reply = fast_reply;
+    hf.reply_len = fast_len;
+    memset(&hs, 0, sizeof(hs));
+    hs.expect_path = "/slow";
+    hs.reply = slow_reply;
+    hs.reply_len = slow_len;
+    hs.stall_before_reply_ms = 5000;
+    LoopServer fast = server_start(&hf);
+    LoopServer slow = server_start(&hs);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    char slow_url[128], fast_url[128];
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/slow",
+             slow.port);
+    snprintf(fast_url, sizeof(fast_url), "http://127.0.0.1:%d/fast",
+             fast.port);
+    define_string(L, "slow-url", slow_url);
+    define_string(L, "fast-url", fast_url);
+
+    /* Poll table contract on a request handle: ready == (wait_ms == 0)
+       while pending, the request socket is reported, and a finished request
+       is ready with no wait target/deadline. The stream handle follows the
+       same contract. */
+    Handler hp;
+    memset(&hp, 0, sizeof(hp));
+    const unsigned char ok_body[] = "ok";
+    unsigned char ok_reply[512];
+    size_t ok_len = make_reply(ok_reply, sizeof(ok_reply), "HTTP/1.1 200 OK",
+                               "", ok_body, sizeof(ok_body) - 1);
+    hp.reply = ok_reply;
+    hp.reply_len = ok_len;
+    LoopServer psrv = server_start(&hp);
+    char purl[128];
+    snprintf(purl, sizeof(purl), "http://127.0.0.1:%d/poll", psrv.port);
+    define_string(L, "poll-url", purl);
+
+    LispObject *rq = eval_ok(
+        L, "(progn (define rq (http:request poll-url :async #t)) rq)");
+    ASSERT_EQ(LISP_TYPE(rq), LISP_HANDLE);
+    const LispHandlePoll *rpoll = LISP_HANDLE_POLL(rq);
+    ASSERT_NOT_NULL(rpoll);
+    void *rptr = LISP_HANDLE_PTR(rq);
+    ASSERT_NOT_NULL(rptr);
+    eval_ok(L, "(http:step rq)");
+    int rready = rpoll->ready(rptr);
+    int rwait = rpoll->wait_ms(rptr);
+    ASSERT_EQ(rready, rwait == 0 ? 1 : 0);
+    unsigned rinterest = 0;
+    intptr_t rsrc = rpoll->source(rptr, &rinterest);
+    ASSERT_TRUE((rsrc >= 0 && rinterest != 0) ||
+                (rsrc < 0 && rinterest == 0));
+    eval_ok(L,
+            "(let loop () "
+            "  (let ((r (http:step rq))) "
+            "    (if (eq? r :pending) (progn (net:wait (list rq) 1000) (loop)) r)))");
+    ASSERT_EQ(rpoll->ready(rptr), 1);
+    ASSERT_EQ(rpoll->wait_ms(rptr), -1);
+    unsigned rinterest2 = 1;
+    ASSERT_EQ(rpoll->source(rptr, &rinterest2), -1);
+    ASSERT_EQ(rinterest2, 0);
+    eval_ok(L, "(http:close rq)");
+    ASSERT_NULL(L->open_handles);
+    server_expect_ok(psrv);
+
+    /* Stream handle contract for comparison. */
+    LoopServer pstream_srv = server_start(&hp);
+    snprintf(purl, sizeof(purl), "http://127.0.0.1:%d/polls",
+             pstream_srv.port);
+    define_string(L, "poll-url", purl);
+    LispObject *st = eval_ok(L, "(progn (define st (http:open poll-url)) st)");
+    ASSERT_EQ(LISP_TYPE(st), LISP_HANDLE);
+    const LispHandlePoll *spoll = LISP_HANDLE_POLL(st);
+    ASSERT_NOT_NULL(spoll);
+    void *sptr = LISP_HANDLE_PTR(st);
+    ASSERT_NOT_NULL(sptr);
+    eval_ok(L, "(http:response st)");
+    eval_ok(L,
+            "(let loop () "
+            "  (let ((c (http:read st))) (if (null? c) nil (loop))))");
+    ASSERT_EQ(spoll->ready(sptr), 1);
+    ASSERT_EQ(spoll->wait_ms(sptr), -1);
+    unsigned sinterest = 1;
+    ASSERT_EQ(spoll->source(sptr, &sinterest), -1);
+    ASSERT_EQ(sinterest, 0);
+    eval_ok(L, "(http:close st)");
+    server_expect_ok(pstream_srv);
+
+    /* Cooperative loop: the fast request completes while the stalled one
+       stays pending. drive advances one handle until it finishes or its next
+       step is no longer due (the handle parks on a socket/readiness wait). */
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define (drive h) "
+        "    (let loop () "
+        "      (let ((r (http:step h))) "
+        "        (cond "
+        "          ((not (eq? r :pending)) r) "
+        "          ((null? (net:wait (list h) 0)) :pending) "
+        "          (#t (loop)))))) "
+        "  (define slow (http:request slow-url :async #t)) "
+        "  (define fast (http:request fast-url :async #t)) "
+        "  (define t0 (current-time-ms)) "
+        "  (define slow-r (drive slow)) "
+        "  (define slow-ms (- (current-time-ms) t0)) "
+        "  (define t1 (current-time-ms)) "
+        "  (define fast-r :pending) "
+        "  (define tries 0) "
+        "  (let loop () "
+        "    (when (and (eq? fast-r :pending) (< tries 200)) "
+        "      (set! tries (+ tries 1)) "
+        "      (net:wait (list slow fast) 20) "
+        "      (set! fast-r (drive fast)) "
+        "      (loop))) "
+        "  (define fast-ms (- (current-time-ms) t1)) "
+        "  (http:close slow) "
+        "  (http:close fast) "
+        "  (list (eq? slow-r :pending) (< slow-ms 400) (< fast-ms 800) "
+        "        (if (eq? fast-r :pending) 'no (alist-get 'status fast-r)) "
+        "        (if (eq? fast-r :pending) nil (alist-get 'body fast-r))))");
+    ASSERT_EQ(nth(out, 0), LISP_TRUE);
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(nth(out, 2), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 4)), "fast");
+    ASSERT_NULL(L->open_handles);
+    server_stop(slow);
+    server_expect_ok(fast);
+    assert_clean(L);
+    lisp_free(L);
+}
+
+/* Request handles inside fibers: two concurrent requests, with-timeout
+ * cancellation, exit cleanup, interpreter isolation and GC/lisp_free. */
+static void test_http_request_async_fibers(void)
+{
+    static const unsigned char fast_body[] = "fast";
+    static const unsigned char slow_body[] = "slow";
+    unsigned char fast_reply[512];
+    unsigned char slow_reply[512];
+    size_t fast_len = make_reply(fast_reply, sizeof(fast_reply),
+                                 "HTTP/1.1 200 OK", "", fast_body,
+                                 sizeof(fast_body) - 1);
+    size_t slow_len = make_reply(slow_reply, sizeof(slow_reply),
+                                 "HTTP/1.1 200 OK", "", slow_body,
+                                 sizeof(slow_body) - 1);
+    Handler hf, hsl;
+    memset(&hf, 0, sizeof(hf));
+    hf.expect_path = "/fast";
+    hf.reply = fast_reply;
+    hf.reply_len = fast_len;
+    memset(&hsl, 0, sizeof(hsl));
+    hsl.expect_path = "/slow";
+    hsl.reply = slow_reply;
+    hsl.reply_len = slow_len;
+    hsl.stall_before_reply_ms = 150;
+    LoopServer fast = server_start(&hf);
+    LoopServer slow = server_start(&hsl);
+
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    lisp_register_http(L, 0);
+    lisp_register_net(L, 0);
+    load_async_lib(L);
+    char fast_url[128], slow_url[128];
+    snprintf(fast_url, sizeof(fast_url), "http://127.0.0.1:%d/fast",
+             fast.port);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/slow",
+             slow.port);
+    define_string(L, "fast-url", fast_url);
+    define_string(L, "slow-url", slow_url);
+
+    LispObject *out = eval_ok(
+        L,
+        "(progn "
+        "  (define (fetch-direct url) "
+        "    (let ((h (http:request url :async #t))) "
+        "      (unwind-protect "
+        "        (let loop () "
+        "          (let ((r (http:step h))) "
+        "            (if (eq? r :pending) "
+        "              (progn (await h) (loop)) "
+        "              (list (alist-get 'status r) (alist-get 'body r))))) "
+        "        (http:close h)))) "
+        "  (define slow-done #f) "
+        "  (define fast-saw-slow-busy #f) "
+        "  (define result (run (lambda () "
+        "    (let ((f1 (spawn (lambda () "
+        "                (let ((v (fetch-direct slow-url))) "
+        "                  (set! slow-done #t) v)))) "
+        "          (f2 (spawn (lambda () (fetch-direct fast-url))))) "
+        "      (let ((fast (join f2))) "
+        "        (set! fast-saw-slow-busy (not slow-done)) "
+        "        (list fast (join f1))))))) "
+        "  (list result fast-saw-slow-busy (length async::*ops*)))");
+    LispObject *result = nth(out, 0);
+    LispObject *fast_res = nth(result, 0);
+    LispObject *slow_res = nth(result, 1);
+    ASSERT_EQ(LISP_INT_VAL(nth(fast_res, 0)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(fast_res, 1)), "fast");
+    ASSERT_EQ(LISP_INT_VAL(nth(slow_res, 0)), 200);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(slow_res, 1)), "slow");
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 2)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_expect_ok(fast);
+    server_expect_ok(slow);
+    assert_clean(L);
+
+    /* with-timeout cancels the fiber at await; unwind-protect closes the
+       request handle, freeing the request and dropping waits. */
+    Handler hstall;
+    memset(&hstall, 0, sizeof(hstall));
+    hstall.expect_path = "/stall";
+    hstall.reply = slow_reply;
+    hstall.reply_len = slow_len;
+    hstall.stall_before_reply_ms = 5000;
+    LoopServer stalled = server_start(&hstall);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/stall",
+             stalled.port);
+    define_string(L, "stall-url", slow_url);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define r (run (lambda () "
+        "    (condition-case e (with-timeout 30 (fetch-direct stall-url)) "
+        "      (timeout-error (error-type e)))))) "
+        "  (list r (length async::*ops*)))");
+    ASSERT_EQ(nth(out, 0), lisp_intern(L, "timeout-error"));
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_stop(stalled);
+    assert_clean(L);
+
+    /* exit unwinds the cleanup and closes the pending request handle. */
+    LoopServer stalled2 = server_start(&hstall);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/stall2",
+             stalled2.port);
+    define_string(L, "stall-url", slow_url);
+    eval_ok(L, "(define exit-h nil)");
+    LispObject *exit_out = NULL;
+    ASSERT_EQ(lisp_try_eval_string(
+                  L,
+                  "(run (lambda () "
+                  "  (set! exit-h (http:request stall-url :async #t)) "
+                  "  (http:step exit-h) "
+                  "  (unwind-protect (exit 7) (http:close exit-h))))",
+                  &exit_out),
+              LISP_EXIT);
+    ASSERT_EQ(LISP_INT_VAL(exit_out), 7);
+    ASSERT_EQ(eval_ok(L, "(%handle-open? exit-h)"), NIL);
+    ASSERT_NULL(L->open_handles);
+    ASSERT_EQ(LISP_INT_VAL(eval_ok(L, "(length async::*ops*)")), 0);
+    server_stop(stalled2);
+    assert_clean(L);
+
+    /* Per-interpreter isolation: closing one interpreter's request leaves
+       the other interpreter's handle open and steppable. */
+    LoopServer s1 = server_start(&hstall);
+    LoopServer s2 = server_start(&hstall);
+    Lisp *L1 = lisp_new();
+    Lisp *L2 = lisp_new();
+    ASSERT_NOT_NULL(L1);
+    ASSERT_NOT_NULL(L2);
+    lisp_register_http(L1, 0);
+    lisp_register_http(L2, 0);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/iso1",
+             s1.port);
+    define_string(L1, "url", slow_url);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/iso2",
+             s2.port);
+    define_string(L2, "url", slow_url);
+    LispObject *o1 = eval_ok(
+        L1, "(progn (define h (http:request url :async #t)) (http:step h))");
+    LispObject *o2 = eval_ok(
+        L2, "(progn (define h (http:request url :async #t)) (http:step h))");
+    ASSERT_EQ(o1, lisp_make_keyword(L1, ":pending"));
+    ASSERT_EQ(o2, lisp_make_keyword(L2, ":pending"));
+    eval_ok(L1, "(http:close h)");
+    ASSERT_NULL(L1->open_handles);
+    ASSERT_NOT_NULL(L2->open_handles);
+    ASSERT_EQ(eval_ok(L2, "(http:step h)"), lisp_make_keyword(L2, ":pending"));
+    eval_ok(L2, "(http:close h)");
+    ASSERT_NULL(L2->open_handles);
+    server_stop(s1);
+    server_stop(s2);
+    assert_clean(L1);
+    assert_clean(L2);
+    lisp_free(L1);
+    lisp_free(L2);
+
+    /* lisp_free() and the GC finalizer close an in-flight request (the
+       server sees EOF only when the request's connection is released). */
+    Handler heof;
+    memset(&heof, 0, sizeof(heof));
+    heof.wait_eof = 1;
+
+    LoopServer sfree = server_start(&heof);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/free",
+             sfree.port);
+    Lisp *Lf = lisp_new();
+    ASSERT_NOT_NULL(Lf);
+    lisp_register_http(Lf, 0);
+    lisp_register_net(Lf, 0);
+    define_string(Lf, "url", slow_url);
+    eval_ok(Lf,
+            "(progn "
+            "  (define h (http:request url :async #t)) "
+            "  (let loop ((i 0)) "
+            "    (when (< i 5) "
+            "      (http:step h) "
+            "      (net:wait (list h) 20) "
+            "      (loop (+ i 1)))))");
+    lisp_free(Lf);
+    server_expect_ok(sfree);
+
+    LoopServer sgc = server_start(&heof);
+    snprintf(slow_url, sizeof(slow_url), "http://127.0.0.1:%d/gc", sgc.port);
+    Lisp *Lg = lisp_new();
+    ASSERT_NOT_NULL(Lg);
+    lisp_register_http(Lg, 0);
+    lisp_register_net(Lg, 0);
+    define_string(Lg, "url", slow_url);
+    LispObject *dropped = eval_ok(
+        Lg,
+        "(progn "
+        "  (define h (http:request url :async #t)) "
+        "  (let loop ((i 0)) "
+        "    (when (< i 5) "
+        "      (http:step h) "
+        "      (net:wait (list h) 20) "
+        "      (loop (+ i 1)))) "
+        "  (set! h nil) "
+        "  'dropped)");
+    ASSERT_EQ(dropped, lisp_intern(Lg, "dropped"));
+    scrub_stack();
+    for (int i = 0; i < 5; i++) {
+        GC_gcollect();
+        GC_invoke_finalizers();
+    }
+    server_expect_ok(sgc);
+    lisp_free(Lg);
+
+    assert_clean(L);
+    lisp_free(L);
+}
+
 #endif /* !_WIN32 */
 
 int main(void)
 {
     printf("test_http_lisp:\n");
     RUN_TEST(test_http_grant_and_validation);
+    RUN_TEST(test_http_request_async_validation);
 #ifndef _WIN32
     RUN_TEST(test_http_request_loopback_text);
     RUN_TEST(test_http_request_binary_and_output);
@@ -1072,6 +2183,9 @@ int main(void)
     RUN_TEST(test_http_stream_net_wait);
     RUN_TEST(test_http_stream_nonblocking_step);
     RUN_TEST(test_http_stream_cancel);
+    RUN_TEST(test_http_request_async_parity_matrix);
+    RUN_TEST(test_http_request_async_direct_loop);
+    RUN_TEST(test_http_request_async_fibers);
 #endif
     TEST_SUMMARY();
 }

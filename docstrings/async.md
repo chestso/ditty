@@ -485,9 +485,11 @@ wrapper `unwind-protect` cleanups (which close handles), drops the aborted
 fiber's waits, and reaches the host boundary with the exit code.
 
 `run` does not step handles: a resumed fiber's wrapper performs its operation
-with `:timeout 0`. `net:write` and `http:request` remain blocking C builtins
-inside fibers; use the `async-io` wrappers for scheduler-friendly HTTP and
-network reads.
+with `:timeout 0` or an explicit step call. Raw `net:write` and `http:request`
+remain blocking C builtins inside fibers; use `net:write-step` or
+`http:request :async #t` + `http:step` for raw cooperative loops, or the
+`async-io` wrappers (`net-write`, `http-request`, ...) for scheduler-friendly
+HTTP and network I/O.
 
 ### `with-timeout`
 
