@@ -1224,7 +1224,8 @@ static void test_net_wrappers_loopback(void)
     out = eval_ok(
         L,
         "(progn "
-        "  (define c2 (async-io:net-connect \"127.0.0.1\" port2)) "
+        "  (define c2 (run (lambda () "
+        "    (async-io:net-connect \"127.0.0.1\" port2)))) "
         "  (define r (run (lambda () "
         "    (let ((f (spawn (lambda () "
         "                (let ((v (async-io:net-read c2 :timeout 20))) "
