@@ -5,6 +5,7 @@
 ;; The CLI grants the net module, and its names stay qualified.
 (assert-true (bound? 'net:connect) "net:connect is bound")
 (assert-true (bound? 'net:write) "net:write is bound")
+(assert-true (bound? 'net:write-step) "net:write-step is bound")
 (assert-true (bound? 'net:read) "net:read is bound")
 (assert-true (bound? 'net:read-line) "net:read-line is bound")
 (assert-true (bound? 'net:wait) "net:wait is bound")
@@ -24,6 +25,8 @@
  "net:wait has a docstring")
 (assert-true (string? (documentation 'net:step))
  "net:step has a docstring")
+(assert-true (string? (documentation 'net:write-step))
+ "net:write-step has a docstring")
 (assert-true (string? (documentation 'net:connecting?))
  "net:connecting? has a docstring")
 (assert-true (string? (documentation 'net:cancel))
@@ -66,6 +69,39 @@
 (assert-error (net:write 42 "x") "net:write requires a net connection")
 (assert-error (net:start-tls 42) "net:start-tls requires a net connection")
 
+;; net:write-step validation uses net:write's messages; the continuation form
+;; needs a pending write.
+(assert-error (net:write-step) "net:write-step requires a connection and data")
+(assert-error (net:write-step 42 "x")
+ "net:write-step requires a net connection")
+
+(assert-equal "net:write requires a net connection"
+ (condition-case e (net:write-step 42 "x")
+   (type-error (error-message e)))
+ "net:write-step non-connection message matches net:write")
+
+(assert-error (net:write-step 42) "net:write-step requires a net connection")
+
+(define ws-open (net:connect "127.0.0.1" 1 :async #t :timeout 0))
+
+(assert-equal "net:write: data must be a string or bytevector"
+ (condition-case e (net:write-step ws-open 42)
+   (type-error (error-message e)))
+ "net:write-step data type message matches net:write")
+(assert-equal 0 (net:write-step ws-open "")
+ "empty write-step data returns 0 without pending state")
+(assert-equal "net:write-step: no write is pending"
+ (condition-case e (net:write-step ws-open)
+   (program-error (error-message e)))
+ "continuation without a pending write signals")
+
+(net:close ws-open)
+
+(assert-equal :closed
+ (condition-case e (net:write-step ws-open "x")
+   (network-error (error-data e)))
+ "write-step on a closed handle signals :closed")
+
 ;; net:wait validation and the empty-list timeout.
 (assert-error (net:wait) "net:wait requires a list of handles")
 (assert-error (net:wait 42 0) "handles must be a list")
@@ -77,6 +113,7 @@
 ;; net:step validation.
 (assert-error (net:step) "net:step requires an argument")
 (assert-error (net:step 42) "net:step requires a net connection")
+
 (assert-equal 'type-error
  (condition-case e (net:step 42) (error (error-type e)))
  "net:step rejects a non-connection with type-error")
@@ -166,12 +203,11 @@
  (condition-case e (net:read rc)
    (network-error (error-data e)))
  "the latched error persists until close")
-
 (assert-equal ':socket
  (condition-case e (net:step rc)
    (network-error (error-data e)))
  "net:step reports the latched error without changing it")
+
 (assert-nil (net:connecting? rc)
  "net:step leaves a terminal handle terminal")
-
 (assert-nil (net:close rc) "closing the tombstone frees it")

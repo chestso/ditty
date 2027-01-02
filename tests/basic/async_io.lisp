@@ -18,7 +18,7 @@
 
 (define exports (package-exports 'async-io))
 
-(assert-equal 8 (length exports) "async-io exports exactly eight wrappers")
+(assert-equal 9 (length exports) "async-io exports exactly nine wrappers")
 
 (assert-true (memq 'http-response exports) "http-response is exported")
 (assert-true (memq 'http-read exports) "http-read is exported")
@@ -26,6 +26,7 @@
 (assert-true (memq 'net-read exports) "net-read is exported")
 (assert-true (memq 'net-read-line exports) "net-read-line is exported")
 (assert-true (memq 'net-start-tls exports) "net-start-tls is exported")
+(assert-true (memq 'net-write exports) "net-write is exported")
 (assert-true (memq 'tty-read-byte exports) "tty-read-byte is exported")
 (assert-true (memq 'tty-wait-resize exports) "tty-wait-resize is exported")
 
@@ -34,10 +35,13 @@
    (assert-true (string? (documentation name))
     (format nil "~A has a docstring" name)))
  '(http-response http-read net-connect net-read net-read-line net-start-tls
-   tty-read-byte tty-wait-resize))
+   net-write tty-read-byte tty-wait-resize))
 
 (assert-true (bound? 'net:step) "net:step is bound")
 (assert-true (string? (documentation 'net:step)) "net:step has a docstring")
+(assert-true (bound? 'net:write-step) "net:write-step is bound")
+(assert-true (string? (documentation 'net:write-step))
+ "net:write-step has a docstring")
 
 ;; ---------------------------------------------------------------------------
 ;; await: promise matrix
@@ -266,7 +270,31 @@
     (lambda () (async-io:net-connect "127.0.0.1" 1 :timeout)))
    (list "net-read bad max"
     (lambda () (net:read bad-max-conn :max 0))
-    (lambda () (async-io:net-read bad-max-conn :max 0)))))
+    (lambda () (async-io:net-read bad-max-conn :max 0)))
+   (list "net-write no args"
+    (lambda () (net:write))
+    (lambda () (async-io:net-write)))
+   (list "net-write non-connection"
+    (lambda () (net:write 42))
+    (lambda () (async-io:net-write 42)))
+   (list "net-write non-connection data"
+    (lambda () (net:write 42 "x"))
+    (lambda () (async-io:net-write 42 "x")))
+   (list "net-write missing data"
+    (lambda () (net:write bad-max-conn))
+    (lambda () (async-io:net-write bad-max-conn)))
+   (list "net-write bad data"
+    (lambda () (net:write bad-max-conn 42))
+    (lambda () (async-io:net-write bad-max-conn 42)))
+   (list "net-write unknown keyword"
+    (lambda () (net:write bad-max-conn "x" :bogus 1))
+    (lambda () (async-io:net-write bad-max-conn "x" :bogus 1)))
+   (list "net-write missing value"
+    (lambda () (net:write bad-max-conn "x" :timeout))
+    (lambda () (async-io:net-write bad-max-conn "x" :timeout)))
+   (list "net-write negative timeout"
+    (lambda () (net:write bad-max-conn "x" :timeout -1))
+    (lambda () (async-io:net-write bad-max-conn "x" :timeout -1)))))
 
 (let ((bad nil))
   (for-each
@@ -310,6 +338,34 @@
  (condition-case e (async-io:http-response closed-stream)
    (network-error (error-data e)))
  "async-io:http-response on a closed stream signals :closed")
+
+(define closed-write-conn (net:connect "127.0.0.1" 1 :async #t :timeout 0))
+
+(net:close closed-write-conn)
+
+(assert-equal ':closed
+ (condition-case e (async-io:net-write closed-write-conn "x")
+   (network-error (error-data e)))
+ "async-io:net-write on a closed handle signals :closed")
+(assert-equal "net:write: connection is closed"
+ (condition-case e (async-io:net-write closed-write-conn "x")
+   (network-error (error-message e)))
+ "async-io:net-write delegates the closed-handle message to C")
+
+(define tombstone-conn (net:connect "127.0.0.1" 1 :async #t :timeout 0))
+
+(net:cancel tombstone-conn)
+
+(assert-equal :cancelled
+ (condition-case e (run (lambda () (async-io:net-write tombstone-conn "x")))
+   (network-error (error-data e)))
+ "async-io:net-write raises a latched connect/cancel error")
+
+(assert-true (%handle-open? tombstone-conn)
+ "async-io:net-write keeps a cancelled tombstone open")
+
+(net:close tombstone-conn)
+
 (assert-equal 0 (length async::*ops*)
  "no waits are left after the deterministic wrapper cases")
 

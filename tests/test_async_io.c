@@ -337,6 +337,7 @@ static void test_grants_and_load_independence(void)
     ASSERT_EQ(eval_ok(L, "(provided? 'async-io)"), LISP_TRUE);
     ASSERT_EQ(eval_ok(L, "(bound? 'net:wait)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'net:step)"), NIL);
+    ASSERT_EQ(eval_ok(L, "(bound? 'net:write-step)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'http:read)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'tty:wait)"), NIL);
     ASSERT_EQ(eval_ok(L, "(bound? 'async-io:http-read)"), LISP_TRUE);
@@ -349,6 +350,7 @@ static void test_grants_and_load_independence(void)
         "(async-io:net-read 42)",
         "(async-io:net-read-line 42)",
         "(async-io:net-start-tls 42)",
+        "(async-io:net-write 42)",
         "(async-io:tty-read-byte)",
         "(async-io:tty-wait-resize)",
     };
@@ -359,6 +361,7 @@ static void test_grants_and_load_independence(void)
         "async-io:net-read: the net module is not granted",
         "async-io:net-read-line: the net module is not granted",
         "async-io:net-start-tls: the net module is not granted",
+        "async-io:net-write: the net module is not granted",
         "async-io:tty-read-byte: the tty module is not granted",
         "async-io:tty-wait-resize: the tty module is not granted",
     };
@@ -1014,6 +1017,15 @@ static void server_wait_ok(TestServer s)
     ASSERT_TRUE(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+static void server_kill(TestServer s)
+{
+    kill(s.pid, SIGTERM);
+    int st = 0;
+    waitpid(s.pid, &st, 0);
+}
+
+#define WRAPPER_BIG_LEN (16 * 1024 * 1024)
+
 /* ---- net handlers ---- */
 
 static int handler_net_pong(int fd)
@@ -1043,6 +1055,44 @@ static int handler_net_partial_line(int fd)
         return 1;
     usleep(120000);
     return write_all_fd(fd, "tial\n", 5);
+}
+
+static int handler_net_write_ok(int fd)
+{
+    char hello[5];
+    if (read_exact_fd(fd, hello, sizeof(hello)) != 0)
+        return 1;
+    if (memcmp(hello, "hello", 5) != 0)
+        return 1;
+    if (write_all_fd(fd, "done\n", 5) != 0)
+        return 1;
+    return drain_eof_fd(fd);
+}
+
+/* Non-reading peer: the client's big write stays pending until the deadline
+ * or until the server starts draining after the pause. */
+static int handler_net_write_drain(int fd)
+{
+    usleep(250000);
+    size_t left = WRAPPER_BIG_LEN;
+    char buf[4096];
+    while (left > 0) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
+        if (read_exact_fd(fd, buf, n) != 0)
+            return 1;
+        left -= n;
+    }
+    if (write_all_fd(fd, "ok\n", 3) != 0)
+        return 1;
+    return drain_eof_fd(fd);
+}
+
+static int handler_net_write_silent(int fd)
+{
+    (void)fd;
+    for (;;)
+        pause();
+    return 0;
 }
 
 static int handler_tls_garbage(int fd)
@@ -1268,6 +1318,247 @@ static void test_net_wrappers_loopback(void)
     assert_clean(L);
 
     lisp_free(L);
+}
+
+static void test_async_net_write_fiber(void)
+{
+    Lisp *L = lisp_new();
+    ASSERT_NOT_NULL(L);
+    setup_net_lisp(L);
+
+    /* 1. A small write completes synchronously and returns the byte count. */
+    TestServer ok = server_start(handler_net_write_ok);
+    define_int(L, "port", ok.port);
+    LispObject *out = eval_ok(
+        L,
+        "(run (lambda () "
+        "  (let* ((c (async-io:net-connect \"127.0.0.1\" port)) "
+        "         (w (async-io:net-write c \"hello\")) "
+        "         (line (async-io:net-read-line c)) "
+        "         (ops (length async::*ops*))) "
+        "    (net:close c) "
+        "    (list w line ops))))");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), 5);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "done");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 2)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(ok);
+    assert_clean(L);
+
+    /* 2. :timeout 0 parity with blocking net:write on silent peers: small
+       fits; big closes and signals the exact timeout message. */
+    TestServer s1 = server_start(handler_net_write_silent);
+    TestServer s2 = server_start(handler_net_write_silent);
+    define_int(L, "p1", s1.port);
+    define_int(L, "p2", s2.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define c1 (net:connect \"127.0.0.1\" p1 :timeout 2000)) "
+        "  (define small (async-io:net-write c1 \"hi\" :timeout 0)) "
+        "  (define block-err "
+        "    (condition-case e (net:write c1 big :timeout 0) "
+        "      (network-error (list (error-type e) (error-data e) "
+        "                           (error-message e))))) "
+        "  (define c2 (net:connect \"127.0.0.1\" p2 :timeout 2000)) "
+        "  (define wrap-err "
+        "    (condition-case e "
+        "      (run (lambda () (async-io:net-write c2 big :timeout 0))) "
+        "      (network-error (list (error-type e) (error-data e) "
+        "                           (error-message e))))) "
+        "  (define parity (equal? block-err wrap-err)) "
+        "  (define closed1 (not (%handle-open? c1))) "
+        "  (define closed2 (not (%handle-open? c2))) "
+        "  (list small parity block-err closed1 closed2 "
+        "        (length async::*ops*)))");
+    ASSERT_EQ(nth(out, 0), lisp_make_integer(2));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    LispObject *berr = nth(out, 2);
+    ASSERT_EQ(nth(berr, 0), lisp_intern(L, "network-error"));
+    ASSERT_EQ(nth(berr, 1), lisp_make_keyword(L, ":timeout"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(berr, 2)),
+                  "net:write timed out after 0 ms; connection closed");
+    ASSERT_EQ(nth(out, 3), LISP_TRUE);
+    ASSERT_EQ(nth(out, 4), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 5)), 0);
+    server_kill(s1);
+    server_kill(s2);
+    assert_clean(L);
+
+    /* 3. A pending write suspends only its fiber: a sibling timer finishes
+       while the writer awaits writability, then the continuation completes. */
+    TestServer drain = server_start(handler_net_write_drain);
+    define_int(L, "p3", drain.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define fast #f) "
+        "  (define result "
+        "    (run (lambda () "
+        "      (let* ((c (async-io:net-connect \"127.0.0.1\" p3)) "
+        "             (writer (spawn (lambda () "
+        "               (async-io:net-write c (make-bytevector 16777216))))) "
+        "             (fastf (spawn (lambda () (await (delay 20)) "
+        "                             (set! fast #t) 'fast))) "
+        "             (wr (join writer)) "
+        "             (fr (join fastf)) "
+        "             (line (async-io:net-read-line c)) "
+        "             (ops (length async::*ops*))) "
+        "        (net:close c) "
+        "        (list wr fr fast line ops))))) "
+        "  result)");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 0)), WRAPPER_BIG_LEN);
+    ASSERT_EQ(nth(out, 1), lisp_intern(L, "fast"));
+    ASSERT_EQ(nth(out, 2), LISP_TRUE);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 3)), "ok");
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 4)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_wait_ok(drain);
+    assert_clean(L);
+
+    /* 4. The C write deadline wakes the scheduler, closes the connection and
+       signals net:write's exact timeout error. */
+    TestServer sil = server_start(handler_net_write_silent);
+    define_int(L, "p4", sil.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (run (lambda () "
+        "    (async-io:net-connect \"127.0.0.1\" p4)))) "
+        "  (define err "
+        "    (condition-case e "
+        "      (run (lambda () "
+        "        (async-io:net-write c (make-bytevector 16777216) :timeout 100))) "
+        "      (network-error (list (error-data e) (error-message e))))) "
+        "  (define closed (not (%handle-open? c))) "
+        "  (list err closed (length async::*ops*)))");
+    LispObject *err = nth(out, 0);
+    ASSERT_EQ(nth(err, 0), lisp_make_keyword(L, ":timeout"));
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(err, 1)),
+                  "net:write timed out after 100 ms; connection closed");
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 2)), 0);
+    server_kill(sil);
+    assert_clean(L);
+
+    /* 5. with-timeout and fiber cancel unwind through await while pending:
+       the wrapper's cleanup closes the connection, no waits remain. */
+    TestServer s5 = server_start(handler_net_write_silent);
+    TestServer s6 = server_start(handler_net_write_silent);
+    define_int(L, "p5", s5.port);
+    define_int(L, "p6", s6.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define c5 (run (lambda () "
+        "    (async-io:net-connect \"127.0.0.1\" p5)))) "
+        "  (define wt "
+        "    (run (lambda () "
+        "      (condition-case e "
+        "        (with-timeout 30 (async-io:net-write c5 big :timeout 5000)) "
+        "        (timeout-error (error-type e)))))) "
+        "  (define closed5 (not (%handle-open? c5))) "
+        "  (define c6 (run (lambda () "
+        "    (async-io:net-connect \"127.0.0.1\" p6)))) "
+        "  (define canc "
+        "    (run (lambda () "
+        "      (let ((f (spawn (lambda () "
+        "                 (async-io:net-write c6 big :timeout 5000))))) "
+        "        (await (delay 20)) "
+        "        (cancel f) "
+        "        (list (fiber-state f) (not (%handle-open? c6)) "
+        "              (length async::*ops*)))))) "
+        "  (list wt closed5 canc (length async::*ops*)))");
+    ASSERT_EQ(nth(out, 0), lisp_intern(L, "timeout-error"));
+    ASSERT_EQ(nth(out, 1), LISP_TRUE);
+    LispObject *canc = nth(out, 2);
+    ASSERT_EQ(nth(canc, 0), lisp_make_keyword(L, ":rejected"));
+    ASSERT_EQ(nth(canc, 1), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(canc, 2)), 0);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 3)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_kill(s5);
+    server_kill(s6);
+    assert_clean(L);
+
+    /* 6. net:cancel while a wrapper write is pending raises the latched
+       :cancelled and leaves the handle open as a tombstone (not closed by
+       the wrapper). */
+    TestServer s7 = server_start(handler_net_write_silent);
+    define_int(L, "p7", s7.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define c7 (run (lambda () "
+        "    (async-io:net-connect \"127.0.0.1\" p7)))) "
+        "  (define canc "
+        "    (run (lambda () "
+        "      (let ((f (spawn (lambda () "
+        "                 (condition-case e "
+        "                   (async-io:net-write c7 big :timeout 5000) "
+        "                   (network-error (list 'err (error-data e)))))))) "
+        "        (await (delay 20)) "
+        "        (net:cancel c7) "
+        "        (let ((r (join f))) "
+        "          (list r (%handle-open? c7) (length async::*ops*))))))) "
+        "  (net:close c7) "
+        "  (list canc (length async::*ops*)))");
+    LispObject *canc2 = nth(out, 0);
+    LispObject *wr = nth(canc2, 0);
+    ASSERT_EQ(nth(wr, 0), lisp_intern(L, "err"));
+    ASSERT_EQ(nth(wr, 1), lisp_make_keyword(L, ":cancelled"));
+    ASSERT_EQ(nth(canc2, 1), LISP_TRUE);
+    ASSERT_EQ(LISP_INT_VAL(nth(canc2, 2)), 0);
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), 0);
+    ASSERT_NULL(L->open_handles);
+    server_kill(s7);
+    assert_clean(L);
+
+    lisp_free(L);
+}
+
+/* Pending-write state lives on the connection (per interpreter). */
+static void test_write_step_per_interpreter(void)
+{
+    TestServer s1 = server_start(handler_net_write_silent);
+    TestServer s2 = server_start(handler_net_write_silent);
+    Lisp *L1 = lisp_new();
+    Lisp *L2 = lisp_new();
+    ASSERT_NOT_NULL(L1);
+    ASSERT_NOT_NULL(L2);
+    setup_net_lisp(L1);
+    setup_net_lisp(L2);
+    define_int(L1, "port", s1.port);
+    define_int(L2, "port", s2.port);
+
+    LispObject *o1 = eval_ok(
+        L1,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (net:write-step c (make-bytevector 16777216) :timeout 5000))");
+    ASSERT_EQ(o1, lisp_make_keyword(L1, ":pending"));
+    LispObject *o2 = eval_ok(
+        L2,
+        "(progn "
+        "  (define c (net:connect \"127.0.0.1\" port :timeout 2000)) "
+        "  (net:write-step c (make-bytevector 16777216) :timeout 5000))");
+    ASSERT_EQ(o2, lisp_make_keyword(L2, ":pending"));
+
+    eval_ok(L1, "(net:close c)");
+    ASSERT_NULL(L1->open_handles);
+    ASSERT_EQ(eval_ok(L2, "(net:write-step c)"),
+              lisp_make_keyword(L2, ":pending"));
+    eval_ok(L2, "(net:close c)");
+    ASSERT_NULL(L2->open_handles);
+    server_kill(s1);
+    server_kill(s2);
+    assert_clean(L1);
+    assert_clean(L2);
+    lisp_free(L1);
+    lisp_free(L2);
 }
 
 static void test_net_step_direct(void)
@@ -1813,6 +2104,8 @@ int main(void)
     printf("test_async_io:\n");
 #ifndef _WIN32
     RUN_TEST(test_net_wrappers_loopback);
+    RUN_TEST(test_async_net_write_fiber);
+    RUN_TEST(test_write_step_per_interpreter);
     RUN_TEST(test_net_step_direct);
 #if defined(DITTY_TLS_MBEDTLS)
     RUN_TEST(test_tls_wrappers_cancel_and_failure);
