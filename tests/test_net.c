@@ -946,12 +946,14 @@ static void test_write_step_timeout_and_close(void)
     Server s1 = server_start(handler_silent);
     Server s2 = server_start(handler_silent);
     Server s3 = server_start(handler_silent);
+    Server s4 = server_start(handler_silent);
     Lisp *L = lisp_new();
     ASSERT_NOT_NULL(L);
     lisp_register_net(L, 0);
     define_int(L, "port1", s1.port);
     define_int(L, "port2", s2.port);
     define_int(L, "port3", s3.port);
+    define_int(L, "port4", s4.port);
 
     LispObject *out = eval_ok(
         L,
@@ -980,9 +982,14 @@ static void test_write_step_timeout_and_close(void)
         "                    (network-error (error-data e)))) "
         "  (define zero3 (condition-case e (net:write-step c3 \"\") "
         "                  (network-error (error-data e)))) "
+        "  (define c4 (net:connect \"127.0.0.1\" port4 :timeout 2000)) "
+        "  (define block-err "
+        "    (condition-case e (net:write c4 big :timeout 0) "
+        "      (network-error (list (error-data e) (error-message e))))) "
+        "  (define parity (equal? e1 block-err)) "
         "  (list e1 closed1 zero1 small first3 "
         "        (and (= (length ready3) 1) (eq? (car ready3) c3)) "
-        "        elapsed e3 closed3 zero3))");
+        "        elapsed e3 closed3 zero3 parity))");
 
     LispObject *e1 = nth(out, 0);
     ASSERT_EQ(nth(e1, 0), lisp_make_keyword(L, ":timeout"));
@@ -1001,10 +1008,12 @@ static void test_write_step_timeout_and_close(void)
                   "net:write timed out after 100 ms; connection closed");
     ASSERT_EQ(nth(out, 8), lisp_make_keyword(L, ":closed"));
     ASSERT_EQ(nth(out, 9), lisp_make_keyword(L, ":closed"));
+    ASSERT_EQ(nth(out, 10), LISP_TRUE);
 
     server_kill(s1);
     server_kill(s2);
     server_kill(s3);
+    server_kill(s4);
     lisp_free(L);
 }
 
@@ -1742,6 +1751,127 @@ static void tls_server_kill(TlsServer s)
     waitpid(s.pid, &st, 0);
 }
 
+/* TLS server for cooperative writes: handshake, pause (so the client's big
+ * write fills the send window and reports :pending), then drain the payload
+ * and reply "ok\n". */
+static TlsServer tls_drain_server_start(const char *cert, const char *key)
+{
+    int port = 0;
+    int lfd = listen_loopback(&port);
+    pid_t pid = fork();
+    ASSERT_TRUE(pid >= 0);
+    if (pid == 0) {
+        signal(SIGPIPE, SIG_IGN);
+        alarm(10);
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) {
+            close(lfd);
+            _exit(2);
+        }
+        int ok = 0;
+        mbedtls_ssl_context ssl;
+        mbedtls_ssl_config conf;
+        mbedtls_x509_crt srvcert;
+        mbedtls_pk_context pkey;
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
+        mbedtls_entropy_context entropy;
+        mbedtls_ctr_drbg_context drbg;
+#endif
+        mbedtls_ssl_init(&ssl);
+        mbedtls_ssl_config_init(&conf);
+        mbedtls_x509_crt_init(&srvcert);
+        mbedtls_pk_init(&pkey);
+        int ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
+        mbedtls_entropy_init(&entropy);
+        mbedtls_ctr_drbg_init(&drbg);
+        if (ret == 0)
+            ret = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
+                                        (const unsigned char *)"net-test", 8);
+#endif
+        if (ret == 0)
+            ret = mbedtls_x509_crt_parse_file(&srvcert, cert);
+        if (ret == 0) {
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000 && MBEDTLS_VERSION_NUMBER < 0x04000000
+            ret = mbedtls_pk_parse_keyfile(&pkey, key, NULL,
+                                           mbedtls_ctr_drbg_random, &drbg);
+#else
+            ret = mbedtls_pk_parse_keyfile(&pkey, key, NULL);
+#endif
+        }
+        if (ret == 0)
+            ret = mbedtls_ssl_config_defaults(
+                &conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
+                MBEDTLS_SSL_PRESET_DEFAULT);
+        if (ret == 0) {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
+            mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+#endif
+            ret = mbedtls_ssl_conf_own_cert(&conf, &srvcert, &pkey);
+        }
+        if (ret == 0)
+            ret = mbedtls_ssl_setup(&ssl, &conf);
+        mbedtls_net_context net;
+        net.fd = cfd;
+        if (ret == 0)
+            mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send,
+                                mbedtls_net_recv, NULL);
+        while (ret == 0) {
+            ret = mbedtls_ssl_handshake(&ssl);
+            if (ret != MBEDTLS_ERR_SSL_WANT_READ &&
+                ret != MBEDTLS_ERR_SSL_WANT_WRITE)
+                break;
+        }
+        if (ret == 0) {
+            usleep(250000);
+            size_t left = STEP_BIG_LEN;
+            unsigned char buf[4096];
+            while (left > 0) {
+                size_t want = left < sizeof(buf) ? left : sizeof(buf);
+                int r = mbedtls_ssl_read(&ssl, buf, want);
+                if (r == MBEDTLS_ERR_SSL_WANT_READ ||
+                    r == MBEDTLS_ERR_SSL_WANT_WRITE)
+                    continue;
+                if (r <= 0)
+                    break;
+                left -= (size_t)r;
+            }
+            if (left == 0) {
+                static const char reply[] = "ok\n";
+                size_t off = 0;
+                while (off < sizeof(reply) - 1) {
+                    int w = mbedtls_ssl_write(
+                        &ssl,
+                        (const unsigned char *)reply + off,
+                        sizeof(reply) - 1 - off);
+                    if (w == MBEDTLS_ERR_SSL_WANT_READ ||
+                        w == MBEDTLS_ERR_SSL_WANT_WRITE)
+                        continue;
+                    if (w <= 0)
+                        break;
+                    off += (size_t)w;
+                }
+                ok = off == sizeof(reply) - 1;
+                (void)mbedtls_ssl_close_notify(&ssl);
+            }
+        }
+        mbedtls_ssl_free(&ssl);
+        mbedtls_ssl_config_free(&conf);
+        mbedtls_x509_crt_free(&srvcert);
+        mbedtls_pk_free(&pkey);
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
+        mbedtls_ctr_drbg_free(&drbg);
+        mbedtls_entropy_free(&entropy);
+#endif
+        close(cfd);
+        close(lfd);
+        _exit(ok ? 0 : 1);
+    }
+    close(lfd);
+    TlsServer s = { pid, port };
+    return s;
+}
+
 static char *load_file(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -1880,6 +2010,32 @@ static void test_write_step_tls(void)
     ASSERT_EQ(nth(out, 0), lisp_make_integer(5));
     ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 1)), "secure");
     tls_server_wait_ok(srv);
+
+    /* A large TLS write fills the send window, returns :pending (TLS
+       WANT_WRITE/WANT_READ retries keep the same buffer), and completes on a
+       later continuation after the peer drains. */
+    TlsServer drain = tls_drain_server_start(cert, key);
+    define_int(L, "dport", drain.port);
+    out = eval_ok(
+        L,
+        "(progn "
+        "  (define c (net:connect \"localhost\" dport :tls #t :ca ca-pem "
+        "                        :timeout 5000)) "
+        "  (define big (make-bytevector 16777216)) "
+        "  (define first (net:write-step c big :timeout 5000)) "
+        "  (define final "
+        "    (let loop ((r first) (tries 0)) "
+        "      (cond ((not (eq? r :pending)) r) "
+        "            ((>= tries 200) 'stuck) "
+        "            (#t (net:wait (list c) 100) "
+        "                (loop (net:write-step c) (+ tries 1)))))) "
+        "  (define line (net:read-line c :timeout 5000)) "
+        "  (net:close c) "
+        "  (list first final line))");
+    ASSERT_EQ(nth(out, 0), lisp_make_keyword(L, ":pending"));
+    ASSERT_EQ(LISP_INT_VAL(nth(out, 1)), STEP_BIG_LEN);
+    ASSERT_STR_EQ(LISP_STR_VAL(nth(out, 2)), "ok");
+    tls_server_wait_ok(drain);
 
     /* A TLS handshake that stalls leaves a pending write; the write deadline
        closes the connection with the blocking net:write timeout message. */

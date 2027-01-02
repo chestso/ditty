@@ -39,16 +39,17 @@ Raw module builtins keep working unchanged: `http:read`, `net:connect
 
 ### Exports and timeout behavior
 
-| Wrapper           | Underlying op                                                      | Returns                                                   | `:timeout` default                                        | `:timeout 0`                                                          | Handle ownership                                                                         |
-| ----------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `http-response`   | `http:response` steps                                              | head alist or `'timeout`                                  | none (waits for head; request inactivity timeout applies) | one step, `'timeout` if not ready, never suspends                     | none (caller's stream)                                                                   |
-| `http-read`       | `http:read` steps                                                  | chunk (string or bytevector), `nil` at EOF, or `'timeout` | none (same)                                               | same                                                                  | none                                                                                     |
-| `net-connect`     | `net:connect :async #t` + `net:step`                               | connection handle                                         | 30000                                                     | blocking one-step connect: handle or exact error, closes on failure   | owns the new handle; closes unless it returns successfully                               |
-| `net-read`        | `net:read` steps                                                   | bytevector, `nil` at EOF, or `'timeout`                   | 30000                                                     | one step, `'timeout`                                                  | none                                                                                     |
-| `net-read-line`   | `net:read-line` steps                                              | string, `nil` at EOF, or `'timeout`                       | 30000                                                     | one step, `'timeout`                                                  | none                                                                                     |
-| `net-start-tls`   | connect finish + `net:start-tls :async #t` + `net:step`            | connection handle                                         | 30000                                                     | blocking one-step handshake: handle or exact error, closes on failure | closes on handshake failure/timeout/cancel; keeps on success and on pre-handshake errors |
-| `tty-read-byte`   | `tty:input-available?` + `tty:read-byte-timeout 0` + `:input` wait | byte integer, or `nil` at EOF                             | none (use `with-timeout`)                                 | —                                                                     | none                                                                                     |
-| `tty-wait-resize` | `tty:resized?` + `:resize` wait                                    | `#t`                                                      | none (use `with-timeout`)                                 | —                                                                     | none                                                                                     |
+| Wrapper           | Underlying op                                                      | Returns                                                   | `:timeout` default                                        | `:timeout 0`                                                          | Handle ownership                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `http-response`   | `http:response` steps                                              | head alist or `'timeout`                                  | none (waits for head; request inactivity timeout applies) | one step, `'timeout` if not ready, never suspends                     | none (caller's stream)                                                                                                                   |
+| `http-read`       | `http:read` steps                                                  | chunk (string or bytevector), `nil` at EOF, or `'timeout` | none (same)                                               | same                                                                  | none                                                                                                                                     |
+| `net-connect`     | `net:connect :async #t` + `net:step`                               | connection handle                                         | 30000                                                     | blocking one-step connect: handle or exact error, closes on failure   | owns the new handle; closes unless it returns successfully                                                                               |
+| `net-read`        | `net:read` steps                                                   | bytevector, `nil` at EOF, or `'timeout`                   | 30000                                                     | one step, `'timeout`                                                  | none                                                                                                                                     |
+| `net-read-line`   | `net:read-line` steps                                              | string, `nil` at EOF, or `'timeout`                       | 30000                                                     | one step, `'timeout`                                                  | none                                                                                                                                     |
+| `net-start-tls`   | connect finish + `net:start-tls :async #t` + `net:step`            | connection handle                                         | 30000                                                     | blocking one-step handshake: handle or exact error, closes on failure | closes on handshake failure/timeout/cancel; keeps on success and on pre-handshake errors                                                 |
+| `net-write`       | `net:write-step` steps                                             | integer bytes written                                     | 30000                                                     | blocking single attempt: byte count or close + `:timeout`             | closes on timeout/socket error; closes on cancel/with-timeout/exit while pending; keeps tombstone on latched connect errors/`net:cancel` |
+| `tty-read-byte`   | `tty:input-available?` + `tty:read-byte-timeout 0` + `:input` wait | byte integer, or `nil` at EOF                             | none (use `with-timeout`)                                 | —                                                                     | none                                                                                                                                     |
+| `tty-wait-resize` | `tty:resized?` + `:resize` wait                                    | `#t`                                                      | none (use `with-timeout`)                                 | —                                                                     | none                                                                                                                                     |
 
 Options are passed through verbatim; the wrapper appends its own override
 (`:timeout 0`, `:async #t` or `:async nil`) at the end, relying on the C
@@ -148,6 +149,26 @@ plaintext-guard errors leave the handle open; from the moment the handshake
 starts, failure, timeout, cancellation, interrupt and `exit` close the
 handle. Requires the `net` module.
 
+### `net-write`
+
+```
+(net-write CONNECTION DATA [:timeout MS]) -> integer | (signals)
+```
+
+Write all bytes of a string or bytevector without blocking the scheduler.
+Takes `net:write`'s exact arguments and signals its exact error types,
+messages and `error-data` (validation is the shared C `net:write` parser).
+The first `net:write-step` runs synchronously: small writes complete without
+suspending, and `:timeout 0` has the blocking builtin's single-attempt
+semantics (bytes written, or close + `network-error :timeout`). While a write
+is pending the wrapper awaits the connection; the C connection owns the write
+deadline and reports writable-or-deadline-due readiness, so no Lisp timeout
+arithmetic is involved. A timeout or socket error closes the connection like
+`net:write`; a latched connect failure or `net:cancel` leaves the handle open
+as a tombstone. Cancelling the fiber, `with-timeout` or `exit` while the write
+is pending closes the connection (a partial write cannot be abandoned).
+Requires the `net` module.
+
 ### `tty-read-byte`
 
 ```
@@ -183,11 +204,12 @@ module-qualified calls.
 
 ### Limits
 
-- **`net:write` stays blocking.** A fiber calling it can stall the scheduler
-  on a full send window for up to its `:timeout` (default 30 s); `net:write`
-  with `:timeout 0` is destructive (closes the connection and signals
-  `:timeout`) and cannot be used as a step. A non-blocking write step is
-  future C work.
+- **Raw `net:write` stays blocking.** A fiber calling it can stall the
+  scheduler on a full send window for up to its `:timeout` (default 30 s);
+  `net:write` with `:timeout 0` is destructive (closes the connection and
+  signals `:timeout`) and cannot be used as a step. Use `net:write-step` for a
+  raw cooperative loop or `async-io:net-write` for the fiber-blocking wrapper;
+  both share the blocking builtin's contract and close points.
 - **`http:request` stays blocking.** Stream with `http:open` +
   `http-response`/`http-read` as above; a collected wrapper built on the
   streaming API can be added later.

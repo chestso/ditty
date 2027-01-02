@@ -18,7 +18,7 @@
 ;;
 ;; Exported from the `async-io` package:
 ;;   http-response, http-read,
-;;   net-connect, net-read, net-read-line, net-start-tls,
+;;   net-connect, net-read, net-read-line, net-start-tls, net-write,
 ;;   tty-read-byte, tty-wait-resize.
 ;;
 ;; Stage 3 invariants kept visible here (with lisp/async.lisp):
@@ -35,10 +35,22 @@
 ;;   I9  Wrappers preserve the blocking API's values, error objects/messages,
 ;;       :timeout defaults and :timeout 0 single-step behavior.  C validation
 ;;       runs first; option overrides are appended (last value wins).
+;;       net-write's first net:write-step is the synchronous validation/step;
+;;       continuation steps use the connection's C-owned deadline.
 ;;   I10 net-connect and net-start-tls close the handle they own in
 ;;       unwind-protect unless the wrapper returns it successfully; streaming
-;;       wrappers never close the caller's handle.
+;;       wrappers never close the caller's handle.  net-write closes the
+;;       caller's connection only when an external unwind (fiber cancel,
+;;       with-timeout, exit) interrupts a pending write, matching the C
+;;       builtin's close-on-I/O-failure/timeout rule.
 ;;   I12 Loading or using this file pulls in no network/TLS/HTTP C symbols.
+;;
+;; Stage 4 invariants:
+;;   I14 A pending write is never abandoned silently: C frees the pending
+;;       buffer on close/cancel/fail/timeout, and net-write's unwind-protect
+;;       closes the connection when an unwind skips the continuation step.
+;;   I15 net-write close points match blocking net:write: timeout and socket
+;;       errors close; a latched connect tombstone or net:cancel stays open.
 (in-package "async-io")
 
 (require 'async)
@@ -49,6 +61,7 @@
  'net-read
  'net-read-line
  'net-start-tls
+ 'net-write
  'tty-read-byte
  'tty-wait-resize)
 
@@ -261,6 +274,41 @@
                       (progn (set! ok #t) handle)
                       (progn (async:await handle) (loop))))
                   (unless ok (net:close handle)))))))))))
+
+(defun net-write (&rest args)
+  "Write bytes to a net connection without blocking the scheduler; returns
+   the number of bytes written.
+   Takes the same arguments as net:write (CONNECTION DATA [:timeout MS]) and
+   signals the same error objects and messages. The default timeout is 30000
+   ms; :timeout 0 performs the blocking builtin's single non-blocking attempt
+   (bytes written, or close + :timeout). The first step runs synchronously;
+   while the write is pending the wrapper awaits the connection, driven by
+   socket writability or the C-owned write deadline. A timeout or socket
+   error closes the connection like net:write; a latched connect failure or
+   net:cancel leaves the handle open as a tombstone. Cancelling the fiber,
+   with-timeout or exit closes the connection (a partial write cannot be
+   abandoned). Requires the net module."
+  (unless (bound? 'net:write-step)
+    (program-fail "net-write" "the net module is not granted"))
+  (let ((split (positional-and-opts args 2)))
+    ;; Malformed options/no data: C raises net:write's exact error. One
+    ;; argument would be net:write-step's continuation form, so the
+    ;; missing-data shape goes to net:write, which fails in validation before
+    ;; any I/O.
+    (if (null? split)
+      (if (< (length args) 2)
+        (apply net:write args)
+        (apply net:write-step args))
+      (let ((conn (car (car split)))
+            (pending #f))
+        (unwind-protect
+          (let loop ((r (apply net:write-step args)))
+            (if (not (eq? r :pending))
+              r
+              (progn (set! pending #t) (async:await conn)
+                (set! pending #f)
+                (loop (net:write-step conn)))))
+          (when pending (net:close conn)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Terminal wrappers
