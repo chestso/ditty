@@ -11,7 +11,7 @@ FLARE_TESTS = \
     test_flare_terminal_style \
     test_highlight_sequence
 
-check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_eval_machine test_async_fibers test_modules test_addr_cache test_net test_http test_http_lisp $(FLARE_TESTS)
+check_PROGRAMS = test_sf_kind test_repl_completeness test_auto_indent test_file_utils test_utf16 test_utf8 test_interpreters test_eval_machine test_async_fibers test_async_io test_modules test_addr_cache test_net test_http test_http_lisp $(FLARE_TESTS)
 if HAVE_NACRE
 check_PROGRAMS += test_repl_app test_history
 endif
@@ -107,6 +107,23 @@ test_async_fibers_LDADD = \
     $(top_builddir)/src/libditty.a \
     $(GC_LIBS) \
     $(PCRE2_LIBS)
+
+test_async_io_SOURCES = test_async_io.c
+test_async_io_CPPFLAGS = \
+    -I$(top_srcdir)/include \
+    -I$(top_srcdir)/src \
+    -I$(top_builddir)/src \
+    -I$(top_builddir) \
+    -DHAVE_CONFIG_H \
+    -DDITTY_TEST_SRCDIR=\"$(abs_top_srcdir)\" \
+    $(GC_CFLAGS) \
+    $(PCRE2_CFLAGS) \
+    $(TLS_CFLAGS)
+test_async_io_LDADD = \
+    $(top_builddir)/src/libditty.a \
+    $(GC_LIBS) \
+    $(PCRE2_LIBS) \
+    $(TLS_LIBS)
 
 test_modules_SOURCES = test_modules.c
 test_modules_CPPFLAGS = \
@@ -305,6 +322,7 @@ $(test_utf8_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_interpreters_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_eval_machine_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_async_fibers_OBJECTS): $(top_builddir)/src/ditty_version.h
+$(test_async_io_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_modules_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_net_OBJECTS): $(top_builddir)/src/ditty_version.h
 $(test_http_OBJECTS): $(top_builddir)/src/ditty_version.h
@@ -323,6 +341,7 @@ endif
 TESTS = \
     basic/alists.lisp \
     basic/async_promises.lisp \
+    basic/async_io.lisp \
     basic/apply.lisp \
     basic/assert_error.lisp \
     basic/and_or_list.lisp \
@@ -419,6 +438,7 @@ TESTS = \
     test_interpreters \
     test_eval_machine \
     test_async_fibers \
+    test_async_io \
     test_modules \
     test_addr_cache \
     test_net \
@@ -442,6 +462,7 @@ AM_TESTS_ENVIRONMENT = \
 
 # Shell tests
 TESTS += regression/test_caught_error_suppress_print.sh
+TESTS += regression/async_tty_pipe.sh
 TESTS += regression/terminal_utf8_pipe.sh
 TESTS += regression/terminal_output_pipe.sh
 TESTS += regression/script_stray_paren.sh
@@ -457,6 +478,7 @@ EXTRA_DIST = \
     test_interpreters.c \
     test_eval_machine.c \
     test_async_fibers.c \
+    test_async_io.c \
     test_modules.c \
     test_addr_cache.c \
     test_net.c \
@@ -472,6 +494,7 @@ EXTRA_DIST = \
     flare_testkit.h \
     test-helpers.lisp \
     basic/alists.lisp \
+    basic/async_io.lisp \
     basic/apply.lisp \
     basic/assert_error.lisp \
     basic/and_or_list.lisp \
@@ -560,6 +583,7 @@ EXTRA_DIST = \
     regression/tail_call_unwrap.lisp \
     regression/unwind_protect_tail_call.lisp \
     regression/test_caught_error_suppress_print.sh \
+    regression/async_tty_pipe.sh \
     regression/terminal_utf8_pipe.sh \
     regression/terminal_output_pipe.sh \
     regression/script_stray_paren.sh \
@@ -570,6 +594,7 @@ EXTRA_DIST = \
     bench/run.sh \
     fixtures/app_lib/app-helper.lisp \
     fixtures/extra_lib/extra-lib.lisp \
+    fixtures/async_tty.lisp \
     fixtures/terminal_keys.lisp \
     fixtures/terminal_session.lisp \
     fixtures/terminal_write.lisp \

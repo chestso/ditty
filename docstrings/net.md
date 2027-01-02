@@ -44,10 +44,11 @@ Open a TCP connection, optionally upgrading it to TLS.
 - `:async` (optional) - When truthy, return the handle immediately after name
   resolution instead of driving the connect to completion. The handle starts
   in the connecting state (`net:connecting?` is `#t`) and is waitable: park
-  it in `net:wait` and step it with any operation (`net:read` with
-  `:timeout 0` is the usual no-op step). A failed or timed-out connect is
-  latched on the handle instead of being signalled from `net:connect`;
-  the first operation signals it.
+  it in `net:wait` and step it with `net:step` (or with any operation;
+  `net:read` with `:timeout 0` also steps, but may consume a byte when that
+  step completes the dial). A failed or timed-out connect is latched on the
+  handle instead of being signalled from `net:connect`; the first operation
+  signals it.
 
 Every operation that needs a connection (`net:read`, `net:read-line`,
 `net:write`, `net:start-tls`) finishes a pending connect within its own
@@ -80,7 +81,7 @@ cancellation, are reported by later operations as `:socket`, `:tls`,
 (let loop ()
   (when (net:connecting? a)
     (net:wait (list a) 100)
-    (net:read a :max 1 :timeout 0)   ; one step; consumes nothing yet
+    (net:step a)                     ; one non-consuming step
     (loop)))
 (net:read a :timeout 0)              ; now reads (or signals the latched error)
 ```
@@ -106,6 +107,12 @@ connection (a partial TLS write cannot be abandoned safely) and signals
 `error-data` `:timeout`. On a still-connecting handle the write drives the
 connect within its own `:timeout` first; `:timeout 0` therefore signals
 `:timeout` and closes the handle.
+
+`net:write` remains a blocking call even inside an async fiber: it can wait
+for the send window until its `:timeout` expires. `:timeout 0` is destructive
+(it closes the handle) and cannot be used as a non-blocking step; use
+`net:step` for connection progress. The `async-io` wrappers cover reads and
+connect/TLS, not writes.
 
 ### Examples
 
@@ -173,6 +180,49 @@ interpreter interrupt raises an error and clears the interrupt flag.
 ```lisp
 (define ready (net:wait (list c1 c2) 5000))
 (if (null? ready) "idle" (net:read-line (car ready)))
+```
+
+## `net:step`
+
+Advance an asynchronous connection (dial or TLS handshake) by one
+non-blocking step.
+
+### Parameters
+
+- `connection` - Net connection handle.
+
+### Returns
+
+`:connected` when the connection is ready for data, or `:connecting` when
+the dial or handshake is still in progress. A connected handle returns
+`:connected` as a no-op.
+
+### Errors
+
+Signals `type-error` for a non-connection, and `network-error` `:closed` for
+a closed handle. A failed or cancelled terminal handle signals its latched
+`network-error` (`:socket`, `:tls`, `:timeout`, `:closed`, `:cancelled`, ...)
+without changing state; the handle stays open as a tombstone until
+`net:close` (or the garbage collector) frees it, exactly as for
+`net:connect :async #t`.
+
+### Behaviour
+
+`net:step` never blocks, never reads or writes user data and never clears or
+overwrites the first latched outcome. It is the non-consuming step for
+cooperative loops and `async-io` wrappers: `net:read` with `:timeout 0` is
+not a substitute because a step that completes the dial may also read and
+return bytes. When a handle is connecting, `net:wait` wakes on its socket or
+deadline; call `net:step` after each wakeup.
+
+### Examples
+
+```lisp
+(define a (net:connect "example.com" 443 :tls #t :async #t))
+(let loop ()
+  (case (net:step a)
+    (:connected (net:write a "GET / HTTP/1.0\r\n\r\n"))
+    (:connecting (net:wait (list a) 100) (loop))))
 ```
 
 ## `net:read-line`

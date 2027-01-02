@@ -35,6 +35,33 @@
 ;; `select` or `run` has to block it uses the os module's sleep in short
 ;; slices unless the caller supplies :wait-fn (the same seam shape as
 ;; terminal:event-loop).
+;;
+;; Stage 3 adds waitable-handle awaits and the scheduler loop in `run`.
+;; Invariants kept visible here (with lisp/async-io.lisp):
+;;   I1  Suspension is still only `%fiber-suspend!`; a handle wait resolves
+;;       to a private promise the fiber awaits.
+;;   I2  Waits are Lisp data owned by `async`: records in per-interpreter
+;;       *ops* {kind, handle, promise, deadline, owner}.  No C globals.
+;;   I3  Settlement never runs user code: settle-wait! only enqueues waiter
+;;       jobs through settle-promise!; the scheduler drains at the top of
+;;       its next turn.
+;;   I4  One block per turn: `run` calls the wait provider (or a user
+;;       :poll-fn) at most once, budgeted by the earliest timer/wait deadline
+;;       (nil = no deadline); a zero timeout is a readiness poll only at a
+;;       due deadline or after a legacy :wait-fn.
+;;   I5  Readiness, not stepping: `await HANDLE` returns the handle when it
+;;       can be stepped (or is closed) and never calls an operation.
+;;   I6  Closed handles are ready: the scheduler filters them with
+;;       %handle-open? and settles their waits with the handle; net:wait and
+;;       tty:wait keep raising :closed for direct callers.
+;;   I7  Waits are owned by the awaiting fiber: its records are dropped when
+;;       it reaches :fulfilled, :rejected or :aborted, including on unwind
+;;       (spawn start job, await resume job, cancel).
+;;   I8  One wait provider, lazily consulted: %wait-handles -> L->wait_handles
+;;       (installed by the net/http grants); tty:wait only when a terminal
+;;       wait is pending.  Loading this library requires no grant.
+;;   I13 `run` remains the single scheduler entry (nested use is rejected) and
+;;       leaves background fibers and their waits for a later run.
 (in-package "async")
 
 (export 'make-promise
@@ -77,6 +104,15 @@
 
 ;; Clock seam (milliseconds): tests rebind this to a fake clock.
 (define *clock* current-time-ms)
+
+;; Scheduler wait records: list of vectors [kind handle promise deadline owner]
+;; in reverse registration order (most recent first).
+;;   kind:     :handle | :input | :resize
+;;   handle:   the waitable handle for :handle, else nil
+;;   promise:  private promise settled when the wait completes
+;;   deadline: absolute ms using (now), or nil
+;;   owner:    the fiber that registered the wait
+(define *ops* nil)
 
 ;; ---------------------------------------------------------------------------
 ;; Promise representation
@@ -484,6 +520,142 @@
       (#t (type-fail "select" ":wait-fn must be a function")))))
 
 ;; ---------------------------------------------------------------------------
+;; Scheduler wait records (Stage 3)
+;; ---------------------------------------------------------------------------
+;; A wait record is plain Lisp data in *ops* (per interpreter).  Settlement
+;; only settles its private promise (enqueuing waiter jobs) and never drains;
+;; the scheduler drains at the top of its next turn.  Records are owned by the
+;; fiber that registered them and dropped when it becomes terminal/aborted.
+(define (wait-kind op) (vector-ref op 0))
+
+(define (wait-handle op) (vector-ref op 1))
+
+(define (wait-promise op) (vector-ref op 2))
+
+(define (wait-deadline op) (vector-ref op 3))
+
+(define (wait-owner op) (vector-ref op 4))
+
+(define (add-wait! kind handle promise deadline owner)
+  (let ((op (make-vector 5 nil)))
+    (vector-set! op 0 kind)
+    (vector-set! op 1 handle)
+    (vector-set! op 2 promise)
+    (vector-set! op 3 deadline)
+    (vector-set! op 4 owner)
+    (set! *ops* (cons op *ops*))
+    op))
+
+(define (remove-wait! op)
+  (set! *ops* (filter (lambda (q) (not (eq? q op))) *ops*)))
+
+(define (drop-waits-of-fiber! f)
+  (set! *ops* (filter (lambda (op) (not (eq? (wait-owner op) f))) *ops*)))
+
+(define (wait-records-in-order) (reverse *ops*))
+
+(define (wait-handles-unique)
+  (let loop ((ops (wait-records-in-order))
+             (seen nil)
+             (out nil))
+    (cond
+      ((null? ops) (reverse out))
+      ((not (eq? (wait-kind (car ops)) :handle)) (loop (cdr ops) seen out))
+      (#t
+       (let ((h (wait-handle (car ops))))
+         (if (memq h seen)
+           (loop (cdr ops) seen out)
+           (loop (cdr ops) (cons h seen) (cons h out))))))))
+
+(define (has-tty-waits?)
+  (let loop ((ops *ops*))
+    (cond
+      ((null? ops) #f)
+      ((memq (wait-kind (car ops)) '(:input :resize)) #t)
+      (#t (loop (cdr ops))))))
+
+(define (earliest-wait-deadline)
+  (let loop ((ops *ops*)
+             (best nil))
+    (cond
+      ((null? ops) best)
+      ((null? (wait-deadline (car ops))) (loop (cdr ops) best))
+      (#t
+       (let ((d (wait-deadline (car ops))))
+         (if (or (null? best) (< d best))
+           (loop (cdr ops) d)
+           (loop (cdr ops) best)))))))
+
+;; Minimum of the earliest timer and the earliest wait deadline, relative to
+;; (now); nil when neither has a deadline.
+(define (scheduler-budget)
+  (let ((timer-left (wait-budget nil))
+        (wait-left
+         (let ((d (earliest-wait-deadline)))
+           (if (null? d) nil (- d (now))))))
+    (cond
+      ((null? timer-left) wait-left)
+      ((null? wait-left) timer-left)
+      (#t (min timer-left wait-left)))))
+
+;; Remove the record first, then settle its private promise.  Never drains.
+(define (settle-wait! op value) (remove-wait! op)
+  (settle-promise! (wait-promise op) :fulfilled value))
+
+;; Closed handles are ready: settle their waits with the handle itself so the
+;; awaiting wrapper retries its operation and signals the module's exact
+;; network-error :closed.  Returns #t when any wait settled.
+(define (settle-closed-waits!)
+  (let ((closed nil))
+    (for-each
+     (lambda (op)
+       (when
+         (and (eq? (wait-kind op) :handle)
+              (not (%handle-open? (wait-handle op))))
+         (set! closed (cons op closed))))
+     (wait-records-in-order))
+    (for-each (lambda (op) (settle-wait! op (wait-handle op)))
+     (reverse closed))
+    (not (null? closed))))
+
+(define (settle-kind-waits! kind value)
+  (let ((matches nil))
+    (for-each
+     (lambda (op)
+       (when (eq? (wait-kind op) kind) (set! matches (cons op matches))))
+     (wait-records-in-order))
+    (for-each (lambda (op) (settle-wait! op value)) (reverse matches))))
+
+;; WHY is the provider's event: a non-empty ready-handle list, 'input,
+;; 'resize, 'timeout or nil.  Matches settle in registration order.
+(define (process-wait-events! why)
+  (cond
+    ((pair? why)
+     (let ((matches nil))
+       (for-each
+        (lambda (op)
+          (when (and (eq? (wait-kind op) :handle) (memq (wait-handle op) why))
+            (set! matches (cons op matches))))
+        (wait-records-in-order))
+       (for-each (lambda (op) (settle-wait! op (wait-handle op)))
+        (reverse matches))))
+    ((eq? why 'input) (settle-kind-waits! :input #t))
+    ((eq? why 'resize) (settle-kind-waits! :resize #t))
+    (#t nil)))
+
+;; Called after process-wait-events!, so a handle reported ready (or closed)
+;; in the same turn wins over its expired deadline.
+(define (settle-expired-waits!)
+  (let ((current (now))
+        (due nil))
+    (for-each
+     (lambda (op)
+       (let ((d (wait-deadline op)))
+         (when (and (not (null? d)) (<= d current)) (set! due (cons op due)))))
+     (wait-records-in-order))
+    (for-each (lambda (op) (settle-wait! op 'timeout)) (reverse due))))
+
+;; ---------------------------------------------------------------------------
 ;; Fibers: await, spawn, join, cancel, run, with-timeout
 ;; ---------------------------------------------------------------------------
 (define (program-fail name message)
@@ -501,9 +673,16 @@
     (set! *draining* #t)
     (unwind-protect (thunk) (set! *draining* was))))
 
+(define (fiber-cleanup-waits! f)
+  (let ((state (%fiber-state f)))
+    (when
+      (or (eq? state :fulfilled) (eq? state :rejected) (eq? state :aborted))
+      (drop-waits-of-fiber! f))))
+
 (define (settle-fiber! f)
   (let ((state (%fiber-state f))
         (result (%fiber-result f)))
+    (fiber-cleanup-waits! f)
     (cond
       ((eq? state :fulfilled)
        (when (eq? (promise-state result) :pending)
@@ -529,31 +708,92 @@
   (require-fiber f "fiber-state")
   (%fiber-state f))
 
-(defun await (p)
-  "Wait for promise P and return its fulfilled value.
-   A rejected promise re-signals its exact error object at the await point.
-   An already-settled promise returns or re-raises immediately anywhere.
-   A pending promise suspends the current fiber until it settles; outside a
-   fiber, or inside a C island within a fiber, it signals program-error."
-  (require-promise p "await")
-  (let ((state (promise-state p)))
+(define (suspend-on-promise p)
+  "Suspend the current fiber until promise P settles; return its value or
+   re-signal its exact error at the await point."
+  (let ((fiber (%fiber-current))
+        (token (cons 'await-token nil)))
+    (add-waiter!
+     p
+     (lambda (s v)
+       (enqueue-job!
+        (lambda ()
+          (unwind-protect
+            (let ((new
+                   (if (eq? s :fulfilled)
+                     (%fiber-resume-value fiber token v)
+                     (%fiber-resume-error fiber token v))))
+              (when new (settle-fiber! fiber)))
+            (fiber-cleanup-waits! fiber))))))
+    (%fiber-suspend! token)))
+
+(define (await-promise-with-timeout p timeout-ms)
+  "Race pending promise P against a delay of TIMEOUT-MS milliseconds (positive).
+   Returns P's value or re-signals its exact error when P wins; 'timeout when
+   the timer wins. The losing timer is settled away without draining."
+  (%fiber-current)
+  (let* ((timer (delay timeout-ms))
+         (r (await (race (list p timer)))))
+    (if (eq? (cdr (assoc 'promise r)) timer)
+      'timeout
+      (progn
+        (when (eq? (promise-state timer) :pending)
+          (settle-promise! timer :fulfilled nil))
+        (if (eq? (cdr (assoc 'status r)) :rejected)
+          (signal (cdr (assoc 'error r)))
+          (cdr (assoc 'value r)))))))
+
+(defun await (p &optional timeout-ms)
+  "Wait for promise or waitable handle P and return its outcome.
+   For a promise: return its fulfilled value; a rejected promise re-signals
+   its exact error object at the await point. For a waitable handle: return
+   the handle once it is ready to be operated on without waiting (or closed),
+   or the symbol 'timeout when TIMEOUT-MS expires first. Readiness means
+   'step me': await never calls an operation and never consumes data.
+
+   TIMEOUT-MS is nil/omitted (no deadline) or a non-negative integer; 0 polls
+   once without suspending. An already-settled promise, a ready handle and a
+   closed handle return or re-raise immediately anywhere. A pending wait
+   suspends the current fiber; outside a fiber, or inside a C island within
+   a fiber, it signals program-error without recording a wait."
+  (let ((is-promise (promise? p))
+        (is-handle (%handle? p)))
+    (unless (or is-promise is-handle)
+      (type-fail "await" "expected a promise or waitable handle"))
+    (require-timeout timeout-ms "await")
     (cond
-      ((eq? state :fulfilled) (promise-value p))
-      ((eq? state :rejected) (signal (promise-value p)))
+      (is-promise
+       (let ((state (promise-state p)))
+         (cond
+           ((eq? state :fulfilled) (promise-value p))
+           ((eq? state :rejected) (signal (promise-value p)))
+           ((and (not (null? timeout-ms)) (= timeout-ms 0)) 'timeout)
+           ((null? timeout-ms) (suspend-on-promise p))
+           (#t (await-promise-with-timeout p timeout-ms)))))
       (#t
-       (let ((fiber (%fiber-current))
-             (token (cons 'await-token nil)))
-         (add-waiter!
-          p
-          (lambda (s v)
-            (enqueue-job!
-             (lambda ()
-               (let ((new
-                      (if (eq? s :fulfilled)
-                        (%fiber-resume-value fiber token v)
-                        (%fiber-resume-error fiber token v))))
-                 (when new (settle-fiber! fiber)))))))
-         (%fiber-suspend! token))))))
+       (cond
+         ;; Closed handles are ready: the next operation signals :closed.
+         ((not (%handle-open? p)) p)
+         ;; Readiness is exactly what net:wait would report (step due or a
+         ;; ready socket/source); this also validates the handle's waitability.
+         ((not (null? (%wait-handles (list p) 0 "async:await"))) p)
+         ((and (not (null? timeout-ms)) (= timeout-ms 0)) 'timeout)
+         (#t
+          ;; %fiber-current first so barrier/no-fiber errors leave no record.
+          (let ((fiber (%fiber-current)))
+            (let* ((private (make-promise-raw))
+                   (deadline (if (null? timeout-ms) nil (+ (now) timeout-ms)))
+                   (op (add-wait! :handle p private deadline fiber)))
+              (unwind-protect (await private) (remove-wait! op))))))))))
+
+;; Private helper for async-io's terminal wrappers: register an :input or
+;; :resize wait for the current fiber and suspend until the scheduler settles
+;; it. The wrapper checks the tty grant and returns #t.
+(define (await-tty kind)
+  (let ((fiber (%fiber-current)))
+    (let* ((private (make-promise-raw))
+           (op (add-wait! kind nil private nil fiber)))
+      (unwind-protect (progn (await private) #t) (remove-wait! op)))))
 
 (defun spawn (thunk)
   "Create a fiber around THUNK (a function or builtin called with no
@@ -565,8 +805,10 @@
          (fiber (%fiber-make thunk result)))
     (enqueue-job!
      (lambda ()
-       (when (eq? (%fiber-state fiber) :new) (%fiber-start fiber)
-         (settle-fiber! fiber))))
+       (unwind-protect
+         (when (eq? (%fiber-state fiber) :new) (%fiber-start fiber)
+           (settle-fiber! fiber))
+         (fiber-cleanup-waits! fiber))))
     fiber))
 
 (defun join (f)
@@ -594,7 +836,8 @@
    Signals type-error for a non-fiber."
   (require-fiber f "cancel")
   (let ((err (make-error 'cancel-error "fiber cancelled")))
-    (with-drain-suspended (lambda () (%fiber-cancel! f err)))
+    (unwind-protect (with-drain-suspended (lambda () (%fiber-cancel! f err)))
+      (fiber-cleanup-waits! f))
     (settle-fiber! f)
     f))
 
@@ -640,22 +883,48 @@
    fiber when MS is an integer."
   `(async::with-timeout-run ,ms (lambda () ,@body)))
 
+(define (select-poll-fn opts)
+  (let ((custom (if (null? opts) nil (opt-value opts :poll-fn nil))))
+    (cond
+      ((null? custom) nil)
+      ((callable? custom) custom)
+      (#t (type-fail "run" ":poll-fn must be a function")))))
+
+;; Block once through the default wait provider: tty:wait when a terminal
+;; wait is pending (it also watches stdin and resize), else %wait-handles.
+;; Requires the tty grant / a handle wait provider.
+(define (default-poll handles tty? ms)
+  (cond
+    (tty?
+     (unless (bound? 'tty:wait)
+       (program-fail "run" "terminal waits need the tty module"))
+     (tty:wait ms handles))
+    (#t (%wait-handles handles ms "async:run"))))
+
 (defun run (thunk &optional opts)
   "Run THUNK as the root fiber and return its value (re-signalling its error
-   if it fails). OPTS is an alist; :wait-fn overrides the blocking primitive
-   with the same (fn ms-or-nil) contract as select.
+   if it fails). OPTS is an alist:
+     :wait-fn  (fn ms-or-nil) blocking primitive as in select (default
+               os:sleep in <=100 ms slices); used when no waits are pending
+               and, if given while waits are pending, followed by a
+               zero-timeout poll of the default provider.
+     :poll-fn  (fn handles ms-or-nil) -> ready-handle list | 'input |
+               'resize | 'timeout | nil; called instead of the default
+               provider whenever waits are pending.
 
-   Drains the job queue to exhaustion, ticks due timers, and waits for the
-   next timer deadline using the default os:sleep slices (or :wait-fn) until
-   the root fiber settles. Signals program-error when the root stays pending
-   with no queued jobs or pending timers (deadlock), or when called inside a
-   fiber or promise callback. Does not own handles or I/O; Stage 3 extends
-   this loop."
+   Drains the job queue, ticks due timers, and waits for pending handle and
+   terminal waits (one block per turn, budgeted by the earliest timer or wait
+   deadline) until the root fiber settles. Signals program-error when the
+   root stays pending with no queued jobs, timers or waits (deadlock), when a
+   terminal wait lacks the tty module, when a handle wait lacks a provider,
+   or when called inside a fiber or promise callback. Background fibers and
+   their waits persist across run calls."
   (require-function thunk "run")
   (when (or *draining* (%fiber-active?))
     (program-fail "run" "cannot run inside a fiber or callback"))
   (let* ((custom (if (null? opts) nil (opt-value opts :wait-fn nil)))
          (wait-fn (select-wait-fn opts))
+         (poll-fn (select-poll-fn opts))
          (root (spawn thunk)))
     (let loop ()
       (drain)
@@ -665,14 +934,55 @@
           (progn (tick)
             (if (not (pending? result))
               (await result)
-              (let ((budget (wait-budget nil)))
-                (cond
-                  ((and (not (null? budget)) (<= budget 0)) (loop))
-                  ((not (null? budget)) (wait-fn budget) (loop))
-                  ((null? custom)
-                   (program-fail "run"
-                    "deadlock: no queued jobs or pending timers"))
-                  (#t (wait-fn nil) (loop)))))))))))
+              (progn
+                ;; Closed handles are ready: settle them, drain and re-check
+                ;; the root before deciding whether to wait or report a
+                ;; deadlock.
+                (if (settle-closed-waits!)
+                  (loop)
+                  (let ((handles (wait-handles-unique))
+                        (tty? (has-tty-waits?)))
+                    (cond
+                      ((and (null? handles) (not tty?))
+                       ;; Stage 2 timer-only path, unchanged.
+                       (let ((budget (wait-budget nil)))
+                         (cond
+                           ((and (not (null? budget)) (<= budget 0)) (loop))
+                           ((not (null? budget)) (wait-fn budget) (loop))
+                           ((null? custom)
+                            (program-fail "run"
+                             "deadlock: no queued jobs or pending timers"))
+                           (#t (wait-fn nil) (loop)))))
+                      (#t
+                       ;; One block per turn. A nil budget waits without a
+                       ;; deadline; a due or non-positive budget polls once
+                       ;; so every turn makes progress.
+                       (let* ((budget (scheduler-budget))
+                              (ms
+                               (cond
+                                 ((null? budget) nil)
+                                 ((<= budget 0) 0)
+                                 (#t budget)))
+                              (why
+                               (cond
+                                 ((and (not (null? custom)) (null? poll-fn))
+                                  ;; legacy seam: block, then poll without
+                                  ;; blocking. wait-fn is user code and may
+                                  ;; close a handle, so settle closed waits
+                                  ;; before the default provider sees them.
+                                  (wait-fn budget)
+                                  (if (settle-closed-waits!)
+                                    'restart
+                                    (default-poll (wait-handles-unique) tty? 0)))
+                                 ((not (null? poll-fn))
+                                  (poll-fn handles ms))
+                                 (#t
+                                  (default-poll handles tty? ms)))))
+                         (process-wait-events! why)
+                         ;; After events: a ready/closed handle wins over its
+                         ;; expired deadline.
+                         (settle-expired-waits!)
+                         (loop))))))))))))))
 
 (defun select (promises &optional timeout-ms opts)
   "Wait until one of PROMISES settles or TIMEOUT-MS expires.

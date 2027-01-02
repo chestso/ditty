@@ -1238,6 +1238,39 @@ static LispObject *builtin_net_wait(Lisp *L, LispObject *args, Environment *env)
     return lisp_wait_handles(L, handles, timeout_ms, "net:wait");
 }
 
+/* ---- net:step ---- */
+
+/* One non-blocking connect/handshake step. Never reads or writes user data
+ * and never clears a latched outcome: a failed or cancelled terminal handle
+ * keeps its tombstone state and reports the stored error. */
+static LispObject *builtin_net_step(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_1("net:step");
+    LispObject *handle = lisp_car(args);
+    NetConn *c = require_connection(L, handle, "net:step");
+    switch (c->state) {
+    case NET_CONN_CONNECTED:
+        return lisp_make_keyword(L, ":connected");
+    case NET_CONN_DIALING:
+    case NET_CONN_HANDSHAKE:
+    {
+        int st = conn_connect_step(c);
+        if (st == 1)
+            return lisp_make_keyword(L, ":connected");
+        if (st == 0)
+            return lisp_make_keyword(L, ":connecting");
+        break; /* terminal failure latched: report the stored error */
+    }
+    case NET_CONN_TERMINAL:
+    default:
+        break;
+    }
+    return net_raise(L,
+                     (c->err_kind && c->err_kind[0]) ? c->err_kind : ":socket",
+                     c->err[0] ? c->err : "connect failed");
+}
+
 /* ---- net:close / net:connection? / net:tls-backend ---- */
 
 /* ---- net:connecting? / net:cancel ---- */
@@ -1341,6 +1374,8 @@ static const LispExport net_exports[] = {
       "Read a CR/LF-stripped line; returns a string, 'timeout, or nil at EOF." },
     { "wait", builtin_net_wait,
       "Wait until any handle is ready; returns the ready handles or nil on timeout." },
+    { "step", builtin_net_step,
+      "Advance an async connection one non-blocking step; returns :connected or :connecting." },
     { "start-tls", builtin_net_start_tls,
       "Upgrade a plain connection to TLS; signals if plaintext is buffered." },
     { "connecting?", builtin_net_connecting_question,

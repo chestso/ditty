@@ -136,6 +136,72 @@ static LispObject *builtin_fiber_active(Lisp *L, LispObject *args, Environment *
     return lisp_fiber_active(L) ? LISP_TRUE : NIL;
 }
 
+/* ---- Scheduler handle primitives (Stage 3) ---- */
+
+/* %handle? X: #t for any generic handle (waitable or not, open or closed). */
+static LispObject *builtin_handle_question(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)L;
+    (void)env;
+    CHECK_ARGS_1("%handle?");
+    LispObject *arg = lisp_car(args);
+    return (arg != NULL && LISP_TYPE(arg) == LISP_HANDLE) ? LISP_TRUE : NIL;
+}
+
+/* %handle-open? X: #t when X is a handle with a live resource. */
+static LispObject *builtin_handle_open_question(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)L;
+    (void)env;
+    CHECK_ARGS_1("%handle-open?");
+    LispObject *arg = lisp_car(args);
+    return (arg != NULL && LISP_TYPE(arg) == LISP_HANDLE &&
+            LISP_HANDLE_PTR(arg) != NULL)
+               ? LISP_TRUE
+               : NIL;
+}
+
+/* %wait-handles HANDLES TIMEOUT-MS WHO: delegate to the interpreter's wait
+ * provider (installed by the net/http grants). WHO names the caller in
+ * validation errors. Only the function pointer in Lisp is touched here, so
+ * core-only links stay free of socket/winsock symbols. */
+static LispObject *builtin_wait_handles(Lisp *L, LispObject *args, Environment *env)
+{
+    (void)env;
+    CHECK_ARGS_3("%wait-handles");
+    LispObject *handles = lisp_car(args);
+    LispObject *timeout_obj = lisp_car(lisp_cdr(args));
+    LispObject *who_obj = lisp_car(lisp_cdr(lisp_cdr(args)));
+    if (who_obj == NULL || LISP_TYPE(who_obj) != LISP_STRING)
+        return lisp_raise_typed(L, sym_type_error,
+                                "%wait-handles: who must be a string");
+    const char *who = LISP_STR_VAL(who_obj);
+    long long timeout_ms = -1;
+    if (timeout_obj != NIL) {
+        if (LISP_TYPE(timeout_obj) != LISP_INTEGER) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "%s: timeout must be a non-negative integer, or nil", who);
+            return lisp_raise_typed(L, sym_type_error, msg);
+        }
+        timeout_ms = LISP_INT_VAL(timeout_obj);
+        if (timeout_ms < 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "%s: timeout cannot be negative", who);
+            return lisp_raise_typed(L, sym_program_error, msg);
+        }
+    }
+    if (handles == NIL)
+        return NIL;
+    if (!L->wait_handles) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "%s: no handle wait provider; grant net or http", who);
+        return lisp_raise_typed(L, sym_program_error, msg);
+    }
+    return L->wait_handles(L, handles, timeout_ms, who);
+}
+
 void register_async_builtins(Lisp *L, Environment *env)
 {
     REGISTER("%fiber-make", builtin_fiber_make);
@@ -151,4 +217,7 @@ void register_async_builtins(Lisp *L, Environment *env)
     REGISTER("%fiber-error", builtin_fiber_error);
     REGISTER("%fiber-result", builtin_fiber_result);
     REGISTER("%fiber-active?", builtin_fiber_active);
+    REGISTER("%handle?", builtin_handle_question);
+    REGISTER("%handle-open?", builtin_handle_open_question);
+    REGISTER("%wait-handles", builtin_wait_handles);
 }

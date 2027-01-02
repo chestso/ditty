@@ -1,4 +1,7 @@
 ;; Fibers, await, spawn/join, cancel, run and with-timeout (Stage 2).
+;; The §5 app below runs on promise-returning shims as a pure-control-flow
+;; regression; real I/O with the async-io wrappers and the scheduler's wait
+;; provider is covered in tests/test_async_io.c.
 (fs:load "tests/test-helpers.lisp")
 
 (require 'async)
