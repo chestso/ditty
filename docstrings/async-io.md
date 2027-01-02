@@ -34,13 +34,15 @@ granted and signals `program-error` naming the missing module otherwise.
 
 Wrappers are ordinary functions: they return values, not promises. Use
 `spawn`/`join`/`await`/`with-timeout` to run several of them concurrently.
-Raw module builtins keep working unchanged: `http:read`, `net:connect
-:async #t`, `net:wait` and `tty:wait` do not suspend fibers.
+Raw module builtins keep working unchanged: `http:read`, `http:request :async
+#t` + `http:step`, `net:connect :async #t`, `net:wait` and `tty:wait` do not
+suspend fibers.
 
 ### Exports and timeout behavior
 
 | Wrapper           | Underlying op                                                      | Returns                                                   | `:timeout` default                                        | `:timeout 0`                                                          | Handle ownership                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `http-request`    | `http:request :async #t` + `http:step`                             | result alist                                              | none (waits; request inactivity timeout applies)          | engine inactivity budget disabled (not a single-step mode)            | owns the request handle; always closes it (success, error, timeout, cancel, exit)                                                        |
 | `http-response`   | `http:response` steps                                              | head alist or `'timeout`                                  | none (waits for head; request inactivity timeout applies) | one step, `'timeout` if not ready, never suspends                     | none (caller's stream)                                                                                                                   |
 | `http-read`       | `http:read` steps                                                  | chunk (string or bytevector), `nil` at EOF, or `'timeout` | none (same)                                               | same                                                                  | none                                                                                                                                     |
 | `net-connect`     | `net:connect :async #t` + `net:step`                               | connection handle                                         | 30000                                                     | blocking one-step connect: handle or exact error, closes on failure   | owns the new handle; closes unless it returns successfully                                                                               |
@@ -70,6 +72,32 @@ timeout as that latched `network-error :timeout` and close the handle, like
 the blocking calls. Ready beats expiry: a final step that finds a ready
 handle delivers its data/error before the wrapper's budget is considered
 expired.
+
+### `http-request`
+
+```
+(http-request URL [OPTIONS...]) -> alist | (signals)
+```
+
+Perform a collected HTTP(S) request without blocking the scheduler. Takes
+`http:request`'s exact arguments and keyword options (including `:async`,
+which the wrapper overrides) and returns the same result alist or signals the
+same error objects and messages. The first `http:step` runs synchronously
+(validation and small/direct completions do not suspend); while `:pending`
+the wrapper awaits the request handle, driven by its socket and its own
+inactivity deadline, and steps again. The wrapper adds no total-call
+deadline: `:timeout` remains the engine inactivity budget (default 30000 ms,
+`0` disables it). The request handle it owns is always closed, including on
+success, error, timeout, cancellation, `with-timeout`, `exit` and interrupt;
+the returned result alist is independent of the handle. Requires the `http`
+module.
+
+```lisp
+(run (lambda ()
+  (list
+    (alist-get 'status (http-request "https://example.com/a"))
+    (alist-get 'status (http-request "https://example.org/b")))))
+```
 
 ### `http-response`
 
@@ -196,7 +224,7 @@ the scheduler. No timeout of its own; wrap in `with-timeout`. Requires the
 
 Loading `async-io` requires no host module. Each wrapper signals
 `program-error` `"async-io:<name>: the <module> module is not granted"` when
-its module is missing. `http:open`, `http:close`, `http:cancel`,
+its module is missing. `http:open`, `http:step`, `http:close`, `http:cancel`,
 `net:connecting?`, `net:close`, `net:cancel`, `net:connection?`,
 `net:tls-backend`, `tty:size`, `tty:raw`, `tty:restore` and the other
 immediate or non-blocking module builtins need no wrapper and remain
@@ -210,14 +238,17 @@ module-qualified calls.
   signals `:timeout`) and cannot be used as a step. Use `net:write-step` for a
   raw cooperative loop or `async-io:net-write` for the fiber-blocking wrapper;
   both share the blocking builtin's contract and close points.
-- **`http:request` stays blocking.** Stream with `http:open` +
-  `http-response`/`http-read` as above; a collected wrapper built on the
-  streaming API can be added later.
-- **Raw builtins do not suspend.** `http:read`, `net:connect :async #t`,
-  `net:read :timeout 0`, `net:wait` and `tty:wait` stay cooperative/blocking
-  primitives. A pending raw blocking call inside a fiber blocks the scheduler
-  until it returns.
-- **Name resolution is synchronous** in `net-connect` and `http:open`.
+- **Raw `http:request` stays blocking.** Use `async-io:http-request` for the
+  collected fiber-blocking call, or `http:request :async #t` + `http:step` for
+  a raw cooperative loop over a waitable request handle. Streaming
+  (`http:open` + `http-response`/`http-read`) remains available for lazily
+  pulled responses.
+- **Raw builtins do not suspend.** `http:read`, `http:request :async #t`,
+  `net:connect :async #t`, `net:read :timeout 0`, `net:wait` and `tty:wait`
+  stay cooperative/blocking primitives. A pending raw blocking call inside a
+  fiber blocks the scheduler until it returns.
+- **Name resolution is synchronous** in `net-connect`, `http-request` and
+  `http:open`.
 - **Cancellation is cooperative**: a wrapper close runs through
   `unwind-protect`; streaming wrappers never close a caller's handle, so the
   caller's own `unwind-protect` must.

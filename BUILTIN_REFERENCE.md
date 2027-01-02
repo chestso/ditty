@@ -158,6 +158,7 @@ docstrings via `scripts/gen-docstrings.sh`.
   - `hash-entries`
 - [HTTP](#http)
   - `http:request`
+  - `http:step`
   - `http:open`
   - `http:response`
   - `http:read`
@@ -1557,13 +1558,15 @@ granted and signals `program-error` naming the missing module otherwise.
 
 Wrappers are ordinary functions: they return values, not promises. Use
 `spawn`/`join`/`await`/`with-timeout` to run several of them concurrently.
-Raw module builtins keep working unchanged: `http:read`, `net:connect
-:async #t`, `net:wait` and `tty:wait` do not suspend fibers.
+Raw module builtins keep working unchanged: `http:read`, `http:request :async
+#t` + `http:step`, `net:connect :async #t`, `net:wait` and `tty:wait` do not
+suspend fibers.
 
 #### Exports and timeout behavior
 
 | Wrapper           | Underlying op                                                      | Returns                                                   | `:timeout` default                                        | `:timeout 0`                                                          | Handle ownership                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `http-request`    | `http:request :async #t` + `http:step`                             | result alist                                              | none (waits; request inactivity timeout applies)          | engine inactivity budget disabled (not a single-step mode)            | owns the request handle; always closes it (success, error, timeout, cancel, exit)                                                        |
 | `http-response`   | `http:response` steps                                              | head alist or `'timeout`                                  | none (waits for head; request inactivity timeout applies) | one step, `'timeout` if not ready, never suspends                     | none (caller's stream)                                                                                                                   |
 | `http-read`       | `http:read` steps                                                  | chunk (string or bytevector), `nil` at EOF, or `'timeout` | none (same)                                               | same                                                                  | none                                                                                                                                     |
 | `net-connect`     | `net:connect :async #t` + `net:step`                               | connection handle                                         | 30000                                                     | blocking one-step connect: handle or exact error, closes on failure   | owns the new handle; closes unless it returns successfully                                                                               |
@@ -1593,6 +1596,32 @@ timeout as that latched `network-error :timeout` and close the handle, like
 the blocking calls. Ready beats expiry: a final step that finds a ready
 handle delivers its data/error before the wrapper's budget is considered
 expired.
+
+#### `http-request`
+
+```
+(http-request URL [OPTIONS...]) -> alist | (signals)
+```
+
+Perform a collected HTTP(S) request without blocking the scheduler. Takes
+`http:request`'s exact arguments and keyword options (including `:async`,
+which the wrapper overrides) and returns the same result alist or signals the
+same error objects and messages. The first `http:step` runs synchronously
+(validation and small/direct completions do not suspend); while `:pending`
+the wrapper awaits the request handle, driven by its socket and its own
+inactivity deadline, and steps again. The wrapper adds no total-call
+deadline: `:timeout` remains the engine inactivity budget (default 30000 ms,
+`0` disables it). The request handle it owns is always closed, including on
+success, error, timeout, cancellation, `with-timeout`, `exit` and interrupt;
+the returned result alist is independent of the handle. Requires the `http`
+module.
+
+```lisp
+(run (lambda ()
+  (list
+    (alist-get 'status (http-request "https://example.com/a"))
+    (alist-get 'status (http-request "https://example.org/b")))))
+```
 
 #### `http-response`
 
@@ -1719,7 +1748,7 @@ the scheduler. No timeout of its own; wrap in `with-timeout`. Requires the
 
 Loading `async-io` requires no host module. Each wrapper signals
 `program-error` `"async-io:<name>: the <module> module is not granted"` when
-its module is missing. `http:open`, `http:close`, `http:cancel`,
+its module is missing. `http:open`, `http:step`, `http:close`, `http:cancel`,
 `net:connecting?`, `net:close`, `net:cancel`, `net:connection?`,
 `net:tls-backend`, `tty:size`, `tty:raw`, `tty:restore` and the other
 immediate or non-blocking module builtins need no wrapper and remain
@@ -1733,14 +1762,17 @@ module-qualified calls.
   signals `:timeout`) and cannot be used as a step. Use `net:write-step` for a
   raw cooperative loop or `async-io:net-write` for the fiber-blocking wrapper;
   both share the blocking builtin's contract and close points.
-- **`http:request` stays blocking.** Stream with `http:open` +
-  `http-response`/`http-read` as above; a collected wrapper built on the
-  streaming API can be added later.
-- **Raw builtins do not suspend.** `http:read`, `net:connect :async #t`,
-  `net:read :timeout 0`, `net:wait` and `tty:wait` stay cooperative/blocking
-  primitives. A pending raw blocking call inside a fiber blocks the scheduler
-  until it returns.
-- **Name resolution is synchronous** in `net-connect` and `http:open`.
+- **Raw `http:request` stays blocking.** Use `async-io:http-request` for the
+  collected fiber-blocking call, or `http:request :async #t` + `http:step` for
+  a raw cooperative loop over a waitable request handle. Streaming
+  (`http:open` + `http-response`/`http-read`) remains available for lazily
+  pulled responses.
+- **Raw builtins do not suspend.** `http:read`, `http:request :async #t`,
+  `net:connect :async #t`, `net:read :timeout 0`, `net:wait` and `tty:wait`
+  stay cooperative/blocking primitives. A pending raw blocking call inside a
+  fiber blocks the scheduler until it returns.
+- **Name resolution is synchronous** in `net-connect`, `http-request` and
+  `http:open`.
 - **Cancellation is cooperative**: a wrapper close runs through
   `unwind-protect`; streaming wrappers never close a caller's handle, so the
   caller's own `unwind-protect` must.
@@ -2265,9 +2297,11 @@ wrapper `unwind-protect` cleanups (which close handles), drops the aborted
 fiber's waits, and reaches the host boundary with the exit code.
 
 `run` does not step handles: a resumed fiber's wrapper performs its operation
-with `:timeout 0`. `net:write` and `http:request` remain blocking C builtins
-inside fibers; use the `async-io` wrappers for scheduler-friendly HTTP and
-network reads.
+with `:timeout 0` or an explicit step call. Raw `net:write` and `http:request`
+remain blocking C builtins inside fibers; use `net:write-step` or
+`http:request :async #t` + `http:step` for raw cooperative loops, or the
+`async-io` wrappers (`net-write`, `http-request`, ...) for scheduler-friendly
+HTTP and network I/O.
 
 #### `with-timeout`
 
@@ -5435,10 +5469,16 @@ Perform an HTTP(S) request and collect the response.
 - `:secret-headers` (optional) - Extra header names (list of strings) that
   must be dropped on a cross-origin redirect, in addition to `Authorization`,
   `Cookie`, `Proxy-Authorization` and `Host`.
+- `:async` (optional) - When truthy, return immediately with a waitable
+  request handle (a generic handle of type `"http-request"`) instead of
+  waiting for the response; advance it with `http:step`. Last value wins.
+  `http:open` does not accept `:async` (it is always a handle). Immediate
+  validation failures (option parsing, an invalid URL/method/redirect
+  configuration, a closed `:output` stream) are still raised at the call.
 
 #### Returns
 
-An association list with symbol keys:
+Without `:async`, an association list with symbol keys:
 
 - `status` - HTTP status code (integer).
 - `headers` - List of `(name . value)` string pairs in wire order (head
@@ -5447,11 +5487,18 @@ An association list with symbol keys:
 - `body` - Response body (string; bytevector with `:binary`), or `nil` when
   `:output` was given.
 
+With `:async #t`, an `http-request` handle instead. It is a waitable handle:
+`net:wait` and `tty:wait` accept it and report it ready when the request has
+finished or its next step is due (`http:step` advances it). The handle's
+`wait_ms()` deadline is the request's own `:timeout` inactivity budget.
+
 #### Errors
 
 Signals `network-error` on transport/protocol failure (see the module
 overview). Exceeding `:max-body` signals `network-error` `:body-limit`. A
-closed `:output` stream signals `stream-error`.
+closed `:output` stream signals `stream-error`. With `:async #t`, start-time
+failures raise here with the same error objects as the blocking call; engine
+failures surface from `http:step`.
 
 #### Examples
 
@@ -5472,6 +5519,48 @@ closed `:output` stream signals `stream-error`.
 ;; Stream the body to an output port
 (define p (open-output-string))
 (http:request "https://example.com/file" :output p)
+```
+
+### `http:step`
+
+Advance an async HTTP request one non-blocking step.
+
+#### Parameters
+
+- `handle` - Request handle returned by `(http:request URL ... :async #t)`.
+
+#### Returns
+
+The keyword `:pending` while the request is still in flight (or a step is
+due), or the result association list on success (same shape as
+`http:request`). A terminal outcome is latched on the handle: later steps
+return the same result or re-raise the same terminal error.
+
+#### Errors
+
+Signals `type-error` for a non-handle or non-request handle, and
+`network-error` `:closed` for a closed request handle.
+
+Signals `network-error` on transport/protocol failure with the same kind,
+message and `error-data` as the blocking `http:request` (`:timeout`,
+`:socket`, `:dns`, `:tls`, `:closed`, `:body-limit`, `:redirect`,
+`:protocol`, `:url`, ...). Exceeding `:max-body` signals `network-error`
+`:body-limit`; an `:output` write or flush failure signals `stream-error`
+with the blocking call's messages; a cancelled request signals
+`network-error` `:cancelled` with detail `"cancelled"`.
+
+#### Examples
+
+```lisp
+(define h (http:request "https://example.com/api" :async #t))
+
+;; Cooperative loop without fibers
+(let loop ()
+  (let ((r (http:step h)))
+    (if (eq? r :pending)
+        (progn (net:wait (list h) 1000) (loop))
+        (alist-get 'status r))))
+(http:close h)
 ```
 
 ### `http:open`
@@ -5594,13 +5683,15 @@ the error.
 
 ### `http:close`
 
-Close an http stream. Idempotent; an in-flight request is cancelled silently
-and its connection released. Use `http:cancel` instead when someone may be
-parked on the stream in `net:wait` and needs to observe the cancellation.
+Close an http stream or request handle. Idempotent; an in-flight request is
+cancelled silently and its connection released. Use `http:cancel` instead
+when someone may be parked on the handle in `net:wait` and needs to observe
+the cancellation.
 
 #### Parameters
 
-- `stream` - Http stream handle from `http:open`.
+- `handle` - Http stream handle from `http:open` or request handle from
+  `(http:request URL ... :async #t)`.
 
 #### Returns
 
@@ -5614,21 +5705,23 @@ parked on the stream in `net:wait` and needs to observe the cancellation.
 
 ### `http:cancel`
 
-Cancel an in-flight stream without closing it.
+Cancel an in-flight stream or request handle without closing it.
 
 #### Parameters
 
-- `stream` - Http stream handle from `http:open`.
+- `handle` - Http stream handle from `http:open` or request handle from
+  `(http:request URL ... :async #t)`.
 
 #### Behaviour
 
-The request's connection is released and the stream becomes terminal with
+The request's connection is released and the handle becomes terminal with
 kind `:cancelled`, but the handle stays open: `net:wait` reports it ready (so
-a parked waiter wakes), `http:response` signals `network-error` `:cancelled`,
-and `http:read` returns any bytes already received before signalling
-`:cancelled` on the next call. `http:close` afterwards frees the handle.
+a parked waiter wakes), `http:response` signals `network-error` `:cancelled`
+(a request handle signals it from `http:step`), and `http:read` returns any
+bytes already received before signalling `:cancelled` on the next call.
+`http:close` afterwards frees the handle.
 
-Cancelling an already finished stream is a no-op and does not overwrite the
+Cancelling an already finished handle is a no-op and does not overwrite the
 completed or failed outcome.
 
 #### Returns
@@ -5637,8 +5730,9 @@ completed or failed outcome.
 
 #### Errors
 
-Signals `type-error` for a non-stream and `network-error` `:closed` for a
-closed stream.
+Signals `type-error` for a non-handle and `network-error` `:closed` for a
+closed handle (the message names the handle kind: `"http:cancel: stream is
+closed"` or `"http:cancel: request is closed"`).
 
 #### Examples
 
@@ -6727,7 +6821,8 @@ Wait until at least one waitable handle is ready, or a timeout expires.
 
 #### Parameters
 
-- `handles` - List of handles: net connections and HTTP streams.
+- `handles` - List of handles: net connections, HTTP streams and HTTP request
+  handles (`http:request :async #t`).
 - `timeout-ms` (optional) - Maximum wait in milliseconds (integer ≥ 0), or
   `nil` / omitted to wait forever. `0` polls without waiting.
 
@@ -6742,7 +6837,8 @@ budget is due). While a cooperative write is pending (`net:write-step`) the
 connection is ready when its socket is writable or its write deadline is due;
 buffered read data and EOF do not make it ready. An HTTP stream is ready when
 it has a body chunk, has finished, needs its next step, or its request
-deadline is due.
+deadline is due. An HTTP request handle is ready when it has finished or needs
+its next step (`http:step` advances it), or its request deadline is due.
 
 Readiness means "call an operation to step this handle", not "connected":
 `net:wait` itself never steps a connect, so a waking handle may still be

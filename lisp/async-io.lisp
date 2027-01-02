@@ -17,7 +17,7 @@
 ;;                     (unwind-protect (http-read s) (http:close s)))))
 ;;
 ;; Exported from the `async-io` package:
-;;   http-response, http-read,
+;;   http-request, http-response, http-read,
 ;;   net-connect, net-read, net-read-line, net-start-tls, net-write,
 ;;   tty-read-byte, tty-wait-resize.
 ;;
@@ -51,11 +51,20 @@
 ;;       closes the connection when an unwind skips the continuation step.
 ;;   I15 net-write close points match blocking net:write: timeout and socket
 ;;       errors close; a latched connect tombstone or net:cancel stays open.
+;;
+;; Stage 5 invariants:
+;;   I9  http-request preserves http:request's values and exact error
+;;       objects/messages; C validation runs first and the appended :async #t
+;;       only selects the request-handle path.
+;;   I15 http-request owns its request handle and always closes it
+;;       (unwind-protect: success, error, timeout, cancellation, exit); the
+;;       result alist is independent of the request.
 (in-package "async-io")
 
 (require 'async)
 
-(export 'http-response
+(export 'http-request
+ 'http-response
  'http-read
  'net-connect
  'net-read
@@ -137,8 +146,33 @@
                   (loop (apply op extended)))))))))))
 
 ;; ---------------------------------------------------------------------------
-;; HTTP stream wrappers
+;; HTTP wrappers
 ;; ---------------------------------------------------------------------------
+(defun http-request (&rest args)
+  "Perform an HTTP(S) request without blocking the scheduler; returns the
+   result alist.
+   Takes the same arguments and keyword options as http:request, including
+   :async (which the wrapper overrides), and returns the same result alist or
+   signals the same error objects and messages. The request handle this
+   wrapper owns is always closed (silent cancel while in flight): on success,
+   error, :timeout (the request's own inactivity budget), cancellation,
+   with-timeout, exit or interrupt. The wrapper adds no total-call deadline:
+   :timeout remains the engine inactivity budget (default 30000 ms; 0
+   disables it, it is not a single-step mode). Requires the http module."
+  (unless (bound? 'http:request)
+    (program-fail "http-request" "the http module is not granted"))
+  (let ((split (positional-and-opts args 1)))
+    (if (null? split)
+      (apply http:request args) ;; C raises http:request's exact error
+      (let ((h (apply http:request (append args (list :async #t)))))
+        (unwind-protect
+          (let loop ()
+            (let ((r (http:step h)))
+              (if (eq? r :pending)
+                (progn (async:await h) (loop))
+                r)))
+          (http:close h))))))
+
 (defun http-response (&rest args)
   "Wait for an HTTP stream's status and headers; returns the response alist.
    Takes the same arguments as http:response (STREAM [:timeout MS]).

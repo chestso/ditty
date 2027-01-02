@@ -42,10 +42,14 @@
 (assert-error (http:open 42) "http:open URL must be a string")
 (assert-error (http:step) "http:step requires an argument")
 (assert-error (http:step 42) "http:step requires a request handle")
+
 (define stream-for-step (http:open "http://127.0.0.1:1/"))
+
 (assert-error (http:step stream-for-step)
  "http:step rejects a stream handle")
+
 (http:close stream-for-step)
+
 (assert-equal "http:step: requires an http request handle"
  (condition-case e (http:step 42) (type-error (error-message e)))
  "http:step names the expected handle")
@@ -58,9 +62,11 @@
 (assert-equal "http:cancel: requires an http stream or request handle"
  (condition-case e (http:cancel 42) (type-error (error-message e)))
  "http:cancel names both handle kinds")
+
 (assert-error (http:cancel) "http:cancel requires an argument")
 (assert-error (http:read 42) "http:read requires an http stream")
 (assert-error (http:response 42) "http:response requires an http stream")
+
 (assert-equal "http:open: unknown keyword argument"
  (condition-case e (http:open "http://127.0.0.1:1/" :async #t)
    (program-error (error-message e)))
@@ -140,8 +146,10 @@
 (define rq (http:request "http://127.0.0.1:1/" :async #t))
 
 (assert-true (%handle? rq) "http:request :async returns a handle")
+
 (assert-nil (http:close rq) "http:close returns nil for a request handle")
 (assert-nil (http:close rq) "http:close is idempotent for a request handle")
+
 (assert-equal ':closed
  (condition-case e (http:step rq) (network-error (error-data e)))
  "stepping a closed request signals :closed")
@@ -156,6 +164,7 @@
 
 (assert-nil (http:cancel rq2) "http:cancel returns nil for a request handle")
 (assert-nil (http:cancel rq2) "cancel of a cancelled request is a no-op")
+
 (assert-equal ':cancelled
  (condition-case e (http:step rq2) (network-error (error-data e)))
  "stepping a cancelled request signals :cancelled")
@@ -170,6 +179,7 @@
 (assert-equal "http:response: requires an http stream"
  (condition-case e (http:response rq2) (type-error (error-message e)))
  "http:response rejects a request handle")
+
 (http:close rq2)
 
 ;; Async request validation errors raise at the call like the blocking call.

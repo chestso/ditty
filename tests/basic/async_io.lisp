@@ -18,8 +18,9 @@
 
 (define exports (package-exports 'async-io))
 
-(assert-equal 9 (length exports) "async-io exports exactly nine wrappers")
+(assert-equal 10 (length exports) "async-io exports exactly ten wrappers")
 
+(assert-true (memq 'http-request exports) "http-request is exported")
 (assert-true (memq 'http-response exports) "http-response is exported")
 (assert-true (memq 'http-read exports) "http-read is exported")
 (assert-true (memq 'net-connect exports) "net-connect is exported")
@@ -34,14 +35,17 @@
  (lambda (name)
    (assert-true (string? (documentation name))
     (format nil "~A has a docstring" name)))
- '(http-response http-read net-connect net-read net-read-line net-start-tls
-   net-write tty-read-byte tty-wait-resize))
+ '(http-request http-response http-read net-connect net-read net-read-line
+   net-start-tls net-write tty-read-byte tty-wait-resize))
 
 (assert-true (bound? 'net:step) "net:step is bound")
 (assert-true (string? (documentation 'net:step)) "net:step has a docstring")
 (assert-true (bound? 'net:write-step) "net:write-step is bound")
 (assert-true (string? (documentation 'net:write-step))
  "net:write-step has a docstring")
+(assert-true (bound? 'http:step) "http:step is bound")
+(assert-true (string? (documentation 'http:step))
+ "http:step has a docstring")
 
 ;; ---------------------------------------------------------------------------
 ;; await: promise matrix
@@ -235,6 +239,38 @@
 
 (define validation-pairs
   (list
+   (list "http-request no args" (lambda () (http:request))
+    (lambda () (async-io:http-request)))
+   (list "http-request non-string url" (lambda () (http:request 42))
+    (lambda () (async-io:http-request 42)))
+   (list "http-request unknown keyword"
+    (lambda () (http:request "http://127.0.0.1:1/" :bogus 1))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :bogus 1)))
+   (list "http-request bad timeout"
+    (lambda () (http:request "http://127.0.0.1:1/" :timeout -1))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :timeout -1)))
+   (list "http-request missing value"
+    (lambda () (http:request "http://127.0.0.1:1/" :timeout))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :timeout)))
+   (list "http-request bad body"
+    (lambda () (http:request "http://127.0.0.1:1/" :body 42))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :body 42)))
+   (list "http-request bad headers"
+    (lambda () (http:request "http://127.0.0.1:1/" :headers 42))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :headers 42)))
+   (list "http-request bad output"
+    (lambda () (http:request "http://127.0.0.1:1/" :output 42))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :output 42)))
+   (list "http-request invalid URL" (lambda () (http:request "not-a-url"))
+    (lambda () (async-io:http-request "not-a-url")))
+   (list "http-request invalid method"
+    (lambda () (http:request "http://127.0.0.1:1/" :method "BAD METHOD"))
+    (lambda ()
+      (async-io:http-request "http://127.0.0.1:1/"
+       :method "BAD METHOD")))
+   (list "http-request zero max-body"
+    (lambda () (http:request "http://127.0.0.1:1/" :max-body 0))
+    (lambda () (async-io:http-request "http://127.0.0.1:1/" :max-body 0)))
    (list "http-read non-stream" (lambda () (http:read 42))
     (lambda () (async-io:http-read 42)))
    (list "http-response non-stream" (lambda () (http:response 42))
