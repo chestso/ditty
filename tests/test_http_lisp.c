@@ -1906,14 +1906,22 @@ static void test_http_request_async_direct_loop(void)
     server_expect_ok(pstream_srv);
 
     /* Cooperative loop: the fast request completes while the stalled one
-       stays pending. */
+       stays pending. drive advances one handle until it finishes or its next
+       step is no longer due (the handle parks on a socket/readiness wait). */
     LispObject *out = eval_ok(
         L,
         "(progn "
+        "  (define (drive h) "
+        "    (let loop () "
+        "      (let ((r (http:step h))) "
+        "        (cond "
+        "          ((not (eq? r :pending)) r) "
+        "          ((null? (net:wait (list h) 0)) :pending) "
+        "          (#t (loop)))))) "
         "  (define slow (http:request slow-url :async #t)) "
         "  (define fast (http:request fast-url :async #t)) "
         "  (define t0 (current-time-ms)) "
-        "  (define slow-r (http:step slow)) "
+        "  (define slow-r (drive slow)) "
         "  (define slow-ms (- (current-time-ms) t0)) "
         "  (define t1 (current-time-ms)) "
         "  (define fast-r :pending) "
@@ -1922,7 +1930,7 @@ static void test_http_request_async_direct_loop(void)
         "    (when (and (eq? fast-r :pending) (< tries 200)) "
         "      (set! tries (+ tries 1)) "
         "      (net:wait (list slow fast) 20) "
-        "      (set! fast-r (http:step fast)) "
+        "      (set! fast-r (drive fast)) "
         "      (loop))) "
         "  (define fast-ms (- (current-time-ms) t1)) "
         "  (http:close slow) "
